@@ -19,6 +19,8 @@
 #include "../inc/ProPresenterImporter.h"
 #include "../inc/ScreenModel.h"
 #include "../inc/VirtualDisplayOutput.h"
+#include "../inc/AppContext.h"
+#include <QKeySequence>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <rhi/qrhi.h>
@@ -1209,6 +1211,86 @@ private slots:
         QVERIFY(engine.isRunning());
         engine.stop();
         QVERIFY(!engine.isRunning());
+    }
+
+    void testAppContextFormatShortcut() {
+        AppContext ctx;
+        QCOMPARE(ctx.formatShortcut(""), QString());
+        QCOMPARE(ctx.formatShortcut("Ctrl+N"), QKeySequence("Ctrl+N").toString(QKeySequence::NativeText));
+        QCOMPARE(ctx.formatShortcut("Ctrl+Alt+R"), QKeySequence("Ctrl+Alt+R").toString(QKeySequence::NativeText));
+    }
+
+    void testShowViewModelSelectNextAndPreviousDeckAcrossServices() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QString tempPath = tempDir.path();
+
+        // Create Show 1 (2 decks)
+        Show show1("Service 1");
+        show1.setSourceFile(tempPath + "/Service1.fohs");
+        SlideDeck* s1d1 = show1.appendDeck("S1 Deck 1");
+        s1d1->setSourceFile(tempPath + "/S1_Deck1.fohd");
+        SlideDeck* s1d2 = show1.appendDeck("S1 Deck 2");
+        s1d2->setSourceFile(tempPath + "/S1_Deck2.fohd");
+        ShowSerializer::saveShowToFile(&show1);
+
+        // Create Show 2 (empty, 0 decks)
+        Show show2("Service 2 Empty");
+        show2.setSourceFile(tempPath + "/Service2.fohs");
+        ShowSerializer::saveShowToFile(&show2);
+
+        // Create Show 3 (2 decks)
+        Show show3("Service 3");
+        show3.setSourceFile(tempPath + "/Service3.fohs");
+        SlideDeck* s3d1 = show3.appendDeck("S3 Deck 1");
+        s3d1->setSourceFile(tempPath + "/S3_Deck1.fohd");
+        SlideDeck* s3d2 = show3.appendDeck("S3 Deck 2");
+        s3d2->setSourceFile(tempPath + "/S3_Deck2.fohd");
+        ShowSerializer::saveShowToFile(&show3);
+
+        ShowViewModel vm(nullptr);
+        vm.loadShow(tempPath + "/Service1.fohs");
+        vm.loadShow(tempPath + "/Service2.fohs");
+        vm.loadShow(tempPath + "/Service3.fohs");
+
+        // Flat layout: [0: S1 Deck 1, 1: S1 Deck 2, 2: Service 2 placeholder, 3: S3 Deck 1, 4: S3 Deck 2]
+        QCOMPARE(vm.rowCount(), 5);
+        vm.setActiveIndex(0);
+        QCOMPARE(vm.activeDeck()->name(), QString("S1 Deck 1"));
+
+        // Stepping up at first deck clamps
+        vm.selectPreviousDeck();
+        QCOMPARE(vm.activeIndex(), 0);
+
+        // Step down through Service 1 -> skips empty Service 2 -> Service 3
+        vm.selectNextDeck();
+        QCOMPARE(vm.activeIndex(), 1);
+        QCOMPARE(vm.activeDeck()->name(), QString("S1 Deck 2"));
+
+        vm.selectNextDeck();
+        QCOMPARE(vm.activeIndex(), 3);
+        QCOMPARE(vm.activeDeck()->name(), QString("S3 Deck 1"));
+
+        vm.selectNextDeck();
+        QCOMPARE(vm.activeIndex(), 4);
+        QCOMPARE(vm.activeDeck()->name(), QString("S3 Deck 2"));
+
+        // Stepping down at last deck clamps
+        vm.selectNextDeck();
+        QCOMPARE(vm.activeIndex(), 4);
+
+        // Step back up through Service 3 -> skips empty Service 2 -> Service 1
+        vm.selectPreviousDeck();
+        QCOMPARE(vm.activeIndex(), 3);
+        QCOMPARE(vm.activeDeck()->name(), QString("S3 Deck 1"));
+
+        vm.selectPreviousDeck();
+        QCOMPARE(vm.activeIndex(), 1);
+        QCOMPARE(vm.activeDeck()->name(), QString("S1 Deck 2"));
+
+        vm.selectPreviousDeck();
+        QCOMPARE(vm.activeIndex(), 0);
+        QCOMPARE(vm.activeDeck()->name(), QString("S1 Deck 1"));
     }
 };
 

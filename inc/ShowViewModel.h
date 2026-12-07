@@ -61,6 +61,8 @@ public:
 
 public slots:
     void setActiveIndex(int index);
+    Q_INVOKABLE void selectNextDeck();
+    Q_INVOKABLE void selectPreviousDeck();
     
     Q_INVOKABLE void loadShow(const QString& filePath);
     Q_INVOKABLE void importShow(const QString& filePath);

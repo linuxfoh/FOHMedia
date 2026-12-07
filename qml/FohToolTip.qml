@@ -1,12 +1,16 @@
 import QtQuick
 import QtQuick.Controls
+import fohmedia
 
 ToolTip {
     id: control
     delay: 400
+    property string shortcut: ""
 
     contentItem: Text {
-        text: control.text
+        text: control.shortcut !== ""
+              ? (control.text + " (" + AppContext.formatShortcut(control.shortcut) + ")")
+              : control.text
         font: control.font
         color: "white"
     }

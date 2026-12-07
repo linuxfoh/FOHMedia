@@ -319,6 +319,34 @@ void ShowViewModel::setActiveIndex(int index) {
     }
 }
 
+void ShowViewModel::selectNextDeck() {
+    int total = rowCount();
+    if (total <= 0) return;
+
+    int start = (m_activeIndex < 0) ? 0 : (m_activeIndex + 1);
+    for (int i = start; i < total; ++i) {
+        int deckIdx = -1;
+        if (showAtFlatIndex(i, &deckIdx) && deckIdx >= 0) {
+            setActiveIndex(i);
+            return;
+        }
+    }
+}
+
+void ShowViewModel::selectPreviousDeck() {
+    int total = rowCount();
+    if (total <= 0) return;
+
+    int start = (m_activeIndex < 0) ? (total - 1) : (m_activeIndex - 1);
+    for (int i = start; i >= 0; --i) {
+        int deckIdx = -1;
+        if (showAtFlatIndex(i, &deckIdx) && deckIdx >= 0) {
+            setActiveIndex(i);
+            return;
+        }
+    }
+}
+
 void ShowViewModel::loadShow(const QString& filePath) {
     QString path = filePath;
     if (path.startsWith("file://")) {

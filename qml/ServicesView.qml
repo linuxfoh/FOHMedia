@@ -16,6 +16,132 @@ SplitView {
     property bool isEditingArrangement: false
     property int activeInsertIndex: -1
 
+    readonly property bool hasOpenDialog:
+        newServiceDialog.visible ||
+        newBlankDeckDialog.visible ||
+        loadLyricsDialog.visible ||
+        loadServiceDialog.visible ||
+        removeServicesDialog.visible ||
+        confirmRemoveServiceDialog.visible ||
+        confirmRemoveDeckDialog.visible ||
+        renameDialog.visible ||
+        cloneDialog.visible ||
+        serviceFileDialog.visible
+
+    readonly property bool shortcutsEnabled:
+        servicesView.visible && !window.isEditingText() && !hasOpenDialog
+
+    function openNewServiceDialog() {
+        newServiceInput.text = ""
+        newServiceDialog.open()
+    }
+
+    function openAddImageDeckDialog() {
+        newBlankDeckDialog.open()
+    }
+
+    function openAddLyricsDialog() {
+        loadLyricsDialog.open()
+    }
+
+    function openLoadServiceDialog() {
+        loadServiceDialog.open()
+    }
+
+    function toggleEditArrangement() {
+        servicesView.isEditingArrangement = !servicesView.isEditingArrangement
+        if (!servicesView.isEditingArrangement) {
+            servicesView.forceSlideGridFocus()
+            AppContext.slideDeckModel.saveAllEdits()
+            if (AppContext.displayEngine) {
+                let liveIndex = AppContext.displayEngine.currentSlideNumber - 1
+                if (liveIndex >= 0 && liveIndex < AppContext.slideDeckModel.rowCount()) {
+                    slideGrid.currentIndex = liveIndex
+                    AppContext.slideDeckModel.selectedSlideIndex = liveIndex
+                    let cols = Math.max(1, Math.floor(slideGrid.width / slideGrid.cellWidth))
+                    let lookAheadIndex = Math.min(AppContext.slideDeckModel.rowCount() - 1, liveIndex + cols)
+                    if (lookAheadIndex >= 0) slideGrid.positionViewAtIndex(lookAheadIndex, GridView.Contain)
+                    slideGrid.positionViewAtIndex(liveIndex, GridView.Contain)
+                }
+            }
+        }
+    }
+
+    function openCloneArrangementDialog() {
+        if (AppContext.slideDeckModel.deck && AppContext.slideDeckModel.deck.activeArrangementName) {
+            cloneDialog.sourceName = AppContext.slideDeckModel.deck.activeArrangementName
+            var prefix = servicesView.getArrangementPrefix()
+            if (prefix) {
+                cloneDialog.nameInput = prefix
+            } else {
+                cloneDialog.nameInput = cloneDialog.sourceName + " (Copy)"
+            }
+            cloneDialog.open()
+        }
+    }
+
+    function openRenameArrangementDialog() {
+        if (AppContext.slideDeckModel.deck && AppContext.slideDeckModel.deck.activeArrangementName) {
+            renameDialog.sourceName = AppContext.slideDeckModel.deck.activeArrangementName
+            renameDialog.nameInput = renameDialog.sourceName
+            renameDialog.open()
+        }
+    }
+
+    // Keyboard shortcuts (Ctrl maps to Cmd on macOS; Ctrl+Alt maps to Cmd+Opt on macOS)
+    Shortcut {
+        sequence: "Ctrl+N"
+        autoRepeat: false
+        enabled: servicesView.shortcutsEnabled
+        onActivated: servicesView.openNewServiceDialog()
+    }
+    Shortcut {
+        sequence: "Ctrl+I"
+        autoRepeat: false
+        enabled: servicesView.shortcutsEnabled
+        onActivated: servicesView.openAddImageDeckDialog()
+    }
+    Shortcut {
+        sequence: "Ctrl+D"
+        autoRepeat: false
+        enabled: servicesView.shortcutsEnabled
+        onActivated: servicesView.openAddLyricsDialog()
+    }
+    Shortcut {
+        sequence: "Ctrl+S"
+        autoRepeat: false
+        enabled: servicesView.shortcutsEnabled
+        onActivated: servicesView.openLoadServiceDialog()
+    }
+    Shortcut {
+        sequence: "Ctrl+Down"
+        enabled: servicesView.shortcutsEnabled
+        onActivated: AppContext.showModel.selectNextDeck()
+    }
+    Shortcut {
+        sequence: "Ctrl+Up"
+        enabled: servicesView.shortcutsEnabled
+        onActivated: AppContext.showModel.selectPreviousDeck()
+    }
+    Shortcut {
+        sequence: "Ctrl+E"
+        autoRepeat: false
+        enabled: servicesView.visible && !servicesView.hasOpenDialog && (!window.isEditingText() || servicesView.isEditingArrangement)
+        onActivated: servicesView.toggleEditArrangement()
+    }
+    Shortcut {
+        sequence: "Ctrl+C"
+        autoRepeat: false
+        enabled: servicesView.shortcutsEnabled
+        onActivated: servicesView.openCloneArrangementDialog()
+    }
+    Shortcut {
+        sequence: "Ctrl+R"
+        autoRepeat: false
+        enabled: servicesView.shortcutsEnabled
+        onActivated: servicesView.openRenameArrangementDialog()
+    }
+
     function advanceSlide() {
         slideGrid.advanceSlide();
     }
@@ -93,16 +219,11 @@ SplitView {
                         text: "📄" // New icon
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                         FohToolTip {
-
                             visible: parent.hovered
-
                             text: "New Service"
-
+                            shortcut: "Ctrl+N"
                         }
-                        onClicked: {
-                            newServiceInput.text = ""
-                            newServiceDialog.open()
-                        }
+                        onClicked: servicesView.openNewServiceDialog()
                     }
                     ToolButton {
                         focusPolicy: Qt.NoFocus
@@ -111,45 +232,39 @@ SplitView {
                         FohToolTip {
                             visible: parent.hovered
                             text: "Add Image Deck"
+                            shortcut: "Ctrl+I"
                         }
-                        onClicked: newBlankDeckDialog.open()
+                        onClicked: servicesView.openAddImageDeckDialog()
                     }
                     ToolButton {
                         focusPolicy: Qt.NoFocus
                         text: "🎵" // Lyrics icon
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                         FohToolTip {
-
                             visible: parent.hovered
-
-                            text: "Load Lyrics into Service"
-
+                            text: "Add Lyrics"
+                            shortcut: "Ctrl+D"
                         }
-                        onClicked: loadLyricsDialog.open()
+                        onClicked: servicesView.openAddLyricsDialog()
                     }
                     ToolButton {
                         focusPolicy: Qt.NoFocus
                         text: "⊕" // Plus/Load icon
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                         FohToolTip {
-
                             visible: parent.hovered
-
-                            text: "Load Service from Library"
-
+                            text: "Load Service"
+                            shortcut: "Ctrl+S"
                         }
-                        onClicked: loadServiceDialog.open()
+                        onClicked: servicesView.openLoadServiceDialog()
                     }
                     ToolButton {
                         focusPolicy: Qt.NoFocus
                         text: "⎘" // Import icon
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                         FohToolTip {
-
                             visible: parent.hovered
-
-                            text: "Import Service from File"
-
+                            text: "Import Service"
                         }
                         onClicked: serviceFileDialog.open()
                     }
@@ -158,11 +273,8 @@ SplitView {
                         text: "🗑️" // Trash icon
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                         FohToolTip {
-
                             visible: parent.hovered
-
                             text: "Remove Services"
-
                         }
                         onClicked: removeServicesDialog.open()
                     }
@@ -189,6 +301,7 @@ SplitView {
                 height: 500
                 parent: Overlay.overlay
                 anchors.centerIn: parent
+                focus: true
 
                 property var allShows: []
                 property var filteredShows: []
@@ -196,7 +309,9 @@ SplitView {
                 onOpened: {
                     allShows = AppContext.showModel.getAvailableShows()
                     filterShows()
-                    searchInput.forceActiveFocus()
+                    Qt.callLater(function() {
+                        searchInput.forceActiveFocus()
+                    })
                 }
 
                 function filterShows() {
@@ -276,6 +391,7 @@ SplitView {
                 width: 300
                 parent: Overlay.overlay
                 anchors.centerIn: parent
+                focus: true
 
                 property bool hasManualName: false
 
@@ -296,8 +412,10 @@ SplitView {
                 onOpened: {
                     hasManualName = false
                     updateAutoName()
-                    newServiceInput.forceActiveFocus()
-                    newServiceInput.selectAll()
+                    Qt.callLater(function() {
+                        newServiceInput.forceActiveFocus()
+                        newServiceInput.selectAll()
+                    })
                 }
 
                 onAccepted: {
@@ -555,11 +673,14 @@ SplitView {
                 width: 300
                 parent: Overlay.overlay
                 anchors.centerIn: parent
+                focus: true
 
                 onOpened: {
                     deckNameInput.text = "Images"
-                    deckNameInput.selectAll()
-                    deckNameInput.forceActiveFocus()
+                    Qt.callLater(function() {
+                        deckNameInput.forceActiveFocus()
+                        deckNameInput.selectAll()
+                    })
                 }
 
                 onAccepted: {
@@ -588,6 +709,7 @@ SplitView {
                 height: 500
                 parent: Overlay.overlay
                 anchors.centerIn: parent
+                focus: true
 
                 property var allDecks: []
                 property var filteredDecks: []
@@ -595,7 +717,9 @@ SplitView {
                 onOpened: {
                     allDecks = AppContext.showModel.getAvailableDecks()
                     filterDecks()
-                    lyricsSearchInput.forceActiveFocus()
+                    Qt.callLater(function() {
+                        lyricsSearchInput.forceActiveFocus()
+                    })
                 }
 
                 function filterDecks() {
@@ -1006,32 +1130,13 @@ SplitView {
                     text: "✎"
                     font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                     FohToolTip {
-
                         visible: parent.hovered
-
                         text: "Edit Arrangement"
-
+                        shortcut: "Ctrl+E"
                     }
                     checkable: true
                     checked: servicesView.isEditingArrangement
-                    onClicked: {
-                        servicesView.isEditingArrangement = !servicesView.isEditingArrangement
-                        if (!servicesView.isEditingArrangement) {
-                            servicesView.forceSlideGridFocus()
-                            AppContext.slideDeckModel.saveAllEdits()
-                            if (AppContext.displayEngine) {
-                                let liveIndex = AppContext.displayEngine.currentSlideNumber - 1
-                                if (liveIndex >= 0 && liveIndex < AppContext.slideDeckModel.rowCount()) {
-                                    slideGrid.currentIndex = liveIndex
-                                    AppContext.slideDeckModel.selectedSlideIndex = liveIndex
-                                    let cols = Math.max(1, Math.floor(slideGrid.width / slideGrid.cellWidth))
-                                    let lookAheadIndex = Math.min(AppContext.slideDeckModel.rowCount() - 1, liveIndex + cols)
-                                    if (lookAheadIndex >= 0) slideGrid.positionViewAtIndex(lookAheadIndex, GridView.Contain)
-                                    slideGrid.positionViewAtIndex(liveIndex, GridView.Contain)
-                                }
-                            }
-                        }
-                    }
+                    onClicked: servicesView.toggleEditArrangement()
                 }
                 ToolButton {
                     id: cloneArrangementBtn
@@ -1039,24 +1144,11 @@ SplitView {
                     text: "⧉" // Two joined squares (Clone)
                     font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                     FohToolTip {
-
                         visible: parent.hovered
-
                         text: "Clone Arrangement"
-
+                        shortcut: "Ctrl+C"
                     }
-                    onClicked: {
-                        if (AppContext.slideDeckModel.deck && AppContext.slideDeckModel.deck.activeArrangementName) {
-                            cloneDialog.sourceName = AppContext.slideDeckModel.deck.activeArrangementName
-                            var prefix = servicesView.getArrangementPrefix()
-                            if (prefix) {
-                                cloneDialog.nameInput = prefix
-                            } else {
-                                cloneDialog.nameInput = cloneDialog.sourceName + " (Copy)"
-                            }
-                            cloneDialog.open()
-                        }
-                    }
+                    onClicked: servicesView.openCloneArrangementDialog()
                 }
                 ToolButton {
                     id: renameArrangementBtn
@@ -1066,14 +1158,9 @@ SplitView {
                     FohToolTip {
                         visible: parent.hovered
                         text: "Rename Arrangement"
+                        shortcut: "Ctrl+R"
                     }
-                    onClicked: {
-                        if (AppContext.slideDeckModel.deck && AppContext.slideDeckModel.deck.activeArrangementName) {
-                            renameDialog.sourceName = AppContext.slideDeckModel.deck.activeArrangementName
-                            renameDialog.nameInput = renameDialog.sourceName
-                            renameDialog.open()
-                        }
-                    }
+                    onClicked: servicesView.openRenameArrangementDialog()
                 }
             }
 
@@ -1637,6 +1724,7 @@ SplitView {
                     if (!servicesView.isEditingArrangement) { advanceSlide(); event.accepted = true; }
                 }
                 Keys.onDownPressed: event => {
+                    if (event.modifiers !== Qt.NoModifier) return;
                     if (event.isAutoRepeat) { event.accepted = true; return; }
                     if (AppContext.displayEngine && AppContext.displayEngine.isRunning) return;
                     if (!servicesView.isEditingArrangement) { advanceSlide(); event.accepted = true; }
@@ -1647,6 +1735,7 @@ SplitView {
                     if (!servicesView.isEditingArrangement) { reverseSlide(); event.accepted = true; }
                 }
                 Keys.onUpPressed: event => {
+                    if (event.modifiers !== Qt.NoModifier) return;
                     if (event.isAutoRepeat) { event.accepted = true; return; }
                     if (AppContext.displayEngine && AppContext.displayEngine.isRunning) return;
                     if (!servicesView.isEditingArrangement) { reverseSlide(); event.accepted = true; }
@@ -2084,8 +2173,10 @@ SplitView {
         id: renameDialog
         title: "Rename Arrangement"
         standardButtons: Dialog.Ok | Dialog.Cancel
+        parent: Overlay.overlay
         anchors.centerIn: parent
         modal: true
+        focus: true
         width: 400
         
         property string sourceName: ""
@@ -2117,8 +2208,10 @@ SplitView {
         }
         
         onOpened: {
-            renameNameField.forceActiveFocus()
-            renameNameField.selectAll()
+            Qt.callLater(function() {
+                renameNameField.forceActiveFocus()
+                renameNameField.selectAll()
+            })
         }
     }
     
@@ -2126,8 +2219,10 @@ SplitView {
         id: cloneDialog
         title: "Clone Arrangement"
         standardButtons: Dialog.Ok | Dialog.Cancel
+        parent: Overlay.overlay
         anchors.centerIn: parent
         modal: true
+        focus: true
         width: 400
         
         property string sourceName: ""
@@ -2160,8 +2255,10 @@ SplitView {
         }
         
         onOpened: {
-            nameField.forceActiveFocus()
-            nameField.cursorPosition = nameField.text.length
+            Qt.callLater(function() {
+                nameField.forceActiveFocus()
+                nameField.cursorPosition = nameField.text.length
+            })
         }
     }
 }
