@@ -76,6 +76,7 @@ Rectangle {
     
     signal textEditFinished(string newText)
     signal editingStarted()
+    signal exitTextEditRequested()
 
     // Internal mapping of text alignment enum values from Qt::Alignment
     function getHAlign(alignment) {
@@ -206,6 +207,12 @@ Rectangle {
                 if (activeFocus && root.quickEditEnabled) {
                     root.editingStarted()
                 }
+            }
+
+            Keys.onEscapePressed: (event) => {
+                textEditItem.focus = false
+                root.exitTextEditRequested()
+                event.accepted = true
             }
         }
 
@@ -399,7 +406,10 @@ Rectangle {
         }
     }
     
-    function forceTextEditFocus() {
+    function forceTextEditFocus(moveCursorToEnd) {
         textEditItem.forceActiveFocus()
+        if (moveCursorToEnd === true) {
+            textEditItem.cursorPosition = textEditItem.text.length
+        }
     }
 }

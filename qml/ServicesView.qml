@@ -50,7 +50,12 @@ SplitView {
 
     function toggleEditArrangement() {
         servicesView.isEditingArrangement = !servicesView.isEditingArrangement
-        if (!servicesView.isEditingArrangement) {
+        if (servicesView.isEditingArrangement) {
+            if (slideGrid.currentIndex < 0 && slideGrid.count > 0) {
+                slideGrid.currentIndex = 0
+            }
+            servicesView.forceSlideGridFocus()
+        } else {
             servicesView.forceSlideGridFocus()
             AppContext.slideDeckModel.saveAllEdits()
             if (AppContext.displayEngine) {
@@ -1713,32 +1718,122 @@ SplitView {
                     return true;
                 }
 
+                function gridColumns() {
+                    return Math.max(1, Math.floor(slideGrid.width / slideGrid.cellWidth));
+                }
+
+                function moveEditSelectionHorizontal(delta) {
+                    if (count <= 0) return;
+                    let base = currentIndex < 0 ? 0 : currentIndex;
+                    let next = Math.max(0, Math.min(count - 1, base + delta));
+                    if (next !== currentIndex) {
+                        currentIndex = next;
+                    }
+                    positionViewAtIndex(currentIndex, GridView.Contain);
+                }
+
+                function moveEditSelectionVertical(rowDelta) {
+                    if (count <= 0) return;
+                    let cols = gridColumns();
+                    let base = currentIndex < 0 ? 0 : currentIndex;
+                    let target = base + rowDelta * cols;
+                    if (rowDelta > 0) {
+                        if (target < count) {
+                            currentIndex = target;
+                        } else if (Math.floor(base / cols) < Math.floor((count - 1) / cols)) {
+                            currentIndex = count - 1;
+                        }
+                    } else if (rowDelta < 0 && target >= 0) {
+                        currentIndex = target;
+                    }
+                    positionViewAtIndex(currentIndex, GridView.Contain);
+                }
+
+                function beginEditingCurrentSlide() {
+                    if (count <= 0) return;
+                    if (currentIndex < 0) currentIndex = 0;
+                    positionViewAtIndex(currentIndex, GridView.Contain);
+                    Qt.callLater(function() {
+                        if (slideGrid.currentItem && typeof slideGrid.currentItem.beginTextEdit === "function") {
+                            slideGrid.currentItem.beginTextEdit();
+                        }
+                    });
+                }
+
                 Keys.onSpacePressed: event => {
                     if (event.isAutoRepeat) { event.accepted = true; return; }
                     if (AppContext.displayEngine && AppContext.displayEngine.isRunning) return;
                     if (!servicesView.isEditingArrangement) { advanceSlide(); event.accepted = true; }
                 }
                 Keys.onRightPressed: event => {
+                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (servicesView.isEditingArrangement) {
+                        if (!window.isEditingText() && !servicesView.hasOpenDialog) {
+                            moveEditSelectionHorizontal(1);
+                            event.accepted = true;
+                        }
+                        return;
+                    }
                     if (event.isAutoRepeat) { event.accepted = true; return; }
                     if (AppContext.displayEngine && AppContext.displayEngine.isRunning) return;
-                    if (!servicesView.isEditingArrangement) { advanceSlide(); event.accepted = true; }
+                    advanceSlide();
+                    event.accepted = true;
                 }
                 Keys.onDownPressed: event => {
                     if (event.modifiers !== Qt.NoModifier) return;
+                    if (servicesView.isEditingArrangement) {
+                        if (!window.isEditingText() && !servicesView.hasOpenDialog) {
+                            moveEditSelectionVertical(1);
+                            event.accepted = true;
+                        }
+                        return;
+                    }
                     if (event.isAutoRepeat) { event.accepted = true; return; }
                     if (AppContext.displayEngine && AppContext.displayEngine.isRunning) return;
-                    if (!servicesView.isEditingArrangement) { advanceSlide(); event.accepted = true; }
+                    advanceSlide();
+                    event.accepted = true;
                 }
                 Keys.onLeftPressed: event => {
+                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (servicesView.isEditingArrangement) {
+                        if (!window.isEditingText() && !servicesView.hasOpenDialog) {
+                            moveEditSelectionHorizontal(-1);
+                            event.accepted = true;
+                        }
+                        return;
+                    }
                     if (event.isAutoRepeat) { event.accepted = true; return; }
                     if (AppContext.displayEngine && AppContext.displayEngine.isRunning) return;
-                    if (!servicesView.isEditingArrangement) { reverseSlide(); event.accepted = true; }
+                    reverseSlide();
+                    event.accepted = true;
                 }
                 Keys.onUpPressed: event => {
                     if (event.modifiers !== Qt.NoModifier) return;
+                    if (servicesView.isEditingArrangement) {
+                        if (!window.isEditingText() && !servicesView.hasOpenDialog) {
+                            moveEditSelectionVertical(-1);
+                            event.accepted = true;
+                        }
+                        return;
+                    }
                     if (event.isAutoRepeat) { event.accepted = true; return; }
                     if (AppContext.displayEngine && AppContext.displayEngine.isRunning) return;
-                    if (!servicesView.isEditingArrangement) { reverseSlide(); event.accepted = true; }
+                    reverseSlide();
+                    event.accepted = true;
+                }
+                Keys.onReturnPressed: event => {
+                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (servicesView.isEditingArrangement && !window.isEditingText() && !servicesView.hasOpenDialog) {
+                        beginEditingCurrentSlide();
+                        event.accepted = true;
+                    }
+                }
+                Keys.onEnterPressed: event => {
+                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (servicesView.isEditingArrangement && !window.isEditingText() && !servicesView.hasOpenDialog) {
+                        beginEditingCurrentSlide();
+                        event.accepted = true;
+                    }
                 }
                 function advanceSlide() {
                     if (!slideGrid.canStepSlide()) return;
@@ -1787,6 +1882,10 @@ SplitView {
                     id: slideCardRoot
                     width: slideGrid.cellWidth - 20
                     height: slideGrid.cellHeight - 20
+
+                    function beginTextEdit() {
+                        slidePreviewItem.forceTextEditFocus(true)
+                    }
 
                     RowLayout {
                         anchors.fill: parent
@@ -1847,6 +1946,9 @@ SplitView {
                                     slideGrid.currentIndex = index
                                 }
                                 slidePreviewItem.forceTextEditFocus()
+                            }
+                            onExitTextEditRequested: {
+                                slideGrid.forceActiveFocus()
                             }
                         }
                     }

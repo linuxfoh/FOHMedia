@@ -102,38 +102,41 @@ ApplicationWindow {
         }
     }
 
+    readonly property bool isEditingArrangement:
+        stackView.currentItem && stackView.currentItem.isEditingArrangement === true
+
     Shortcut {
         sequence: "Space"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText()
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Right"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText()
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Down"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText()
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Left"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText()
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
         onActivated: window.reverseSlide()
     }
 
     Shortcut {
         sequence: "Up"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText()
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
         onActivated: window.reverseSlide()
     }
 
