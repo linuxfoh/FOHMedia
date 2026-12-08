@@ -34,6 +34,7 @@ class AppContext : public QObject {
     Q_PROPERTY(SettingsManager* settingsManager READ settingsManager CONSTANT)
     Q_PROPERTY(MediaViewModel* imageMediaModel READ imageMediaModel CONSTANT)
     Q_PROPERTY(MediaViewModel* videoMediaModel READ videoMediaModel CONSTANT)
+    Q_PROPERTY(QString fixedFontFamily READ fixedFontFamily CONSTANT)
 
 public:
     // Requires QQmlEngine pointer so DisplayEngine can reuse the main QML engine
@@ -52,6 +53,7 @@ public:
     SettingsManager* settingsManager() const { return m_settingsManager; }
     MediaViewModel* imageMediaModel() const { return m_imageMediaModel; }
     MediaViewModel* videoMediaModel() const { return m_videoMediaModel; }
+    QString fixedFontFamily() const;
 
     Q_INVOKABLE QUrl getLocalFileUrl(const QString& path) const;
     Q_INVOKABLE QUrl getImageProviderUrl(const QString& path) const;

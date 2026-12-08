@@ -105,38 +105,61 @@ ApplicationWindow {
     readonly property bool isEditingArrangement:
         stackView.currentItem && stackView.currentItem.isEditingArrangement === true
 
+    readonly property bool hasGlobalDialog: confirmStopPresentationDialog.visible
+
+    function togglePresentation() {
+        if (!AppContext.displayEngine) return;
+        if (AppContext.displayEngine.isRunning) {
+            if (!confirmStopPresentationDialog.visible) {
+                confirmStopPresentationDialog.open()
+            }
+        } else {
+            AppContext.displayEngine.start()
+            if (stackView.currentItem && typeof stackView.currentItem.forceSlideGridFocus === "function") {
+                stackView.currentItem.forceSlideGridFocus()
+            }
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Alt+P"
+        autoRepeat: false
+        enabled: !window.isEditingText() && !confirmStopPresentationDialog.visible
+        onActivated: window.togglePresentation()
+    }
+
     Shortcut {
         sequence: "Space"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Right"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Down"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Left"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
         onActivated: window.reverseSlide()
     }
 
     Shortcut {
         sequence: "Up"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement
+        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
         onActivated: window.reverseSlide()
     }
 
@@ -327,23 +350,12 @@ ApplicationWindow {
                 text: (AppContext.displayEngine && AppContext.displayEngine.isRunning) ? "\u25A0" : "\u25B6" // Stop or Play icon
                 font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                 FohToolTip {
-
                     visible: parent.hovered
-
                     text: (AppContext.displayEngine && AppContext.displayEngine.isRunning) ? "Stop Show" : "Present Show"
-
+                    shortcut: "Ctrl+Alt+P"
                 }
                 palette.buttonText: (AppContext.displayEngine && AppContext.displayEngine.isRunning) ? "#ff4444" : window.palette.buttonText
-                onClicked: {
-                    if (AppContext.displayEngine && AppContext.displayEngine.isRunning) {
-                        AppContext.displayEngine.stop()
-                    } else {
-                        AppContext.displayEngine.start()
-                        if (stackView.currentItem && typeof stackView.currentItem.forceSlideGridFocus === "function") {
-                            stackView.currentItem.forceSlideGridFocus()
-                        }
-                    }
-                }
+                onClicked: window.togglePresentation()
             }
 
             // Window Controls (hide on macOS)
@@ -401,6 +413,67 @@ ApplicationWindow {
         }
         function onRetreatSlideRequested() {
             window.reverseSlide()
+        }
+    }
+
+    Dialog {
+        id: confirmStopPresentationDialog
+        title: "Stop Presentation"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        dim: true
+        focus: true
+        width: 420
+        leftPadding: 24
+        rightPadding: 24
+        topPadding: 18
+        bottomPadding: 16
+
+        contentItem: RowLayout {
+            spacing: 16
+
+            Rectangle {
+                Layout.preferredWidth: 38
+                Layout.preferredHeight: 38
+                Layout.alignment: Qt.AlignVCenter
+                radius: 19
+                color: Qt.rgba(1, 0.27, 0.27, 0.16)
+                border.color: Qt.rgba(1, 0.27, 0.27, 0.45)
+                border.width: 1
+
+                Label {
+                    anchors.centerIn: parent
+                    text: "\u25A0"
+                    color: "#ff4444"
+                    font.pixelSize: 15
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                Layout.bottomMargin: 12
+                text: "Are you sure you want to stop presenting to the displays?"
+                wrapMode: Text.WordWrap
+                font.pixelSize: 14
+                lineHeight: 1.3
+            }
+        }
+
+        onAccepted: {
+            if (AppContext.displayEngine) {
+                AppContext.displayEngine.stop()
+            }
+        }
+
+        onClosed: {
+            Qt.callLater(function() {
+                if (stackView.currentItem && typeof stackView.currentItem.forceSlideGridFocus === "function") {
+                    stackView.currentItem.forceSlideGridFocus()
+                }
+            })
         }
     }
 }

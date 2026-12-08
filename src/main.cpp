@@ -83,8 +83,6 @@ int main(int argc, char *argv[]) {
     // Load fonts
     QFontDatabase::addApplicationFont(":/default_font.ttf");
     QFontDatabase::addApplicationFont(":/fohmedia/fonts/BebasNeue-Regular.ttf");
-    QFontDatabase::addApplicationFont(":/fohmedia/fonts/Inter-VariableFont_slnt,wght.ttf");
-    QFontDatabase::addApplicationFont(":/fohmedia/fonts/RobotoMono-VariableFont_wght.ttf");
 
     QString appDir = QCoreApplication::applicationDirPath();
     QStringList fontSearchPaths = {
@@ -98,9 +96,14 @@ int main(int argc, char *argv[]) {
         }
     }
     
-    // Explicitly enforce 'Inter' at 11pt globally so Windows and Linux render identically
-    // (Bypasses the OS-level default font differences like Segoe UI vs Ubuntu/Cantarell)
-    QFont defaultFont("Inter");
+    // Use 'Inter' if available; otherwise fall back to the platform UI font
+    // to avoid Qt's missing-font alias lookup cost and warning.
+    QFont defaultFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+#ifndef Q_OS_MACOS
+    if (QFontDatabase::families().contains(QStringLiteral("Inter"))) {
+        defaultFont = QFont(QStringLiteral("Inter"));
+    }
+#endif
     defaultFont.setPointSize(11);
     app.setFont(defaultFont);
 

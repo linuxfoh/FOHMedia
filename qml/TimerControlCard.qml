@@ -166,7 +166,7 @@ Rectangle {
             color: root.isNegative ? "red" : "#00ffff" // Electric blue
             font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 22 : 24
             font.bold: true
-            font.family: "Monospace"
+            font.family: AppContext.fixedFontFamily
             horizontalAlignment: Text.AlignRight
             Layout.fillWidth: true
             Layout.rightMargin: 10
@@ -293,7 +293,7 @@ Rectangle {
             color: root.isNegative ? "red" : "#00ffff" // Electric blue
             font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 34 : 36 // Larger in control state
             font.bold: true
-            font.family: "Monospace"
+            font.family: AppContext.fixedFontFamily
             horizontalAlignment: Text.AlignHCenter
             Layout.fillWidth: true
             Layout.margins: 5

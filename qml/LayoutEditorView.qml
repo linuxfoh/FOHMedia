@@ -170,7 +170,7 @@ Item {
                             anchors.fill: parent
                             text: "Main Text Box"
                             color: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.fontColor : "white"
-                            font.family: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.fontFamily : "sans-serif"
+                            font.family: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.fontFamily : Qt.application.font.family
                             font.pixelSize: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.fontSize : 40
                             font.bold: AppContext.layoutEditorModel.hasActiveLayout && AppContext.layoutEditorModel.isBold
                             font.italic: AppContext.layoutEditorModel.hasActiveLayout && AppContext.layoutEditorModel.isItalic
@@ -229,7 +229,7 @@ Item {
                             anchors.fill: parent
                             text: "Next Text Box"
                             color: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.nextFontColor : "white"
-                            font.family: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.nextFontFamily : "sans-serif"
+                            font.family: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.nextFontFamily : Qt.application.font.family
                             font.pixelSize: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.nextFontSize : 30
                             font.bold: AppContext.layoutEditorModel.hasActiveLayout && AppContext.layoutEditorModel.nextIsBold
                             font.italic: AppContext.layoutEditorModel.hasActiveLayout && AppContext.layoutEditorModel.nextIsItalic

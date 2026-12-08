@@ -6,6 +6,7 @@
 #include <QQmlEngine>
 #include <QRegularExpression>
 #include <QKeySequence>
+#include <QFontDatabase>
 
 QColor AppContext::getComponentColor(const QString& name, const QColor& fallbackColor) const {
     if (name.isEmpty()) return fallbackColor;
@@ -229,4 +230,8 @@ QUrl AppContext::getImageProviderUrl(const QString& path) const {
 QString AppContext::formatShortcut(const QString& sequence) const {
     if (sequence.isEmpty()) return {};
     return QKeySequence(sequence).toString(QKeySequence::NativeText);
+}
+
+QString AppContext::fixedFontFamily() const {
+    return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
 }

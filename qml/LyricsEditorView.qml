@@ -519,7 +519,7 @@ Item {
                         TextArea {
                             id: lyricsEditor
                             text: AppContext.lyricsModel.rawLyricsText
-                            font.family: "Monospace"
+                            font.family: AppContext.fixedFontFamily
                             font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 14
                             wrapMode: TextArea.Wrap
                             selectByMouse: true

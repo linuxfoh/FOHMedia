@@ -26,7 +26,8 @@ SplitView {
         confirmRemoveDeckDialog.visible ||
         renameDialog.visible ||
         cloneDialog.visible ||
-        serviceFileDialog.visible
+        serviceFileDialog.visible ||
+        window.hasGlobalDialog
 
     readonly property bool shortcutsEnabled:
         servicesView.visible && !window.isEditingText() && !hasOpenDialog
