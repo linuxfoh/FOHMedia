@@ -31,6 +31,12 @@ SplitView {
     readonly property bool shortcutsEnabled:
         servicesView.visible && !window.isEditingText() && !hasOpenDialog
 
+    onHasOpenDialogChanged: {
+        if (!hasOpenDialog && servicesView.visible) {
+            Qt.callLater(servicesView.forceSlideGridFocus)
+        }
+    }
+
     function openNewServiceDialog() {
         newServiceInput.text = ""
         newServiceDialog.open()
@@ -121,12 +127,18 @@ SplitView {
     Shortcut {
         sequence: "Ctrl+Down"
         enabled: servicesView.shortcutsEnabled
-        onActivated: AppContext.showModel.selectNextDeck()
+        onActivated: {
+            AppContext.showModel.selectNextDeck()
+            servicesView.forceSlideGridFocus()
+        }
     }
     Shortcut {
         sequence: "Ctrl+Up"
         enabled: servicesView.shortcutsEnabled
-        onActivated: AppContext.showModel.selectPreviousDeck()
+        onActivated: {
+            AppContext.showModel.selectPreviousDeck()
+            servicesView.forceSlideGridFocus()
+        }
     }
     Shortcut {
         sequence: "Ctrl+E"
@@ -1006,6 +1018,7 @@ SplitView {
 
                                                 onClicked: {
                                                     AppContext.showModel.setActiveIndex(deckCardContainer.itemFlatIndex);
+                                                    servicesView.forceSlideGridFocus();
                                                 }
                                             }
 
@@ -1696,6 +1709,7 @@ SplitView {
                 Connections {
                     target: AppContext.slideDeckModel
                     function onSelectedSlideChanged() {
+                        if (servicesView.isEditingArrangement) return;
                         if (slideGrid.currentIndex !== AppContext.slideDeckModel.selectedSlideIndex) {
                             slideGrid.currentIndex = AppContext.slideDeckModel.selectedSlideIndex
                         }
@@ -1760,13 +1774,17 @@ SplitView {
                     });
                 }
 
+                function hasNonKeypadModifiers(modifiers) {
+                    return (modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0;
+                }
+
                 Keys.onSpacePressed: event => {
                     if (event.isAutoRepeat) { event.accepted = true; return; }
                     if (AppContext.displayEngine && AppContext.displayEngine.isRunning) return;
                     if (!servicesView.isEditingArrangement) { advanceSlide(); event.accepted = true; }
                 }
                 Keys.onRightPressed: event => {
-                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (hasNonKeypadModifiers(event.modifiers)) return;
                     if (servicesView.isEditingArrangement) {
                         if (!window.isEditingText() && !servicesView.hasOpenDialog) {
                             moveEditSelectionHorizontal(1);
@@ -1780,7 +1798,7 @@ SplitView {
                     event.accepted = true;
                 }
                 Keys.onDownPressed: event => {
-                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (hasNonKeypadModifiers(event.modifiers)) return;
                     if (servicesView.isEditingArrangement) {
                         if (!window.isEditingText() && !servicesView.hasOpenDialog) {
                             moveEditSelectionVertical(1);
@@ -1794,7 +1812,7 @@ SplitView {
                     event.accepted = true;
                 }
                 Keys.onLeftPressed: event => {
-                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (hasNonKeypadModifiers(event.modifiers)) return;
                     if (servicesView.isEditingArrangement) {
                         if (!window.isEditingText() && !servicesView.hasOpenDialog) {
                             moveEditSelectionHorizontal(-1);
@@ -1808,7 +1826,7 @@ SplitView {
                     event.accepted = true;
                 }
                 Keys.onUpPressed: event => {
-                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (hasNonKeypadModifiers(event.modifiers)) return;
                     if (servicesView.isEditingArrangement) {
                         if (!window.isEditingText() && !servicesView.hasOpenDialog) {
                             moveEditSelectionVertical(-1);
@@ -1822,14 +1840,14 @@ SplitView {
                     event.accepted = true;
                 }
                 Keys.onReturnPressed: event => {
-                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (hasNonKeypadModifiers(event.modifiers)) return;
                     if (servicesView.isEditingArrangement && !window.isEditingText() && !servicesView.hasOpenDialog) {
                         beginEditingCurrentSlide();
                         event.accepted = true;
                     }
                 }
                 Keys.onEnterPressed: event => {
-                    if (event.modifiers !== Qt.NoModifier) return;
+                    if (hasNonKeypadModifiers(event.modifiers)) return;
                     if (servicesView.isEditingArrangement && !window.isEditingText() && !servicesView.hasOpenDialog) {
                         beginEditingCurrentSlide();
                         event.accepted = true;
