@@ -28,6 +28,7 @@
 #include "MediaImageProvider.h"
 #include "ChromecastManager.h"
 #include "ChromecastDiscovery.h"
+#include "WebStageServer.h"
 
 int main(int argc, char *argv[]) {
     // Enable alpha buffer for transparent QQuickWindow / QQuickView instances
@@ -161,6 +162,7 @@ int main(int argc, char *argv[]) {
     qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
     qmlRegisterUncreatableType<ChromecastManager>("fohmedia", 1, 0, "ChromecastManager", "Provided by AppContext");
     qmlRegisterUncreatableType<ChromecastDiscovery>("fohmedia", 1, 0, "ChromecastDiscovery", "Provided by AppContext");
+    qmlRegisterUncreatableType<WebStageServer>("fohmedia", 1, 0, "WebStageServer", "Provided by AppContext");
 
     using namespace Qt::StringLiterals;
     const QUrl url(u"qrc:/fohmedia/qml/Main.qml"_s);

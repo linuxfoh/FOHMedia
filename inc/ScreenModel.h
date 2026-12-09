@@ -25,6 +25,7 @@ struct ScreenConfig {
     static constexpr int DisabledDisplay   = -2;
     static constexpr int VirtualObsDisplay = -3;
     static constexpr int ChromecastDisplay = -4;
+    static constexpr int WebDisplay        = -5;
 
     QString id;
     QString name;
@@ -36,10 +37,13 @@ struct ScreenConfig {
     bool monitorEnabled = true;
     bool disabled = false;
     bool presentationDisabled = false;
+    bool webMirrorEnabled = false;
     QList<ChromecastTarget> chromecastTargets;
 
     bool isVirtualObsDisplay() const { return hardwareDisplayIndex == VirtualObsDisplay; }
     bool isChromecastDisplay() const { return hardwareDisplayIndex == ChromecastDisplay; }
+    bool isWebDisplay() const { return hardwareDisplayIndex == WebDisplay; }
+    bool servesWebViewers() const { return isWebDisplay() || webMirrorEnabled; }
 
     QJsonObject toJson() const;
     static ScreenConfig fromJson(const QJsonObject& json);
@@ -61,7 +65,8 @@ public:
         MonitorEnabledRole,
         DisabledRole,
         PresentationDisabledRole,
-        ChromecastTargetsRole
+        ChromecastTargetsRole,
+        WebMirrorEnabledRole
     };
 
     explicit ScreenModel(QObject* parent = nullptr);

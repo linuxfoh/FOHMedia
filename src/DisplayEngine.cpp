@@ -2,6 +2,7 @@
 #include "../inc/ShowSerializer.h"
 #include "../inc/ScreenModel.h"
 #include "../inc/ChromecastManager.h"
+#include "../inc/WebStageServer.h"
 #include "../inc/TimerManager.h"
 #include "../inc/ShowViewModel.h"
 #include "../inc/Show.h"
@@ -420,15 +421,26 @@ void DisplayEngine::onLayoutSaved(const QString& layoutName) {
             item.chromecastOutput->updateLayout(loadSlideLayout(normalized), normalized, isDisabled);
         }
     }
+
+    if (m_webStageServer && !m_activeWebScreens.isEmpty()) {
+        const bool isDisabled = (normalized.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+        for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
+            if (it.value().compare(normalized, Qt::CaseInsensitive) == 0) {
+                m_webStageServer->updateScreenLayout(it.key(), loadSlideLayout(normalized), normalized, isDisabled);
+            }
+        }
+    }
 }
 
 void DisplayEngine::pushChromecastState() {
     if (!m_running) return;
-    bool hasAny = false;
-    for (const auto& item : m_screenViews) {
-        if (item.chromecastOutput) {
-            hasAny = true;
-            break;
+    bool hasAny = !m_activeWebScreens.isEmpty() && m_webStageServer != nullptr;
+    if (!hasAny) {
+        for (const auto& item : m_screenViews) {
+            if (item.chromecastOutput) {
+                hasAny = true;
+                break;
+            }
         }
     }
     if (!hasAny) return;
@@ -437,6 +449,11 @@ void DisplayEngine::pushChromecastState() {
     for (const auto& item : m_screenViews) {
         if (item.chromecastOutput) {
             item.chromecastOutput->updateState(stateJson);
+        }
+    }
+    if (m_webStageServer) {
+        for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
+            m_webStageServer->updateScreenState(it.key(), stateJson);
         }
     }
 }
@@ -550,7 +567,8 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
             break;
         }
     }
-    if (!hasAnyChromecast) return;
+    const bool hasAnyWeb = m_webStageServer != nullptr && !m_activeWebScreens.isEmpty();
+    if (!hasAnyChromecast && !hasAnyWeb) return;
 
     const QJsonObject stateJson = buildChromecastStateJson();
     for (const auto& item : m_screenViews) {
@@ -562,6 +580,18 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
             item.chromecastOutput->updateLayout(loadSlideLayout(targetLayout), targetLayout, isDisabled);
         }
         item.chromecastOutput->updateState(stateJson);
+    }
+
+    if (hasAnyWeb) {
+        for (auto it = m_activeWebScreens.begin(); it != m_activeWebScreens.end(); ++it) {
+            const QString targetLayout = resolveLayoutForChromecastScreen(it.key(), currentSlide);
+            if (forceLayoutRefresh || it.value() != targetLayout) {
+                const bool isDisabled = (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+                m_webStageServer->updateScreenLayout(it.key(), loadSlideLayout(targetLayout), targetLayout, isDisabled);
+                it.value() = targetLayout;
+            }
+            m_webStageServer->updateScreenState(it.key(), stateJson);
+        }
     }
 }
 
@@ -688,6 +718,10 @@ void DisplayEngine::start() {
             }
         }
         m_screenViews.clear();
+    m_activeWebScreens.clear();
+    if (m_webStageServer) {
+        m_webStageServer->clearLiveScreens();
+    }
 
         QList<ScreenConfig> screenConfigs;
         if (m_screenModel && !m_screenModel->screens().isEmpty()) {
@@ -708,7 +742,7 @@ void DisplayEngine::start() {
         bool needsPhysicalDisplay = false;
         for (const auto& cfg : screenConfigs) {
             if (cfg.hardwareDisplayIndex == -2 || cfg.disabled || cfg.presentationDisabled) continue;
-            if (!cfg.isVirtualObsDisplay() && !cfg.isChromecastDisplay()) {
+            if (!cfg.isVirtualObsDisplay() && !cfg.isChromecastDisplay() && !cfg.isWebDisplay()) {
                 needsPhysicalDisplay = true;
                 break;
             }
@@ -718,9 +752,23 @@ void DisplayEngine::start() {
             throw std::runtime_error("No displays detected!");
         }
 
+        m_activeWebScreens.clear();
+
         for (int i = 0; i < screenConfigs.size(); ++i) {
             const ScreenConfig& cfg = screenConfigs[i];
             if (cfg.hardwareDisplayIndex == -2 || cfg.disabled || cfg.presentationDisabled) continue; // Disabled screen
+
+            if (cfg.servesWebViewers()) {
+                m_activeWebScreens.insert(cfg.name, QString());
+                if (m_webStageServer && !m_webStageServer->isListening()) {
+                    const int webPort = m_settingsManager ? m_settingsManager->webDisplayPort() : WebStageServer::kDefaultPort;
+                    m_webStageServer->start(webPort);
+                }
+            }
+
+            if (cfg.isWebDisplay()) {
+                continue; // Pure headless web display; no local window or CastV2 client
+            }
 
             bool isStage = (cfg.name.compare("Stage", Qt::CaseInsensitive) == 0);
 
@@ -796,6 +844,10 @@ void DisplayEngine::stop() {
         }
     }
     m_screenViews.clear();
+    m_activeWebScreens.clear();
+    if (m_webStageServer) {
+        m_webStageServer->clearLiveScreens();
+    }
 
     if (wasRunning) {
         emit stopped();

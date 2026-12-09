@@ -9,4 +9,10 @@
     <file alias="icon.png">Media/logo0_192.png</file>
     <file alias="default_font.ttf">Media/BebasNeue-Regular.ttf</file>
 </qresource>
+<qresource prefix="/fohmedia/cast">
+    <file alias="index.html">chromecast-receiver/index.html</file>
+    <file alias="styles.css">chromecast-receiver/styles.css</file>
+    <file alias="receiver.js">chromecast-receiver/receiver.js</file>
+    <file alias="manifest.json">chromecast-receiver/manifest.json</file>
+</qresource>
 </RCC>

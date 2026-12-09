@@ -2,10 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FOHMedia Stage Receiver</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#000000" />
+  <title>FOHMedia Stage Display</title>
+  <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="styles.css" />
-  <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
 </head>
 <body>
   <div id="viewport">
@@ -14,6 +18,7 @@
     <div id="waiting-screen">
       <div class="waiting-title">FOHMedia</div>
       <div class="waiting-subtitle" id="waiting-status">Waiting for stage layout...</div>
+      <div class="screen-picker" id="screen-picker" hidden></div>
     </div>
 
     <div id="identify-overlay" hidden>
@@ -24,8 +29,33 @@
         <div class="identify-host" id="identify-host"></div>
       </div>
     </div>
+
+    <button id="fullscreen-btn" type="button" hidden aria-label="Enter Fullscreen">⛶ Fullscreen</button>
   </div>
 
-  <script src="receiver.js"></script>
+  <script>
+    (function () {
+      function loadScript(src, done) {
+        var el = document.createElement("script");
+        el.src = src;
+        if (done) {
+          el.onload = done;
+          el.onerror = done;
+        }
+        document.body.appendChild(el);
+      }
+
+      var params = new URLSearchParams(window.location.search);
+      var isLocalWebClient = params.has("screen") || window.location.protocol === "http:" || window.parent !== window;
+      if (isLocalWebClient) {
+        loadScript("receiver.js");
+      } else {
+        // Chromecast HTTPS mode: ensure CAF SDK finishes loading before receiver.js runs
+        loadScript("https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js", function () {
+          loadScript("receiver.js");
+        });
+      }
+    })();
+  </script>
 </body>
 </html>

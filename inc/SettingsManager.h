@@ -22,6 +22,7 @@ class SettingsManager : public QObject {
     Q_PROPERTY(double servicesZoom READ servicesZoom WRITE setServicesZoom NOTIFY servicesZoomChanged)
     Q_PROPERTY(QString chromecastAppId READ chromecastAppId WRITE setChromecastAppId NOTIFY chromecastAppIdChanged)
     Q_PROPERTY(bool chromecastStopOnEnd READ chromecastStopOnEnd WRITE setChromecastStopOnEnd NOTIFY chromecastStopOnEndChanged)
+    Q_PROPERTY(int webDisplayPort READ webDisplayPort WRITE setWebDisplayPort NOTIFY webDisplayPortChanged)
 
     // Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY activeLayoutChanged)
     Q_PROPERTY(QColor introComponentColor READ introComponentColor WRITE setIntroComponentColor NOTIFY lyricsColorChanged)
@@ -85,6 +86,9 @@ public:
 
     bool chromecastStopOnEnd() const { return m_chromecastStopOnEnd; }
     void setChromecastStopOnEnd(bool stopOnEnd);
+
+    int webDisplayPort() const { return m_webDisplayPort; }
+    void setWebDisplayPort(int port);
 
 
     QJsonArray getTimersJson() const { return m_timersJson; }
@@ -150,6 +154,7 @@ signals:
     void servicesZoomChanged();
     void chromecastAppIdChanged();
     void chromecastStopOnEndChanged();
+    void webDisplayPortChanged();
     void settingsLoaded();
     void lyricsColorChanged();
 
@@ -170,6 +175,7 @@ private:
     double m_servicesZoom = 1.0;
     QString m_chromecastAppId = QStringLiteral("059248BC");
     bool m_chromecastStopOnEnd = true;
+    int m_webDisplayPort = 8090;
 
     QColor m_introComponentColor = QColor("#BDB76B");
     QColor m_verseComponentColor = QColor("#0072C6");

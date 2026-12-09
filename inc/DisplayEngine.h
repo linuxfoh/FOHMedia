@@ -18,6 +18,7 @@
 #include <QQuickItem>
 class ScreenModel;
 class ChromecastManager;
+class WebStageServer;
 class TimerManager;
 class ShowViewModel;
 class SettingsManager;
@@ -106,6 +107,7 @@ public:
     void setQmlEngine(QQmlEngine* engine) { m_qmlEngine = engine; }
     void setScreenModel(ScreenModel* model) { m_screenModel = model; }
     void setChromecastManager(ChromecastManager* manager) { m_chromecastManager = manager; }
+    void setWebStageServer(WebStageServer* server) { m_webStageServer = server; }
     void setTimerManager(TimerManager* timerManager) { m_timerManager = timerManager; }
     void setShowViewModel(ShowViewModel* showViewModel) { m_showViewModel = showViewModel; }
     void setSettingsManager(SettingsManager* settingsManager) { m_settingsManager = settingsManager; }
@@ -118,6 +120,7 @@ public:
     VirtualDisplayOutput* virtualOutputForScreen(const QString& screenName) const;
     int activeChromecastOutputCount() const;
     ChromecastDisplayOutput* chromecastOutputForScreen(const QString& screenName) const;
+    int activeWebScreenCount() const { return static_cast<int>(m_activeWebScreens.size()); }
 
 public slots:
     void setPrimaryDisplayIndex(int index) { m_opts.primaryDisplayIndex = index; }
@@ -215,9 +218,11 @@ private:
     QTimer* m_cursorWatchTimer = nullptr;
 
     QList<ScreenViewInfo> m_screenViews;
+    QHash<QString, QString> m_activeWebScreens; // screenName -> current layoutName
     QQmlEngine* m_qmlEngine = nullptr;
     ScreenModel* m_screenModel = nullptr;
     ChromecastManager* m_chromecastManager = nullptr;
+    WebStageServer* m_webStageServer = nullptr;
     TimerManager* m_timerManager = nullptr;
     ShowViewModel* m_showViewModel = nullptr;
     SettingsManager* m_settingsManager = nullptr;

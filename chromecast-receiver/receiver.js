@@ -125,6 +125,8 @@
     constructor() {
       this.canvasEl = document.getElementById("stage-canvas");
       this.waitingEl = document.getElementById("waiting-screen");
+      this.waitingStatusEl = document.getElementById("waiting-status");
+      this.screenPickerEl = document.getElementById("screen-picker");
       this.identifyOverlayEl = document.getElementById("identify-overlay");
       this.identifyScreenEl = document.getElementById("identify-screen");
       this.identifyDeviceEl = document.getElementById("identify-device");
@@ -221,8 +223,21 @@
           this._pulseKeepAwake();
           break;
         }
+        case "waiting": {
+          this.showWaiting(msg.message || "Waiting for presentation...");
+          break;
+        }
         default:
           break;
+      }
+    }
+
+    showWaiting(statusText) {
+      this.layout = null;
+      this.canvasEl.style.display = "none";
+      this.waitingEl.style.display = "flex";
+      if (this.waitingStatusEl && statusText) {
+        this.waitingStatusEl.textContent = statusText;
       }
     }
 
@@ -610,19 +625,164 @@
     }
   }
 
+  function initWebSocketTransport(renderer) {
+    const params = new URLSearchParams(window.location.search);
+    const fsBtn = document.getElementById("fullscreen-btn");
+    let fadeTimer = null;
+
+    function updateFullscreenBtn() {
+      if (!fsBtn) return;
+      const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      const canFs = Boolean(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+      fsBtn.hidden = isFs || !canFs;
+      if (!fsBtn.hidden) {
+        fsBtn.classList.remove("is-faded");
+        if (fadeTimer) clearTimeout(fadeTimer);
+        fadeTimer = setTimeout(() => fsBtn.classList.add("is-faded"), 4000);
+      }
+    }
+
+    if (fsBtn) {
+      fsBtn.addEventListener("click", () => {
+        renderer._initKeepAwake();
+        const el = document.documentElement;
+        if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+        else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+      });
+      document.addEventListener("fullscreenchange", updateFullscreenBtn);
+      document.addEventListener("webkitfullscreenchange", updateFullscreenBtn);
+      window.addEventListener("pointerdown", () => {
+        renderer._pulseKeepAwake();
+        updateFullscreenBtn();
+      });
+      window.addEventListener("mousemove", updateFullscreenBtn);
+      updateFullscreenBtn();
+    }
+
+    renderer._initKeepAwake();
+
+    let backoffMs = 1000;
+    let activeSocket = null;
+    let activeScreen = params.get("screen");
+
+    function connectToScreen(screenName) {
+      activeScreen = screenName;
+      if (renderer.screenPickerEl) {
+        renderer.screenPickerEl.hidden = true;
+      }
+      renderer.showWaiting(`Connecting to "${screenName}"...`);
+
+      const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${wsProto}//${window.location.host}/ws?screen=${encodeURIComponent(screenName)}`;
+
+      try {
+        activeSocket = new WebSocket(wsUrl);
+      } catch (_) {
+        scheduleReconnect();
+        return;
+      }
+
+      activeSocket.addEventListener("open", () => {
+        backoffMs = 1000;
+        activeSocket.send(JSON.stringify(renderer.getHelloPayload()));
+      });
+
+      activeSocket.addEventListener("message", (event) => {
+        let payload;
+        try {
+          payload = JSON.parse(event.data);
+        } catch (_) {
+          return;
+        }
+        renderer.handleMessage(payload, (replyObj) => {
+          if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+            activeSocket.send(JSON.stringify(replyObj));
+          }
+        });
+      });
+
+      activeSocket.addEventListener("close", () => {
+        renderer.showWaiting(`Reconnecting to "${activeScreen}"...`);
+        scheduleReconnect();
+      });
+
+      activeSocket.addEventListener("error", () => {
+        if (activeSocket) {
+          try { activeSocket.close(); } catch (_) {}
+        }
+      });
+    }
+
+    function scheduleReconnect() {
+      const delay = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 5000);
+      setTimeout(() => {
+        if (activeScreen) {
+          connectToScreen(activeScreen);
+        }
+      }, delay);
+    }
+
+    if (activeScreen && activeScreen.trim() !== "") {
+      connectToScreen(activeScreen.trim());
+      return;
+    }
+
+    // No ?screen= specified -> fetch available web-enabled screens from FOHMedia
+    renderer.showWaiting("Select a display screen:");
+    fetch("/api/screens")
+      .then((r) => r.json())
+      .then((data) => {
+        const screens = Array.isArray(data.screens) ? data.screens : [];
+        if (screens.length === 1) {
+          connectToScreen(screens[0]);
+          return;
+        }
+        if (screens.length === 0) {
+          connectToScreen("Stage");
+          return;
+        }
+        if (renderer.screenPickerEl) {
+          renderer.screenPickerEl.textContent = "";
+          for (const name of screens) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "screen-pick-btn";
+            btn.textContent = name;
+            btn.addEventListener("click", () => {
+              const url = new URL(window.location.href);
+              url.searchParams.set("screen", name);
+              window.history.replaceState({}, "", url.toString());
+              connectToScreen(name);
+            });
+            renderer.screenPickerEl.appendChild(btn);
+          }
+          renderer.screenPickerEl.hidden = false;
+        }
+      })
+      .catch(() => {
+        connectToScreen("Stage");
+      });
+  }
+
   // Boot
   const renderer = new StageRenderer();
   window.fohStageRenderer = renderer;
 
+  const params = new URLSearchParams(window.location.search);
+  const isLocalWebClient = params.has("screen") || window.location.protocol === "http:";
   const hasCastSdk = Boolean(window.cast && window.cast.framework && window.cast.framework.CastReceiverContext);
-  if (hasCastSdk && window.parent === window) {
+
+  if (window.parent !== window) {
+    initPostMessageTransport(renderer);
+  } else if (hasCastSdk && !isLocalWebClient) {
     try {
       initCastV2Transport(renderer);
     } catch (err) {
-      console.warn("CastReceiverContext start failed, falling back to postMessage transport:", err);
-      initPostMessageTransport(renderer);
+      console.warn("CastReceiverContext start failed, falling back to WebSocket transport:", err);
+      initWebSocketTransport(renderer);
     }
   } else {
-    initPostMessageTransport(renderer);
+    initWebSocketTransport(renderer);
   }
 })();

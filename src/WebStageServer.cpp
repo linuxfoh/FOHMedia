@@ -1,0 +1,736 @@
+#include "../inc/WebStageServer.h"
+#include "../inc/FontFileResolver.h"
+
+#include <QClipboard>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QFile>
+#include <QGuiApplication>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QNetworkInterface>
+#include <QUrl>
+#include <QUrlQuery>
+#include <QtEndian>
+#include <algorithm>
+#include <cstring>
+
+namespace {
+constexpr int kClockSyncSamplesTarget = 3;
+constexpr int kWsPingIntervalMs = 20000;
+constexpr int kPeriodicResyncMs = 5 * 60 * 1000;
+constexpr qsizetype kMaxHttpHeaderBytes = 16384;
+constexpr quint64 kMaxWsPayloadBytes = 256 * 1024;
+} // namespace
+
+WebStageServer::WebStageServer(QObject* parent)
+    : QObject(parent)
+{
+    m_fontPaceTimer = new QTimer(this);
+    m_fontPaceTimer->setInterval(20);
+    connect(m_fontPaceTimer, &QTimer::timeout, this, &WebStageServer::onFontPaceTick);
+
+    m_wsPingTimer = new QTimer(this);
+    m_wsPingTimer->setInterval(kWsPingIntervalMs);
+    connect(m_wsPingTimer, &QTimer::timeout, this, &WebStageServer::onWsPingTick);
+
+    m_periodicResyncTimer = new QTimer(this);
+    m_periodicResyncTimer->setInterval(kPeriodicResyncMs);
+    connect(m_periodicResyncTimer, &QTimer::timeout, this, &WebStageServer::onPeriodicResyncTick);
+}
+
+WebStageServer::~WebStageServer() {
+    stop();
+}
+
+QString WebStageServer::normalizeScreenKey(const QString& screenName) {
+    return screenName.trimmed().toLower();
+}
+
+bool WebStageServer::isBuiltinOrGenericFont(const QString& family) {
+    const QString lower = family.trimmed().toLower();
+    static const QSet<QString> kBuiltins = {
+        QStringLiteral("arial"),
+        QStringLiteral("helvetica"),
+        QStringLiteral("helvetica neue"),
+        QStringLiteral("roboto"),
+        QStringLiteral("noto sans"),
+        QStringLiteral("sans"),
+        QStringLiteral("sans-serif"),
+        QStringLiteral("serif"),
+        QStringLiteral("monospace"),
+        QStringLiteral("courier"),
+        QStringLiteral("courier new"),
+        QStringLiteral("times"),
+        QStringLiteral("times new roman"),
+        QStringLiteral("georgia"),
+        QStringLiteral("system-ui"),
+        QStringLiteral(".applesystemuifont")
+    };
+    return kBuiltins.contains(lower);
+}
+
+QByteArray WebStageServer::computeWebSocketAcceptKey(const QByteArray& clientKey) {
+    static const QByteArray kGuid = QByteArrayLiteral("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    const QByteArray digest = QCryptographicHash::hash(clientKey.trimmed() + kGuid, QCryptographicHash::Sha1);
+    return digest.toBase64();
+}
+
+QByteArray WebStageServer::encodeWebSocketFrame(quint8 opcode, const QByteArray& payload) {
+    QByteArray frame;
+    const quint64 len = static_cast<quint64>(payload.size());
+    frame.reserve(10 + payload.size());
+
+    // FIN = 1, RSV = 0, opcode (lower 4 bits)
+    frame.append(static_cast<char>(0x80 | (opcode & 0x0F)));
+
+    if (len <= 125) {
+        frame.append(static_cast<char>(len));
+    } else if (len <= 65535) {
+        frame.append(static_cast<char>(126));
+        char lenBytes[2];
+        qToBigEndian<quint16>(static_cast<quint16>(len), reinterpret_cast<uchar*>(lenBytes));
+        frame.append(lenBytes, 2);
+    } else {
+        frame.append(static_cast<char>(127));
+        char lenBytes[8];
+        qToBigEndian<quint64>(len, reinterpret_cast<uchar*>(lenBytes));
+        frame.append(lenBytes, 8);
+    }
+
+    frame.append(payload);
+    return frame;
+}
+
+QString WebStageServer::primaryLanIp() const {
+    QString fallbackIp;
+    const auto ifaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface& iface : ifaces) {
+        if (!iface.isValid()) continue;
+        const auto flags = iface.flags();
+        if (!(flags & QNetworkInterface::IsUp) ||
+            !(flags & QNetworkInterface::IsRunning) ||
+            (flags & QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        const QString name = iface.name().toLower();
+        const bool isVirtualBridge =
+            name.startsWith(QLatin1String("virbr")) ||
+            name.startsWith(QLatin1String("docker")) ||
+            name.startsWith(QLatin1String("veth")) ||
+            name.startsWith(QLatin1String("podman")) ||
+            name.startsWith(QLatin1String("utun")) ||
+            name.startsWith(QLatin1String("awdl"));
+
+        for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
+            const QHostAddress addr = entry.ip();
+            if (addr.protocol() != QAbstractSocket::IPv4Protocol || addr.isLoopback() || addr.isLinkLocal()) {
+                continue;
+            }
+            const QString ipStr = addr.toString();
+            if (!isVirtualBridge) {
+                return ipStr;
+            }
+            if (fallbackIp.isEmpty()) {
+                fallbackIp = ipStr;
+            }
+        }
+    }
+    return fallbackIp.isEmpty() ? QStringLiteral("127.0.0.1") : fallbackIp;
+}
+
+QString WebStageServer::screenUrl(const QString& screenName) const {
+    const QString ip = primaryLanIp();
+    const int activePort = port();
+    const QString encodedScreen = QString::fromUtf8(QUrl::toPercentEncoding(screenName));
+    return QStringLiteral("http://%1:%2/?screen=%3").arg(ip).arg(activePort).arg(encodedScreen);
+}
+
+int WebStageServer::connectedClientCount(const QString& screenName) const {
+    const QString key = normalizeScreenKey(screenName);
+    int count = 0;
+    for (const ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket && conn->screenKey == key) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void WebStageServer::copyUrlToClipboard(const QString& screenName) const {
+    if (QClipboard* cb = QGuiApplication::clipboard()) {
+        cb->setText(screenUrl(screenName));
+    }
+}
+
+bool WebStageServer::start(int targetPort) {
+    if (m_server && m_server->isListening()) {
+        if (targetPort == 0 || static_cast<int>(m_server->serverPort()) == targetPort) {
+            return true;
+        }
+        stop();
+    }
+
+    m_port = (targetPort >= 0 && targetPort <= 65535) ? targetPort : kDefaultPort;
+    m_lastError.clear();
+
+    if (!m_server) {
+        m_server = new QTcpServer(this);
+        connect(m_server, &QTcpServer::newConnection, this, &WebStageServer::onNewConnection);
+    }
+
+    if (!m_server->listen(QHostAddress::AnyIPv4, static_cast<quint16>(m_port))) {
+        m_lastError = m_server->errorString();
+        emit serverStateChanged();
+        return false;
+    }
+
+    m_wsPingTimer->start();
+    m_periodicResyncTimer->start();
+    emit serverStateChanged();
+    return true;
+}
+
+void WebStageServer::stop() {
+    m_fontPaceTimer->stop();
+    m_wsPingTimer->stop();
+    m_periodicResyncTimer->stop();
+
+    for (ClientConn* conn : m_clients) {
+        if (conn->socket) {
+            conn->socket->disconnect(this);
+            if (conn->isWebSocket && conn->socket->state() == QAbstractSocket::ConnectedState) {
+                conn->socket->write(encodeWebSocketFrame(0x08, QByteArray()));
+                conn->socket->flush();
+            }
+            conn->socket->abort();
+            conn->socket->deleteLater();
+        }
+        delete conn;
+    }
+    const bool hadClients = !m_clients.isEmpty();
+    m_clients.clear();
+
+    if (m_server) {
+        m_server->close();
+        m_server->deleteLater();
+        m_server = nullptr;
+    }
+
+    if (hadClients) {
+        ++m_clientRevision;
+        emit clientsChanged();
+    }
+    emit serverStateChanged();
+}
+
+void WebStageServer::setEnabledScreenNames(const QStringList& screenNames) {
+    m_enabledScreenNames = screenNames;
+}
+
+void WebStageServer::updateScreenLayout(const QString& screenName,
+                                        const SlideLayout& layout,
+                                        const QString& layoutName,
+                                        bool disabled) {
+    const QString key = normalizeScreenKey(screenName);
+    ScreenCache& cache = m_screenCaches[key];
+    cache.screenName = screenName;
+    cache.layoutName = layoutName;
+    cache.layoutJson = ChromecastDisplayOutput::buildLayoutMessage(layout, layoutName, disabled, cache.requiredFonts);
+    cache.hasLiveContent = true;
+
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket && conn->screenKey == key) {
+            sendWebSocketJson(conn, cache.layoutJson);
+            enqueueMissingFonts(conn, cache.requiredFonts);
+        }
+    }
+}
+
+void WebStageServer::updateScreenState(const QString& screenName, const QJsonObject& stateJson) {
+    const QString key = normalizeScreenKey(screenName);
+    ScreenCache& cache = m_screenCaches[key];
+    cache.screenName = screenName;
+    cache.stateJson = stateJson;
+    cache.hasLiveContent = true;
+
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket && conn->screenKey == key) {
+            sendWebSocketJson(conn, cache.stateJson);
+        }
+    }
+}
+
+void WebStageServer::clearLiveScreens() {
+    for (auto it = m_screenCaches.begin(); it != m_screenCaches.end(); ++it) {
+        it->hasLiveContent = false;
+        it->layoutJson = QJsonObject();
+        it->stateJson = QJsonObject();
+        it->layoutName.clear();
+        it->requiredFonts.clear();
+    }
+
+    QJsonObject waitingMsg;
+    waitingMsg[QStringLiteral("type")] = QStringLiteral("waiting");
+    waitingMsg[QStringLiteral("message")] = QStringLiteral("Waiting for presentation to start...");
+
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket) {
+            conn->pendingFontChunks.clear();
+            sendWebSocketJson(conn, waitingMsg);
+        }
+    }
+}
+
+void WebStageServer::identifyScreen(const QString& screenName) {
+    const QString key = normalizeScreenKey(screenName);
+    QJsonObject msg;
+    msg[QStringLiteral("type")] = QStringLiteral("identify");
+    msg[QStringLiteral("screenName")] = screenName;
+    msg[QStringLiteral("deviceName")] = QStringLiteral("Web / Tablet Viewer");
+    msg[QStringLiteral("host")] = primaryLanIp();
+    msg[QStringLiteral("durationMs")] = 4000;
+
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket && conn->screenKey == key) {
+            sendWebSocketJson(conn, msg);
+        }
+    }
+}
+
+void WebStageServer::onNewConnection() {
+    while (m_server && m_server->hasPendingConnections()) {
+        QTcpSocket* sock = m_server->nextPendingConnection();
+        if (!sock) continue;
+
+        auto* conn = new ClientConn();
+        conn->socket = sock;
+        conn->bundledFonts.insert(QStringLiteral("bebas neue"));
+        m_clients.append(conn);
+
+        connect(sock, &QIODevice::readyRead, this, [this, conn]() {
+            handleClientReadyRead(conn);
+        });
+        connect(sock, &QAbstractSocket::disconnected, this, [this, conn]() {
+            handleClientDisconnected(conn);
+        });
+    }
+}
+
+void WebStageServer::handleClientReadyRead(ClientConn* conn) {
+    if (!conn || !conn->socket) return;
+    conn->rxBuffer.append(conn->socket->readAll());
+
+    if (!conn->isWebSocket) {
+        const qsizetype headerEnd = conn->rxBuffer.indexOf("\r\n\r\n");
+        if (headerEnd < 0) {
+            if (conn->rxBuffer.size() > kMaxHttpHeaderBytes) {
+                conn->socket->disconnectFromHost();
+            }
+            return;
+        }
+        const QByteArray rawRequest = conn->rxBuffer.left(headerEnd + 4);
+        conn->rxBuffer.remove(0, headerEnd + 4);
+        handleHttpRequest(conn, rawRequest);
+        // If upgraded to WebSocket, parse any trailing bytes already buffered
+        if (conn->isWebSocket && !conn->rxBuffer.isEmpty()) {
+            handleWebSocketFrames(conn);
+        }
+    } else {
+        handleWebSocketFrames(conn);
+    }
+}
+
+void WebStageServer::handleClientDisconnected(ClientConn* conn) {
+    if (!conn) return;
+    const bool wasWs = conn->isWebSocket;
+    m_clients.removeAll(conn);
+    if (conn->socket) {
+        conn->socket->deleteLater();
+        conn->socket = nullptr;
+    }
+    delete conn;
+    if (wasWs) {
+        ++m_clientRevision;
+        emit clientsChanged();
+    }
+}
+
+void WebStageServer::sendHttpResponse(QTcpSocket* sock,
+                                      int statusCode,
+                                      const QByteArray& statusText,
+                                      const QByteArray& contentType,
+                                      const QByteArray& body) {
+    if (!sock) return;
+    QByteArray resp;
+    resp.reserve(256 + body.size());
+    resp.append("HTTP/1.1 ");
+    resp.append(QByteArray::number(statusCode));
+    resp.append(' ');
+    resp.append(statusText);
+    resp.append("\r\nContent-Type: ");
+    resp.append(contentType);
+    resp.append("\r\nContent-Length: ");
+    resp.append(QByteArray::number(body.size()));
+    resp.append("\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+    resp.append(body);
+    sock->write(resp);
+    sock->flush();
+    sock->disconnectFromHost();
+}
+
+void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRequest) {
+    const QList<QByteArray> lines = rawRequest.split('\n');
+    if (lines.isEmpty()) {
+        conn->socket->disconnectFromHost();
+        return;
+    }
+
+    const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
+    if (reqLine.size() < 2) {
+        sendHttpResponse(conn->socket, 400, "Bad Request", "text/plain", "Bad Request");
+        return;
+    }
+
+    const QByteArray method = reqLine.at(0);
+    const QUrl url(QString::fromUtf8(reqLine.at(1)));
+    const QString path = url.path();
+
+    QHash<QByteArray, QByteArray> headers;
+    for (qsizetype i = 1; i < lines.size(); ++i) {
+        const QByteArray line = lines.at(i).trimmed();
+        const qsizetype colon = line.indexOf(':');
+        if (colon > 0) {
+            headers.insert(line.left(colon).trimmed().toLower(), line.mid(colon + 1).trimmed());
+        }
+    }
+
+    // 1. WebSocket upgrade on /ws
+    if (path == QLatin1String("/ws") &&
+        headers.value("upgrade").toLower() == "websocket" &&
+        headers.contains("sec-websocket-key")) {
+        const QByteArray acceptKey = computeWebSocketAcceptKey(headers.value("sec-websocket-key"));
+        QByteArray handshake;
+        handshake.append("HTTP/1.1 101 Switching Protocols\r\n");
+        handshake.append("Upgrade: websocket\r\n");
+        handshake.append("Connection: Upgrade\r\n");
+        handshake.append("Sec-WebSocket-Accept: ");
+        handshake.append(acceptKey);
+        handshake.append("\r\n\r\n");
+        conn->socket->write(handshake);
+        conn->socket->flush();
+
+        const QUrlQuery query(url);
+        QString requestedScreen = query.queryItemValue(QStringLiteral("screen"), QUrl::FullyDecoded).trimmed();
+        if (requestedScreen.isEmpty()) {
+            requestedScreen = m_enabledScreenNames.isEmpty() ? QStringLiteral("Stage") : m_enabledScreenNames.first();
+        }
+
+        conn->isWebSocket = true;
+        conn->screenName = requestedScreen;
+        conn->screenKey = normalizeScreenKey(requestedScreen);
+
+        ++m_clientRevision;
+        emit clientsChanged();
+
+        pushCachedScreenToClient(conn);
+        startClockSync(conn);
+        return;
+    }
+
+    if (method != "GET" && method != "HEAD") {
+        sendHttpResponse(conn->socket, 405, "Method Not Allowed", "text/plain", "Method Not Allowed");
+        return;
+    }
+
+    // 2. JSON screen list endpoint for tablet screen-picker landing page
+    if (path == QLatin1String("/api/screens")) {
+        QJsonArray arr;
+        for (const QString& name : m_enabledScreenNames) {
+            arr.append(name);
+        }
+        const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("screens"), arr}}).toJson(QJsonDocument::Compact);
+        sendHttpResponse(conn->socket, 200, "OK", "application/json; charset=utf-8", method == "HEAD" ? QByteArray() : body);
+        return;
+    }
+
+    // 3. Static files from Qt embedded resources (100% offline capable)
+    QString qrcPath;
+    QByteArray contentType;
+    if (path == QLatin1String("/") || path == QLatin1String("/index.html")) {
+        qrcPath = QStringLiteral(":/fohmedia/cast/index.html");
+        contentType = "text/html; charset=utf-8";
+    } else if (path == QLatin1String("/styles.css")) {
+        qrcPath = QStringLiteral(":/fohmedia/cast/styles.css");
+        contentType = "text/css; charset=utf-8";
+    } else if (path == QLatin1String("/receiver.js")) {
+        qrcPath = QStringLiteral(":/fohmedia/cast/receiver.js");
+        contentType = "application/javascript; charset=utf-8";
+    } else if (path == QLatin1String("/manifest.json")) {
+        qrcPath = QStringLiteral(":/fohmedia/cast/manifest.json");
+        contentType = "application/manifest+json; charset=utf-8";
+    } else if (path == QLatin1String("/fonts/BebasNeue-Regular.ttf")) {
+        qrcPath = QStringLiteral(":/fohmedia/fonts/BebasNeue-Regular.ttf");
+        contentType = "font/ttf";
+    } else {
+        sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
+        return;
+    }
+
+    QFile file(qrcPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Resource Not Found");
+        return;
+    }
+    const QByteArray body = file.readAll();
+    sendHttpResponse(conn->socket, 200, "OK", contentType, method == "HEAD" ? QByteArray() : body);
+}
+
+void WebStageServer::handleWebSocketFrames(ClientConn* conn) {
+    while (conn && conn->socket && conn->rxBuffer.size() >= 2) {
+        const auto* data = reinterpret_cast<const uchar*>(conn->rxBuffer.constData());
+        const bool fin = (data[0] & 0x80) != 0;
+        const quint8 opcode = data[0] & 0x0F;
+        const bool masked = (data[1] & 0x80) != 0;
+        quint64 payloadLen = data[1] & 0x7F;
+        qsizetype headerLen = 2;
+
+        if (payloadLen == 126) {
+            if (conn->rxBuffer.size() < 4) return;
+            payloadLen = qFromBigEndian<quint16>(data + 2);
+            headerLen = 4;
+        } else if (payloadLen == 127) {
+            if (conn->rxBuffer.size() < 10) return;
+            payloadLen = qFromBigEndian<quint64>(data + 2);
+            headerLen = 10;
+        }
+
+        if (payloadLen > kMaxWsPayloadBytes) {
+            conn->socket->disconnectFromHost();
+            return;
+        }
+
+        const qsizetype maskLen = masked ? 4 : 0;
+        const qsizetype totalLen = headerLen + maskLen + static_cast<qsizetype>(payloadLen);
+        if (conn->rxBuffer.size() < totalLen) {
+            return;
+        }
+
+        uchar maskKey[4] = {0, 0, 0, 0};
+        if (masked) {
+            std::memcpy(maskKey, data + headerLen, 4);
+        }
+
+        QByteArray payload = conn->rxBuffer.mid(headerLen + maskLen, static_cast<qsizetype>(payloadLen));
+        if (masked) {
+            for (qsizetype i = 0; i < payload.size(); ++i) {
+                payload[i] = static_cast<char>(static_cast<uchar>(payload[i]) ^ maskKey[i & 3]);
+            }
+        }
+        conn->rxBuffer.remove(0, totalLen);
+
+        if (opcode == 0x08) { // Close
+            conn->socket->write(encodeWebSocketFrame(0x08, QByteArray()));
+            conn->socket->flush();
+            conn->socket->disconnectFromHost();
+            return;
+        }
+        if (opcode == 0x09) { // Ping -> Pong
+            conn->socket->write(encodeWebSocketFrame(0x0A, payload));
+            continue;
+        }
+        if (opcode == 0x0A) { // Pong
+            continue;
+        }
+
+        if (opcode == 0x01 || opcode == 0x02) {
+            conn->fragOpcode = opcode;
+            conn->fragBuffer = payload;
+        } else if (opcode == 0x00) { // Continuation
+            conn->fragBuffer.append(payload);
+        } else {
+            continue;
+        }
+
+        if (fin && conn->fragOpcode == 0x01) {
+            QJsonParseError err;
+            const QJsonDocument doc = QJsonDocument::fromJson(conn->fragBuffer, &err);
+            conn->fragBuffer.clear();
+            if (err.error == QJsonParseError::NoError && doc.isObject()) {
+                handleWebSocketJson(conn, doc.object());
+            }
+        }
+    }
+}
+
+void WebStageServer::handleWebSocketJson(ClientConn* conn, const QJsonObject& obj) {
+    const QString type = obj.value(QStringLiteral("type")).toString();
+    if (type == QLatin1String("hello")) {
+        const QJsonArray bundled = obj.value(QStringLiteral("bundledFonts")).toArray();
+        if (!bundled.isEmpty()) {
+            conn->bundledFonts.clear();
+            for (const QJsonValue& v : bundled) {
+                conn->bundledFonts.insert(v.toString().trimmed().toLower());
+            }
+        }
+        return;
+    }
+
+    if (type == QLatin1String("time_sync_ack")) {
+        const int seq = obj.value(QStringLiteral("seq")).toInt(-1);
+        if (!conn->syncInFlight || seq != conn->syncSeq) {
+            return;
+        }
+        conn->syncInFlight = false;
+
+        const double t0 = obj.value(QStringLiteral("t0")).toDouble();
+        const double castPerfMs = obj.value(QStringLiteral("castPerfMs")).toDouble();
+        const double t2 = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
+        const double rttMs = std::max(0.0, t2 - t0);
+        const double epochAtPerfZero = (t0 + rttMs * 0.5) - castPerfMs;
+
+        if (rttMs < conn->bestRttMs) {
+            conn->bestRttMs = rttMs;
+            conn->bestEpochAtPerfZero = epochAtPerfZero;
+        }
+
+        ++conn->syncSamples;
+        if (conn->syncSamples < kClockSyncSamplesTarget) {
+            QTimer::singleShot(40, this, [this, conn]() {
+                if (m_clients.contains(conn) && conn->isWebSocket) {
+                    sendNextClockSyncPing(conn);
+                }
+            });
+        } else {
+            QJsonObject anchor;
+            anchor[QStringLiteral("type")] = QStringLiteral("clock_anchor");
+            anchor[QStringLiteral("epochAtPerfZero")] = conn->bestEpochAtPerfZero;
+            anchor[QStringLiteral("rttMs")] = conn->bestRttMs;
+            sendWebSocketJson(conn, anchor);
+        }
+    }
+}
+
+void WebStageServer::sendWebSocketJson(ClientConn* conn, const QJsonObject& obj) {
+    if (!conn || !conn->socket || !conn->isWebSocket ||
+        conn->socket->state() != QAbstractSocket::ConnectedState) {
+        return;
+    }
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    conn->socket->write(encodeWebSocketFrame(0x01, payload));
+}
+
+void WebStageServer::startClockSync(ClientConn* conn) {
+    if (!conn) return;
+    conn->syncSamples = 0;
+    conn->syncInFlight = false;
+    conn->bestRttMs = 1e9;
+    conn->bestEpochAtPerfZero = 0.0;
+    sendNextClockSyncPing(conn);
+}
+
+void WebStageServer::sendNextClockSyncPing(ClientConn* conn) {
+    if (!conn || !conn->isWebSocket) return;
+    conn->syncInFlight = true;
+    ++conn->syncSeq;
+
+    QJsonObject ping;
+    ping[QStringLiteral("type")] = QStringLiteral("time_sync");
+    ping[QStringLiteral("seq")] = conn->syncSeq;
+    ping[QStringLiteral("t0")] = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
+    sendWebSocketJson(conn, ping);
+}
+
+void WebStageServer::pushCachedScreenToClient(ClientConn* conn) {
+    if (!conn || !conn->isWebSocket) return;
+    const auto it = m_screenCaches.constFind(conn->screenKey);
+    if (it != m_screenCaches.constEnd() && it->hasLiveContent) {
+        if (!it->layoutJson.isEmpty()) {
+            sendWebSocketJson(conn, it->layoutJson);
+        }
+        if (!it->stateJson.isEmpty()) {
+            sendWebSocketJson(conn, it->stateJson);
+        }
+        enqueueMissingFonts(conn, it->requiredFonts);
+    } else {
+        QJsonObject waitingMsg;
+        waitingMsg[QStringLiteral("type")] = QStringLiteral("waiting");
+        waitingMsg[QStringLiteral("message")] = QStringLiteral("Connected to \"%1\" — waiting for presentation...")
+            .arg(conn->screenName);
+        sendWebSocketJson(conn, waitingMsg);
+    }
+}
+
+void WebStageServer::enqueueMissingFonts(ClientConn* conn,
+                                         const QList<ChromecastDisplayOutput::FontSpec>& fonts) {
+    if (!conn || !m_fontResolver) return;
+
+    for (const auto& spec : fonts) {
+        if (isBuiltinOrGenericFont(spec.family)) continue;
+        if (!spec.bold && !spec.italic && conn->bundledFonts.contains(spec.family.trimmed().toLower())) {
+            continue;
+        }
+        const QString fontId = FontFileResolver::makeFontId(spec.family, spec.bold, spec.italic);
+        if (conn->uploadedFonts.contains(fontId)) continue;
+
+        const ResolvedFont resolved = m_fontResolver->resolveFont(spec.family, spec.bold, spec.italic);
+        if (!resolved.valid || resolved.rawBytes.isEmpty()) continue;
+
+        const QStringList chunks = FontFileResolver::chunkFontBase64(resolved.rawBytes);
+        const int totalChunks = static_cast<int>(chunks.size());
+        for (int idx = 0; idx < totalChunks; ++idx) {
+            QJsonObject chunkMsg;
+            chunkMsg[QStringLiteral("type")] = QStringLiteral("font_chunk");
+            chunkMsg[QStringLiteral("fontId")] = resolved.fontId;
+            chunkMsg[QStringLiteral("family")] = resolved.family;
+            chunkMsg[QStringLiteral("weight")] = resolved.weight;
+            chunkMsg[QStringLiteral("style")] = resolved.style;
+            chunkMsg[QStringLiteral("chunkIndex")] = idx;
+            chunkMsg[QStringLiteral("totalChunks")] = totalChunks;
+            chunkMsg[QStringLiteral("data")] = chunks.at(idx);
+            conn->pendingFontChunks.enqueue(chunkMsg);
+        }
+        conn->uploadedFonts.insert(fontId);
+    }
+
+    if (!conn->pendingFontChunks.isEmpty() && !m_fontPaceTimer->isActive()) {
+        m_fontPaceTimer->start();
+    }
+}
+
+void WebStageServer::onFontPaceTick() {
+    bool anyRemaining = false;
+    for (ClientConn* conn : m_clients) {
+        if (!conn || conn->pendingFontChunks.isEmpty()) continue;
+        if (!conn->isWebSocket || !conn->socket || conn->socket->state() != QAbstractSocket::ConnectedState) {
+            conn->pendingFontChunks.clear();
+            continue;
+        }
+        sendWebSocketJson(conn, conn->pendingFontChunks.dequeue());
+        if (!conn->pendingFontChunks.isEmpty()) {
+            anyRemaining = true;
+        }
+    }
+    if (!anyRemaining) {
+        m_fontPaceTimer->stop();
+    }
+}
+
+void WebStageServer::onWsPingTick() {
+    const QByteArray pingFrame = encodeWebSocketFrame(0x09, QByteArrayLiteral("foh"));
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket && conn->socket &&
+            conn->socket->state() == QAbstractSocket::ConnectedState) {
+            conn->socket->write(pingFrame);
+        }
+    }
+}
+
+void WebStageServer::onPeriodicResyncTick() {
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket && !conn->syncInFlight) {
+            startClockSync(conn);
+        }
+    }
+}

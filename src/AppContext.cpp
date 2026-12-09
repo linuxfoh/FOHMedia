@@ -100,6 +100,28 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     m_chromecastManager = new ChromecastManager(this);
     m_chromecastManager->setSettingsManager(m_settingsManager);
 
+    m_webStageServer = new WebStageServer(this);
+    m_webStageServer->setFontResolver(&m_chromecastManager->fontResolver());
+
+    auto syncWebStageServer = [this]() {
+        if (!m_webStageServer || !m_screenModel || !m_settingsManager) return;
+        QStringList webScreens;
+        for (const auto& s : m_screenModel->screens()) {
+            if (!s.disabled && s.servesWebViewers()) {
+                webScreens.append(s.name);
+            }
+        }
+        m_webStageServer->setEnabledScreenNames(webScreens);
+        if (!webScreens.isEmpty()) {
+            m_webStageServer->start(m_settingsManager->webDisplayPort());
+        } else {
+            m_webStageServer->stop();
+        }
+    };
+    QObject::connect(m_screenModel, &ScreenModel::screensChanged, this, syncWebStageServer);
+    QObject::connect(m_settingsManager, &SettingsManager::webDisplayPortChanged, this, syncWebStageServer);
+    syncWebStageServer();
+
     DisplayOptions opts;
     opts.screenWidth = 1920;
     opts.screenHeight = 1080;
@@ -109,6 +131,7 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     m_displayEngine->setQmlEngine(engine);
     m_displayEngine->setScreenModel(m_screenModel);
     m_displayEngine->setChromecastManager(m_chromecastManager);
+    m_displayEngine->setWebStageServer(m_webStageServer);
     m_displayEngine->setTimerManager(m_timerManager);
     m_displayEngine->setShowViewModel(m_showModel);
     m_displayEngine->setSettingsManager(m_settingsManager);

@@ -166,3 +166,58 @@ html, body {
   color: #9aa5b4;
   font-family: monospace;
 }
+
+.screen-picker {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 20px;
+  max-width: 90vw;
+}
+
+.screen-picker[hidden] {
+  display: none;
+}
+
+.screen-pick-btn {
+  padding: 14px 28px;
+  font-size: 22px;
+  font-weight: 600;
+  color: #ffffff;
+  background: #1e2636;
+  border: 2px solid #2a82da;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.screen-pick-btn:hover,
+.screen-pick-btn:active {
+  background: #2a82da;
+}
+
+#fullscreen-btn {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 9000;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  background: rgba(20, 25, 35, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 8px;
+  cursor: pointer;
+  opacity: 0.9;
+  transition: opacity 0.25s ease;
+}
+
+#fullscreen-btn[hidden] {
+  display: none;
+}
+
+#fullscreen-btn.is-faded {
+  opacity: 0;
+  pointer-events: none;
+}

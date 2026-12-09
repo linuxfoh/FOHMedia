@@ -418,7 +418,7 @@ Item {
         }
 
         Label {
-            text: "Chromecast";
+            text: "Chromecast & Web Displays";
             font.bold: true;
             color: palette.highlight;
             padding: 10;
@@ -449,6 +449,36 @@ Item {
                         text: AppContext.settingsManager.chromecastAppId
                         onEditingFinished: {
                             AppContext.settingsManager.chromecastAppId = text.trim()
+                        }
+                    }
+
+                    Label {
+                        text: "Web / Tablet Display Port:"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        SpinBox {
+                            id: webDisplayPortSpin
+                            from: 1024
+                            to: 65535
+                            value: AppContext.settingsManager.webDisplayPort
+                            editable: true
+                            onValueModified: {
+                                AppContext.settingsManager.webDisplayPort = value
+                            }
+                        }
+
+                        Label {
+                            text: AppContext.webStageServer && AppContext.webStageServer.isListening
+                                  ? ("Listening on " + AppContext.webStageServer.primaryLanIp + ":" + AppContext.webStageServer.port)
+                                  : "Starts automatically when a screen enables Web Display"
+                            font.pixelSize: 11
+                            color: palette.placeholderText
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
                         }
                     }
                 }

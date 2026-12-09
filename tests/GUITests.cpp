@@ -26,6 +26,7 @@
 #include "../inc/FontFileResolver.h"
 #include "../inc/ChromecastDisplayOutput.h"
 #include "../inc/ChromecastManager.h"
+#include "../inc/WebStageServer.h"
 #include "../inc/TimerManager.h"
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
@@ -841,19 +842,22 @@ private slots:
     void testVirtualObsDisplayScreenModelAndSerialization() {
         ScreenModel model;
         QStringList displays = model.getHardwareDisplays();
-        QVERIFY(displays.size() >= 3);
+        QVERIFY(displays.size() >= 4);
         QCOMPARE(displays[0], QString("Unassigned"));
         QCOMPARE(displays[1], QString("Virtual Display (OBS)"));
         QCOMPARE(displays[2], QString("Chromecast"));
+        QCOMPARE(displays[3], QString("Web Display"));
 
         // Verify bidirectional ComboBox <-> hardwareDisplayIndex mapping
         QCOMPARE(model.comboIndexForHardwareDisplay(ScreenConfig::UnassignedDisplay), 0);
         QCOMPARE(model.comboIndexForHardwareDisplay(ScreenConfig::VirtualObsDisplay), 1);
         QCOMPARE(model.comboIndexForHardwareDisplay(ScreenConfig::ChromecastDisplay), 2);
+        QCOMPARE(model.comboIndexForHardwareDisplay(ScreenConfig::WebDisplay), 3);
         QCOMPARE(model.hardwareDisplayForComboIndex(0), ScreenConfig::UnassignedDisplay);
         QCOMPARE(model.hardwareDisplayForComboIndex(1), ScreenConfig::VirtualObsDisplay);
         QCOMPARE(model.hardwareDisplayForComboIndex(2), ScreenConfig::ChromecastDisplay);
-        QCOMPARE(model.hardwareDisplayForComboIndex(3), 0);
+        QCOMPARE(model.hardwareDisplayForComboIndex(3), ScreenConfig::WebDisplay);
+        QCOMPARE(model.hardwareDisplayForComboIndex(4), 0);
 
         // Add a virtual OBS screen with custom resolution
         model.addScreen("OBS Overlay");
@@ -1831,6 +1835,207 @@ private slots:
         // Restore user's settings
         settings.setChromecastAppId(prevAppId);
         settings.setChromecastStopOnEnd(prevStopOnEnd);
+    }
+
+    void testWebDisplayScreenModelAndWebStageServerHttpAndWebSocket() {
+        // 1. Verify RFC 6455 Sec-WebSocket-Accept vector from RFC 6455 Section 1.3
+        QCOMPARE(WebStageServer::computeWebSocketAcceptKey("dGhlIHNhbXBsZSBub25jZQ=="),
+                 QByteArray("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+
+        // 2. Verify ScreenModel WebDisplay (-5) + webMirrorEnabled serialization round-trip
+        ScreenModel screenModel;
+        screenModel.addScreen("Web Stage");
+        screenModel.updateScreen(0, "Web Stage", ScreenConfig::WebDisplay, 1920, 1080, false, true, false, false);
+        screenModel.addScreen("Drums");
+        screenModel.updateScreen(1, "Drums", ScreenConfig::ChromecastDisplay, 1920, 1080, false, true, false, false);
+        QVERIFY(screenModel.setData(screenModel.index(1, 0), true, ScreenModel::WebMirrorEnabledRole));
+
+        const ScreenConfig loadedWeb = ScreenConfig::fromJson(screenModel.screens()[0].toJson());
+        QVERIFY(loadedWeb.isWebDisplay());
+        QVERIFY(loadedWeb.servesWebViewers());
+
+        const ScreenConfig loadedMirror = ScreenConfig::fromJson(screenModel.screens()[1].toJson());
+        QVERIFY(loadedMirror.isChromecastDisplay());
+        QVERIFY(loadedMirror.webMirrorEnabled);
+        QVERIFY(loadedMirror.servesWebViewers());
+
+        // 3. Start WebStageServer on ephemeral loopback port
+        WebStageServer server;
+        server.setEnabledScreenNames({"Web Stage", "Drums"});
+        QVERIFY(server.start(0));
+        QVERIFY(server.isListening());
+        const quint16 port = static_cast<quint16>(server.port());
+        QVERIFY(port > 0);
+
+        // 4. Verify HTTP GET /api/screens returns enabled screens JSON
+        {
+            QTcpSocket httpSock;
+            httpSock.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(httpSock.waitForConnected(2000));
+            httpSock.write("GET /api/screens HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            httpSock.flush();
+            QByteArray resp;
+            QTRY_VERIFY_WITH_TIMEOUT((resp.append(httpSock.readAll()), resp.contains("Web Stage") && resp.contains("Drums")), 2000);
+            QVERIFY(resp.startsWith("HTTP/1.1 200 OK"));
+        }
+
+        // 5. Perform real RFC 6455 WebSocket upgrade + masked client frames + DisplayEngine integration
+        auto encodeMaskedClientText = [](const QJsonObject& obj) {
+            const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+            QByteArray frame;
+            frame.append(static_cast<char>(0x81)); // FIN + text
+            const uchar mask[4] = {0x37, 0xFA, 0x21, 0x3D};
+            if (payload.size() <= 125) {
+                frame.append(static_cast<char>(0x80 | payload.size()));
+            } else {
+                frame.append(static_cast<char>(0x80 | 126));
+                char lenBytes[2];
+                qToBigEndian<quint16>(static_cast<quint16>(payload.size()), reinterpret_cast<uchar*>(lenBytes));
+                frame.append(lenBytes, 2);
+            }
+            frame.append(reinterpret_cast<const char*>(mask), 4);
+            for (qsizetype i = 0; i < payload.size(); ++i) {
+                frame.append(static_cast<char>(static_cast<uchar>(payload[i]) ^ mask[i & 3]));
+            }
+            return frame;
+        };
+
+        auto decodeServerFrames = [](QByteArray& buf, QList<QJsonObject>& outObjs) {
+            while (buf.size() >= 2) {
+                const auto* d = reinterpret_cast<const uchar*>(buf.constData());
+                const quint8 opcode = d[0] & 0x0F;
+                quint64 len = d[1] & 0x7F;
+                qsizetype hdr = 2;
+                if (len == 126) {
+                    if (buf.size() < 4) break;
+                    len = qFromBigEndian<quint16>(d + 2);
+                    hdr = 4;
+                } else if (len == 127) {
+                    if (buf.size() < 10) break;
+                    len = qFromBigEndian<quint64>(d + 2);
+                    hdr = 10;
+                }
+                if (buf.size() < hdr + static_cast<qsizetype>(len)) break;
+                const QByteArray payload = buf.mid(hdr, static_cast<qsizetype>(len));
+                buf.remove(0, hdr + static_cast<qsizetype>(len));
+                if (opcode == 0x01) {
+                    const QJsonDocument doc = QJsonDocument::fromJson(payload);
+                    if (doc.isObject()) outObjs.append(doc.object());
+                }
+            }
+        };
+
+        QTcpSocket wsSock;
+        wsSock.connectToHost(QHostAddress::LocalHost, port);
+        QVERIFY(wsSock.waitForConnected(2000));
+        wsSock.write(
+            "GET /ws?screen=Web%20Stage HTTP/1.1\r\n"
+            "Host: localhost\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n");
+        wsSock.flush();
+
+        QByteArray wsRx;
+        QTRY_VERIFY_WITH_TIMEOUT((wsRx.append(wsSock.readAll()), wsRx.contains("\r\n\r\n")), 2000);
+        const qsizetype hdrEnd = wsRx.indexOf("\r\n\r\n");
+        const QByteArray upgradeHdr = wsRx.left(hdrEnd);
+        wsRx.remove(0, hdrEnd + 4);
+        QVERIFY(upgradeHdr.startsWith("HTTP/1.1 101 Switching Protocols"));
+        QVERIFY(upgradeHdr.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+        QCOMPARE(server.connectedClientCount("Web Stage"), 1);
+
+        QList<QJsonObject> received;
+        int syncAcksSent = 0;
+        bool receivedAnchor = false;
+        auto pumpWs = [&]() {
+            wsRx.append(wsSock.readAll());
+            const int prevCount = static_cast<int>(received.size());
+            decodeServerFrames(wsRx, received);
+            for (int i = prevCount; i < received.size(); ++i) {
+                const QJsonObject& obj = received[i];
+                const QString type = obj["type"].toString();
+                if (type == "time_sync") {
+                    ++syncAcksSent;
+                    wsSock.write(encodeMaskedClientText({
+                        {"type", "time_sync_ack"},
+                        {"seq", obj["seq"]},
+                        {"t0", obj["t0"]},
+                        {"castPerfMs", 500.0 + syncAcksSent * 40.0}
+                    }));
+                    wsSock.flush();
+                } else if (type == "clock_anchor") {
+                    receivedAnchor = true;
+                }
+            }
+        };
+
+        // Complete 3-sample NTP-lite clock sync over WebSocket
+        QTRY_VERIFY_WITH_TIMEOUT((pumpWs(), receivedAnchor), 2000);
+        QCOMPARE(syncAcksSent, 3);
+
+        // Start DisplayEngine headlessly with WebDisplay screen -> instant layout + state push
+        DisplayOptions opts;
+        opts.audienceDelayMs = 273;
+        DisplayEngine engine(opts);
+        engine.setScreenModel(&screenModel);
+        engine.setWebStageServer(&server);
+        engine.setComponentColorResolver([](const QString&, const QColor&) { return QColor("#0072C6"); });
+
+        SlideData s1;
+        s1.componentName = "Chorus";
+        s1.lines = {"Web Slide One"};
+        SlideData s2;
+        s2.componentName = "Chorus";
+        s2.lines = {"Web Slide Two"};
+        engine.setSlidesContent({s1, s2});
+
+        // Remove Chromecast screen so engine runs purely headless with WebDisplay only
+        screenModel.removeScreen(1);
+        engine.start();
+        QVERIFY(engine.isRunning());
+        QCOMPARE(engine.activeWebScreenCount(), 1);
+
+        auto hasStateText = [&](const QString& text) {
+            pumpWs();
+            for (const auto& obj : received) {
+                if (obj["type"].toString() == "state" && obj["slideText"].toString() == text) return true;
+            }
+            return false;
+        };
+        auto hasMsgType = [&](const QString& type) {
+            pumpWs();
+            for (const auto& obj : received) {
+                if (obj["type"].toString() == type) return true;
+            }
+            return false;
+        };
+
+        QTRY_VERIFY_WITH_TIMEOUT(hasMsgType("layout") && hasStateText("Web Slide One"), 1000);
+
+        // Instant slide advance (0 ms, << 273 ms)
+        engine.advanceSlides(1);
+        QTRY_VERIFY_WITH_TIMEOUT(hasStateText("Web Slide Two"), 150);
+
+        // Identify connected web viewers
+        server.identifyScreen("Web Stage");
+        QTRY_VERIFY_WITH_TIMEOUT(hasMsgType("identify"), 1000);
+
+        // Stop presentation -> browser receives clean "waiting" state while staying connected
+        const int beforeStop = static_cast<int>(received.size());
+        engine.stop();
+        QTRY_VERIFY_WITH_TIMEOUT((pumpWs(), [&]() {
+            for (int i = beforeStop; i < received.size(); ++i) {
+                if (received[i]["type"].toString() == "waiting") return true;
+            }
+            return false;
+        }()), 1000);
+        QCOMPARE(server.connectedClientCount("Web Stage"), 1);
+
+        wsSock.disconnectFromHost();
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectedClientCount("Web Stage"), 0, 1000);
+        server.stop();
     }
 };
 

@@ -45,6 +45,7 @@ QJsonObject ScreenConfig::toJson() const {
     json["monitorEnabled"] = monitorEnabled;
     json["disabled"] = disabled;
     json["presentationDisabled"] = presentationDisabled;
+    json["webMirrorEnabled"] = webMirrorEnabled;
 
     QJsonArray ccArr;
     for (const auto& t : chromecastTargets) {
@@ -66,6 +67,7 @@ ScreenConfig ScreenConfig::fromJson(const QJsonObject& json) {
     config.monitorEnabled = json["monitorEnabled"].toBool(true);
     config.disabled = json["disabled"].toBool(false);
     config.presentationDisabled = json["presentationDisabled"].toBool(false);
+    config.webMirrorEnabled = json["webMirrorEnabled"].toBool(false);
     if (json.contains("chromecastTargets") && json["chromecastTargets"].isArray()) {
         const QJsonArray arr = json["chromecastTargets"].toArray();
         for (const QJsonValue& val : arr) {
@@ -123,6 +125,7 @@ QVariant ScreenModel::data(const QModelIndex& index, int role) const {
             }
             return list;
         }
+        case WebMirrorEnabledRole: return screen.webMirrorEnabled;
     }
     return QVariant();
 }
@@ -182,6 +185,12 @@ bool ScreenModel::setData(const QModelIndex& index, const QVariant& value, int r
                 changed = true;
             }
             break;
+        case WebMirrorEnabledRole:
+            if (screen.webMirrorEnabled != value.toBool()) {
+                screen.webMirrorEnabled = value.toBool();
+                changed = true;
+            }
+            break;
     }
 
     if (changed) {
@@ -205,6 +214,7 @@ QHash<int, QByteArray> ScreenModel::roleNames() const {
     roles[DisabledRole] = "disabled";
     roles[PresentationDisabledRole] = "presentationDisabled";
     roles[ChromecastTargetsRole] = "chromecastTargets";
+    roles[WebMirrorEnabledRole] = "webMirrorEnabled";
     return roles;
 }
 
@@ -267,6 +277,7 @@ QStringList ScreenModel::getHardwareDisplays() const {
     displayNames << "Unassigned";            // cbIndex 0 -> hardwareDisplayIndex -1
     displayNames << "Virtual Display (OBS)"; // cbIndex 1 -> hardwareDisplayIndex -3
     displayNames << "Chromecast";            // cbIndex 2 -> hardwareDisplayIndex -4
+    displayNames << "Web Display";           // cbIndex 3 -> hardwareDisplayIndex -5
     
     const QList<QScreen*> screens = QGuiApplication::screens();
     for (int i = 0; i < screens.size(); ++i) {
@@ -283,10 +294,13 @@ int ScreenModel::comboIndexForHardwareDisplay(int hardwareDisplayIndex) const {
     if (hardwareDisplayIndex == ScreenConfig::ChromecastDisplay) {
         return 2;
     }
+    if (hardwareDisplayIndex == ScreenConfig::WebDisplay) {
+        return 3;
+    }
     if (hardwareDisplayIndex >= 0) {
         const QList<QScreen*> screens = QGuiApplication::screens();
         if (hardwareDisplayIndex < screens.size()) {
-            return hardwareDisplayIndex + 3;
+            return hardwareDisplayIndex + 4;
         }
     }
     return 0; // Unassigned (-1) or out-of-range
@@ -299,8 +313,11 @@ int ScreenModel::hardwareDisplayForComboIndex(int comboIndex) const {
     if (comboIndex == 2) {
         return ScreenConfig::ChromecastDisplay;
     }
-    if (comboIndex >= 3) {
-        return comboIndex - 3;
+    if (comboIndex == 3) {
+        return ScreenConfig::WebDisplay;
+    }
+    if (comboIndex >= 4) {
+        return comboIndex - 4;
     }
     return ScreenConfig::UnassignedDisplay;
 }

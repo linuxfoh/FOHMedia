@@ -344,7 +344,7 @@ Item {
                                             screenDelegate.screenModel.hardwareDisplayIndex = hwIndex
                                             if (hwIndex >= 0) {
                                                 AppContext.screenModel.applyHardwareDisplayGeometry(index, hwIndex)
-                                            } else if (hwIndex === -3 || hwIndex === -4) {
+                                            } else if (hwIndex === -3 || hwIndex === -4 || hwIndex === -5) {
                                                 screenDelegate.screenModel.isFullscreen = false
                                                 if (hwIndex === -4 && AppContext.chromecastManager) {
                                                     AppContext.chromecastManager.startDiscovery()
@@ -382,8 +382,8 @@ Item {
                                     CheckBox {
                                         text: "Fullscreen"
                                         checked: model.isFullscreen
-                                        visible: model.hardwareDisplayIndex !== -3 && model.hardwareDisplayIndex !== -4
-                                        enabled: model.hardwareDisplayIndex !== -3 && model.hardwareDisplayIndex !== -4
+                                        visible: model.hardwareDisplayIndex !== -3 && model.hardwareDisplayIndex !== -4 && model.hardwareDisplayIndex !== -5
+                                        enabled: model.hardwareDisplayIndex !== -3 && model.hardwareDisplayIndex !== -4 && model.hardwareDisplayIndex !== -5
                                         onCheckedChanged: {
                                             if (model.isFullscreen !== checked) {
                                                 model.isFullscreen = checked
@@ -403,6 +403,147 @@ Item {
                                         text: (model.chromecastTargets ? model.chromecastTargets.length : 0) + " Chromecast(s)"
                                         color: palette.highlight
                                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 11 : 12
+                                    }
+
+                                    Label {
+                                        visible: model.hardwareDisplayIndex === -5
+                                        text: "Web / Tablet Display"
+                                        color: palette.highlight
+                                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 11 : 12
+                                    }
+                                }
+
+                                // Optional mirror toggle so any screen (Chromecast, Physical, OBS, Window) can also serve tablets/phones
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: model.hardwareDisplayIndex !== -5
+                                    enabled: !model.disabled
+                                    opacity: model.disabled ? 0.6 : 1.0
+
+                                    CheckBox {
+                                        text: "Allow Web / Tablet viewers (LAN browser)"
+                                        checked: model.webMirrorEnabled
+                                        onCheckedChanged: {
+                                            if (model.webMirrorEnabled !== checked) {
+                                                model.webMirrorEnabled = checked
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Web / Tablet Display LAN URL & live connected viewer panel
+                                ColumnLayout {
+                                    id: webDisplayPanel
+                                    Layout.fillWidth: true
+                                    visible: model.hardwareDisplayIndex === -5 || model.webMirrorEnabled
+                                    enabled: !model.disabled
+                                    opacity: model.disabled ? 0.6 : 1.0
+                                    spacing: 6
+
+                                    property int _wsRev: AppContext.webStageServer ? AppContext.webStageServer.clientRevision : 0
+                                    property int viewerCount: {
+                                        let _ = _wsRev
+                                        return AppContext.webStageServer ? AppContext.webStageServer.connectedClientCount(model.name) : 0
+                                    }
+                                    property string viewerUrl: {
+                                        let _port = AppContext.webStageServer ? AppContext.webStageServer.port : 8090
+                                        let _ip = AppContext.webStageServer ? AppContext.webStageServer.primaryLanIp : ""
+                                        return AppContext.webStageServer ? AppContext.webStageServer.screenUrl(model.name) : ""
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 1
+                                        color: palette.mid
+                                        opacity: 0.4
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        visible: model.presentationDisabled && !model.disabled && model.hardwareDisplayIndex !== -4
+                                        implicitHeight: webPresDisabledLabel.implicitHeight + 12
+                                        radius: 4
+                                        color: "#2290A4AE"
+                                        border.color: "#78909C"
+                                        border.width: 1
+
+                                        Label {
+                                            id: webPresDisabledLabel
+                                            anchors.fill: parent
+                                            anchors.margins: 6
+                                            text: "Presentation is disabled for this screen — web viewers will wait until \"Disable Presentation\" is turned off."
+                                            color: "#CFD8DC"
+                                            font.pixelSize: 11
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Rectangle {
+                                            width: 10
+                                            height: 10
+                                            radius: 5
+                                            color: {
+                                                if (!AppContext.webStageServer || !AppContext.webStageServer.isListening) return "#F44336"
+                                                return webDisplayPanel.viewerCount > 0 ? "#4CAF50" : "#888888"
+                                            }
+                                        }
+
+                                        Label {
+                                            text: {
+                                                if (!AppContext.webStageServer || !AppContext.webStageServer.isListening) {
+                                                    return "Web server offline" + (AppContext.webStageServer && AppContext.webStageServer.lastError ? (": " + AppContext.webStageServer.lastError) : "")
+                                                }
+                                                let n = webDisplayPanel.viewerCount
+                                                return n === 1 ? "1 browser / tablet connected" : (n + " browsers / tablets connected")
+                                            }
+                                            font.pixelSize: 11
+                                            color: (!AppContext.webStageServer || !AppContext.webStageServer.isListening) ? "#EF5350" : palette.placeholderText
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Button {
+                                            text: "Identify"
+                                            font.pixelSize: 11
+                                            enabled: webDisplayPanel.viewerCount > 0
+                                            FohToolTip {
+                                                visible: parent.hovered
+                                                text: "Briefly flash screen name on all connected web/tablet browsers"
+                                            }
+                                            onClicked: {
+                                                if (AppContext.webStageServer) {
+                                                    AppContext.webStageServer.identifyScreen(model.name)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        TextField {
+                                            Layout.fillWidth: true
+                                            readOnly: true
+                                            selectByMouse: true
+                                            text: webDisplayPanel.viewerUrl
+                                            font.family: AppContext.fixedFontFamily
+                                            font.pixelSize: 11
+                                        }
+
+                                        Button {
+                                            text: "Copy URL"
+                                            font.pixelSize: 11
+                                            onClicked: {
+                                                if (AppContext.webStageServer) {
+                                                    AppContext.webStageServer.copyUrlToClipboard(model.name)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

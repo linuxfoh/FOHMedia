@@ -133,6 +133,8 @@ add_library(fohmedia_core STATIC
     src/ChromecastDisplayOutput.cpp
     inc/ChromecastManager.h
     src/ChromecastManager.cpp
+    inc/WebStageServer.h
+    src/WebStageServer.cpp
     ${PROTO_SRCS}
     ${PROTO_HDRS}
 )

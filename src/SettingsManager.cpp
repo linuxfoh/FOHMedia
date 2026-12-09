@@ -37,6 +37,7 @@ void SettingsManager::applyDefaults() {
     m_servicesZoom = 1.0;
     m_chromecastAppId = QStringLiteral("059248BC");
     m_chromecastStopOnEnd = true;
+    m_webDisplayPort = 8090;
 }
 
 void SettingsManager::loadSettings() {
@@ -98,6 +99,9 @@ void SettingsManager::loadSettings() {
         }
         if (root.contains("chromecastStopOnEnd")) {
             setChromecastStopOnEnd(root["chromecastStopOnEnd"].toBool(true));
+        }
+        if (root.contains("webDisplayPort")) {
+            setWebDisplayPort(root["webDisplayPort"].toInt(8090));
         }
         if (root.contains("leaderNames") && root["leaderNames"].isArray()) {
             QStringList names;
@@ -163,6 +167,7 @@ void SettingsManager::saveSettings() {
     root["servicesZoom"] = m_servicesZoom;
     root["chromecastAppId"] = m_chromecastAppId;
     root["chromecastStopOnEnd"] = m_chromecastStopOnEnd;
+    root["webDisplayPort"] = m_webDisplayPort;
     QJsonArray leadersArray;
     for (const QString& name : m_leaderNames) {
         leadersArray.append(name);
@@ -286,6 +291,15 @@ void SettingsManager::setChromecastStopOnEnd(bool stopOnEnd) {
     if (m_chromecastStopOnEnd != stopOnEnd) {
         m_chromecastStopOnEnd = stopOnEnd;
         emit chromecastStopOnEndChanged();
+        saveSettings();
+    }
+}
+
+void SettingsManager::setWebDisplayPort(int port) {
+    const int clamped = qBound(1024, port, 65535);
+    if (m_webDisplayPort != clamped) {
+        m_webDisplayPort = clamped;
+        emit webDisplayPortChanged();
         saveSettings();
     }
 }
