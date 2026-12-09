@@ -13,6 +13,9 @@ ChromecastDisplayOutput::ChromecastDisplayOutput(const ScreenConfig& config,
     , m_appId(appId.trimmed())
     , m_manager(manager)
 {
+    m_fontPaceTimer = new QTimer(this);
+    m_fontPaceTimer->setInterval(20); // Pace large font chunks (~2 MB/s) to avoid CastV2 ingress bursts
+    connect(m_fontPaceTimer, &QTimer::timeout, this, &ChromecastDisplayOutput::drainNextFontChunk);
 }
 
 ChromecastDisplayOutput::~ChromecastDisplayOutput() {
@@ -182,7 +185,7 @@ bool ChromecastDisplayOutput::start() {
         if (target.host.trimmed().isEmpty()) continue;
 
         auto* client = new CastV2Client(target.host, target.port, m_appId, this);
-        ClientEntry entry{target, client};
+        ClientEntry entry{target, client, {}};
         m_clients.append(entry);
 
         connect(client, &CastV2Client::stateChanged, this,
@@ -206,6 +209,9 @@ bool ChromecastDisplayOutput::start() {
 void ChromecastDisplayOutput::stop(bool sendStopToReceiver) {
     if (!m_running && m_clients.isEmpty()) return;
     m_running = false;
+    if (m_fontPaceTimer) {
+        m_fontPaceTimer->stop();
+    }
 
     if (m_manager) {
         m_manager->unregisterActiveOutput(this);
@@ -229,10 +235,11 @@ void ChromecastDisplayOutput::updateLayout(const SlideLayout& layout, const QStr
     m_currentLayoutName = layoutName;
     m_lastLayoutJson = buildLayoutMessage(layout, layoutName, disabled, m_requiredFonts);
 
-    for (const auto& entry : m_clients) {
+    for (auto& entry : m_clients) {
         if (entry.client && entry.client->isReady()) {
-            uploadMissingFonts(entry.client);
+            // Always send layout first (<2 KB) for instant render, then stream custom fonts paced
             entry.client->sendStageMessage(m_lastLayoutJson);
+            enqueueMissingFonts(entry);
         }
     }
 }
@@ -264,20 +271,52 @@ bool ChromecastDisplayOutput::identifyDevice(const QString& host, quint16 port) 
     return false;
 }
 
+bool ChromecastDisplayOutput::isBuiltinOrGenericFont(const QString& family) {
+    const QString lower = family.trimmed().toLower();
+    static const QSet<QString> kBuiltins = {
+        QStringLiteral("arial"),
+        QStringLiteral("helvetica"),
+        QStringLiteral("helvetica neue"),
+        QStringLiteral("roboto"),
+        QStringLiteral("noto sans"),
+        QStringLiteral("sans"),
+        QStringLiteral("sans-serif"),
+        QStringLiteral("serif"),
+        QStringLiteral("monospace"),
+        QStringLiteral("courier"),
+        QStringLiteral("courier new"),
+        QStringLiteral("times"),
+        QStringLiteral("times new roman"),
+        QStringLiteral("georgia"),
+        QStringLiteral("system-ui"),
+        QStringLiteral(".applesystemuifont")
+    };
+    return kBuiltins.contains(lower);
+}
+
 void ChromecastDisplayOutput::syncClientFontsAndPush(CastV2Client* client) {
     if (!client || !client->isReady()) return;
 
-    uploadMissingFonts(client);
-
+    // 1. Send layout + state FIRST so the TV displays immediately (<50 ms)
     if (!m_lastLayoutJson.isEmpty()) {
         client->sendStageMessage(m_lastLayoutJson);
     }
     if (!m_lastStateJson.isEmpty()) {
         client->sendStageMessage(m_lastStateJson);
     }
+
+    // 2. Queue any missing custom fonts paced at 20 ms/chunk; Chromium repaints automatically when FontFace loads
+    for (auto& entry : m_clients) {
+        if (entry.client == client) {
+            entry.pendingFontChunks.clear();
+            enqueueMissingFonts(entry);
+            break;
+        }
+    }
 }
 
-void ChromecastDisplayOutput::uploadMissingFonts(CastV2Client* client) {
+void ChromecastDisplayOutput::enqueueMissingFonts(ClientEntry& entry) {
+    CastV2Client* client = entry.client;
     if (!client || !m_manager) return;
 
     FontFileResolver& resolver = m_manager->fontResolver();
@@ -285,6 +324,10 @@ void ChromecastDisplayOutput::uploadMissingFonts(CastV2Client* client) {
     const auto& uploaded = client->uploadedFonts();
 
     for (const auto& spec : m_requiredFonts) {
+        if (isBuiltinOrGenericFont(spec.family)) {
+            continue;
+        }
+
         // Skip fonts already bundled in the Custom Web Receiver
         if (!spec.bold && !spec.italic && bundled.contains(spec.family.trimmed().toLower())) {
             continue;
@@ -312,9 +355,32 @@ void ChromecastDisplayOutput::uploadMissingFonts(CastV2Client* client) {
             chunkMsg[QStringLiteral("chunkIndex")] = idx;
             chunkMsg[QStringLiteral("totalChunks")] = totalChunks;
             chunkMsg[QStringLiteral("data")] = chunks.at(idx);
-            client->sendStageMessage(chunkMsg);
+            entry.pendingFontChunks.enqueue(chunkMsg);
         }
 
         client->markFontUploaded(fontId);
+    }
+
+    if (!entry.pendingFontChunks.isEmpty() && m_fontPaceTimer && !m_fontPaceTimer->isActive()) {
+        m_fontPaceTimer->start();
+    }
+}
+
+void ChromecastDisplayOutput::drainNextFontChunk() {
+    bool anyRemaining = false;
+    for (auto& entry : m_clients) {
+        if (entry.pendingFontChunks.isEmpty()) continue;
+        if (!entry.client || !entry.client->isReady()) {
+            entry.pendingFontChunks.clear();
+            continue;
+        }
+        const QJsonObject chunk = entry.pendingFontChunks.dequeue();
+        entry.client->sendStageMessage(chunk);
+        if (!entry.pendingFontChunks.isEmpty()) {
+            anyRemaining = true;
+        }
+    }
+    if (!anyRemaining && m_fontPaceTimer) {
+        m_fontPaceTimer->stop();
     }
 }

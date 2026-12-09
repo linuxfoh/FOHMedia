@@ -423,6 +423,26 @@ Item {
 
                                     Rectangle {
                                         Layout.fillWidth: true
+                                        visible: model.presentationDisabled && !model.disabled
+                                        implicitHeight: presDisabledWarnLabel.implicitHeight + 12
+                                        radius: 4
+                                        color: "#2290A4AE"
+                                        border.color: "#78909C"
+                                        border.width: 1
+
+                                        Label {
+                                            id: presDisabledWarnLabel
+                                            anchors.fill: parent
+                                            anchors.margins: 6
+                                            text: "Presentation is disabled for this screen — it will not cast until \"Disable Presentation\" is turned off."
+                                            color: "#CFD8DC"
+                                            font.pixelSize: 11
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
                                         visible: AppContext.settingsManager.chromecastAppId.trim() === ""
                                         implicitHeight: appIdWarnLabel.implicitHeight + 12
                                         radius: 4

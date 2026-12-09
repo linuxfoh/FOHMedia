@@ -3,7 +3,9 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QQueue>
 #include <QString>
+#include <QTimer>
 #include <memory>
 
 #include "CastV2Client.h"
@@ -66,10 +68,13 @@ private:
     struct ClientEntry {
         ChromecastTarget target;
         CastV2Client* client = nullptr;
+        QQueue<QJsonObject> pendingFontChunks;
     };
 
     void syncClientFontsAndPush(CastV2Client* client);
-    void uploadMissingFonts(CastV2Client* client);
+    void enqueueMissingFonts(ClientEntry& entry);
+    void drainNextFontChunk();
+    static bool isBuiltinOrGenericFont(const QString& family);
 
     ScreenConfig m_config;
     QString m_appId;
@@ -77,6 +82,7 @@ private:
     bool m_running = false;
 
     QList<ClientEntry> m_clients;
+    QTimer* m_fontPaceTimer = nullptr;
     QString m_currentLayoutName;
     QJsonObject m_lastLayoutJson;
     QJsonObject m_lastStateJson;
