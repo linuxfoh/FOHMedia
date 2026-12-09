@@ -9,10 +9,22 @@
 #include <QUuid>
 #include <QtQml/qqmlregistration.h>
 
+struct ChromecastTarget {
+    QString id;
+    QString name;
+    QString host;
+    quint16 port = 8009;
+    bool isManual = false;
+
+    QJsonObject toJson() const;
+    static ChromecastTarget fromJson(const QJsonObject& json);
+};
+
 struct ScreenConfig {
     static constexpr int UnassignedDisplay = -1;
     static constexpr int DisabledDisplay   = -2;
     static constexpr int VirtualObsDisplay = -3;
+    static constexpr int ChromecastDisplay = -4;
 
     QString id;
     QString name;
@@ -24,8 +36,10 @@ struct ScreenConfig {
     bool monitorEnabled = true;
     bool disabled = false;
     bool presentationDisabled = false;
+    QList<ChromecastTarget> chromecastTargets;
 
     bool isVirtualObsDisplay() const { return hardwareDisplayIndex == VirtualObsDisplay; }
+    bool isChromecastDisplay() const { return hardwareDisplayIndex == ChromecastDisplay; }
 
     QJsonObject toJson() const;
     static ScreenConfig fromJson(const QJsonObject& json);
@@ -46,7 +60,8 @@ public:
         IsLockedRole,
         MonitorEnabledRole,
         DisabledRole,
-        PresentationDisabledRole
+        PresentationDisabledRole,
+        ChromecastTargetsRole
     };
 
     explicit ScreenModel(QObject* parent = nullptr);
@@ -64,12 +79,21 @@ public:
     Q_INVOKABLE void removeScreen(int index);
     Q_INVOKABLE void updateScreen(int index, const QString& name, int displayIndex, int width, int height, bool isFullscreen, bool monitorEnabled, bool disabled = false, bool presentationDisabled = false);
 
-    // Returns a list of strings for UI combobox: ["Unassigned", "Virtual Display (OBS)", "Display 1 (1920x1080)", ...]
+    // Returns a list of strings for UI combobox: ["Unassigned", "Virtual Display (OBS)", "Chromecast", "Display 1 (1920x1080)", ...]
     Q_INVOKABLE QStringList getHardwareDisplays() const;
 
-    // Maps between ScreenConfig::hardwareDisplayIndex (-1, -3, 0..N-1) and the UI ComboBox index
+    // Maps between ScreenConfig::hardwareDisplayIndex (-1, -3, -4, 0..N-1) and the UI ComboBox index
     Q_INVOKABLE int comboIndexForHardwareDisplay(int hardwareDisplayIndex) const;
     Q_INVOKABLE int hardwareDisplayForComboIndex(int comboIndex) const;
+
+    // Manage assigned Chromecast target devices for a logical screen (1-to-many)
+    Q_INVOKABLE bool addChromecastTarget(int screenIndex,
+                                         const QString& id,
+                                         const QString& name,
+                                         const QString& host,
+                                         int port = 8009,
+                                         bool isManual = false);
+    Q_INVOKABLE void removeChromecastTarget(int screenIndex, int targetIndex);
     
     // Updates the width and height of the screen to match the hardware display's native resolution
     Q_INVOKABLE void applyHardwareDisplayGeometry(int screenIndex, int hardwareDisplayIndex);

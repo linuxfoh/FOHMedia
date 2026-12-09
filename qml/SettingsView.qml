@@ -418,6 +418,94 @@ Item {
         }
 
         Label {
+            text: "Chromecast";
+            font.bold: true;
+            color: palette.highlight;
+            padding: 10;
+            bottomPadding: 0
+        }
+
+        GroupBox {
+            Layout.fillWidth: true
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 10
+
+                GridLayout {
+                    columns: 2
+                    rowSpacing: 10
+                    columnSpacing: 15
+                    Layout.fillWidth: true
+
+                    Label {
+                        text: "Custom Receiver App ID:"
+                    }
+
+                    TextField {
+                        id: chromecastAppIdField
+                        Layout.fillWidth: true
+                        placeholderText: "059248BC (FOHMedia default)"
+                        text: AppContext.settingsManager.chromecastAppId
+                        onEditingFinished: {
+                            AppContext.settingsManager.chromecastAppId = text.trim()
+                        }
+                    }
+                }
+
+                Label {
+                    text: "Host the static chromecast-receiver/ folder over HTTPS (e.g. linuxfoh.org), register it in the Google Cast SDK Developer Console, and paste the resulting App ID here."
+                    font.pixelSize: 11
+                    color: palette.placeholderText
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
+                Switch {
+                    id: chromecastStopOnEndSwitch
+                    text: "Stop Chromecast app when presentation stops"
+                    checked: AppContext.settingsManager.chromecastStopOnEnd
+                    onCheckedChanged: {
+                        if (AppContext.settingsManager.chromecastStopOnEnd !== checked) {
+                            AppContext.settingsManager.chromecastStopOnEnd = checked
+                        }
+                    }
+
+                    indicator: Rectangle {
+                        implicitWidth: 40
+                        implicitHeight: 22
+                        x: chromecastStopOnEndSwitch.leftPadding
+                        y: parent.height / 2 - height / 2
+                        radius: 11
+                        color: chromecastStopOnEndSwitch.checked ? palette.highlight : palette.mid
+                        border.color: Qt.darker(color, 1.2)
+                        border.width: 1
+
+                        Rectangle {
+                            x: chromecastStopOnEndSwitch.checked ? parent.width - width - 2 : 2
+                            y: 2
+                            width: 16
+                            height: 16
+                            radius: 8
+                            color: "white"
+
+                            Behavior on x {
+                                NumberAnimation { duration: 150; easing.type: Easing.OutQuad }
+                            }
+                        }
+                    }
+
+                    contentItem: Label {
+                        text: chromecastStopOnEndSwitch.text
+                        font: chromecastStopOnEndSwitch.font
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: chromecastStopOnEndSwitch.indicator.width + chromecastStopOnEndSwitch.spacing
+                    }
+                }
+            }
+        }
+
+        Label {
             text: "Service Options";
             font.bold: true;
             color: palette.highlight;

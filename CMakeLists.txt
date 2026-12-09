@@ -42,7 +42,7 @@ set(CMAKE_AUTORCC ON)
 # SDL2 removed. Qt QML Windows are used for live display output.
 
 # Find Qt6 (fall back to Qt5 if needed)
-find_package(Qt6 REQUIRED COMPONENTS Widgets Test Qml Quick Multimedia QuickControls2 GuiPrivate)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Test Qml Quick Multimedia QuickControls2 GuiPrivate Network)
 enable_testing()
 
 if(UNIX AND NOT APPLE)
@@ -50,6 +50,7 @@ if(UNIX AND NOT APPLE)
     pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
     pkg_check_modules(LIBDRM REQUIRED IMPORTED_TARGET libdrm)
     pkg_check_modules(GBM REQUIRED IMPORTED_TARGET gbm)
+    pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 endif()
 
 # Find Protobuf (prefer CONFIG mode with module compatibility for full Abseil/Protobuf target dependencies)
@@ -120,6 +121,18 @@ add_library(fohmedia_core STATIC
     src/PipeWireFrameSink.cpp
     src/SyphonFrameSink.cpp
     src/SpoutFrameSink.cpp
+    inc/CastMessageCodec.h
+    src/CastMessageCodec.cpp
+    inc/CastV2Client.h
+    src/CastV2Client.cpp
+    inc/ChromecastDiscovery.h
+    src/ChromecastDiscovery.cpp
+    inc/FontFileResolver.h
+    src/FontFileResolver.cpp
+    inc/ChromecastDisplayOutput.h
+    src/ChromecastDisplayOutput.cpp
+    inc/ChromecastManager.h
+    src/ChromecastManager.cpp
     ${PROTO_SRCS}
     ${PROTO_HDRS}
 )
@@ -136,6 +149,7 @@ target_link_libraries(fohmedia_core PUBLIC
     Qt6::Multimedia
     Qt6::QuickControls2
     Qt6::GuiPrivate
+    Qt6::Network
     protobuf::libprotobuf
 )
 
@@ -183,17 +197,20 @@ if(APPLE)
         "-framework IOSurface"
         "-framework CoreVideo"
         "-framework CoreFoundation"
+        "-framework CoreText"
     )
 elseif(UNIX)
     target_link_libraries(fohmedia_core PUBLIC
         PkgConfig::PIPEWIRE
         PkgConfig::LIBDRM
         PkgConfig::GBM
+        PkgConfig::FONTCONFIG
     )
 elseif(WIN32)
     target_link_libraries(fohmedia_core PUBLIC
         d3d11
         dxgi
+        dwrite
     )
 endif()
 

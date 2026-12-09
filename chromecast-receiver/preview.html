@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FOHMedia Chromecast Receiver — Local Preview Harness</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #1a1d24;
+      color: #e6eaf0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      height: 100vh;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      background: #2b3240;
+      color: #ffffff;
+      border: 1px solid #3f485b;
+      border-radius: 6px;
+      padding: 7px 12px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover { background: #384152; }
+    button.primary { background: #2a82da; border-color: #3a94ee; }
+    button.primary:hover { background: #3391ee; }
+    .status {
+      font-size: 12px;
+      color: #9aa5b4;
+      font-family: monospace;
+    }
+    .stage-frame-wrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+    }
+    iframe {
+      width: 100%;
+      height: 100%;
+      max-width: calc((100vh - 130px) * 16 / 9);
+      aspect-ratio: 16 / 9;
+      border: 2px solid #343c4d;
+      border-radius: 8px;
+      background: #000;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>FOHMedia Chromecast Receiver — Local Preview Harness</h1>
+    <div class="controls">
+      <button class="primary" id="btn-sync">1. Sync Clock + Push Layout</button>
+      <button id="btn-prev">◀ Prev Slide</button>
+      <button id="btn-next">Next Slide ▶</button>
+      <button id="btn-toggle-timer">Pause / Resume Countdown</button>
+      <button id="btn-reset-timer">Reset Stopwatch</button>
+      <button id="btn-identify">Identify TV</button>
+    </div>
+    <div class="status" id="status-line">Waiting for receiver hello...</div>
+  </header>
+
+  <div class="stage-frame-wrap">
+    <iframe id="receiver-frame" src="index.html"></iframe>
+  </div>
+
+  <script>
+    const frame = document.getElementById("receiver-frame");
+    const statusLine = document.getElementById("status-line");
+
+    const sampleLayout = {
+      type: "layout",
+      layoutName: "StageDefault",
+      disabled: false,
+      canvas: { width: 1920, height: 1080, backgroundColor: "rgba(0, 0, 0, 1)" },
+      widgets: [
+        {
+          id: "timer_wall",
+          kind: "timer",
+          timerId: "wall_clock",
+          x: 660, y: 20, w: 600, h: 90,
+          fontFamily: "Bebas Neue", fontSize: 72, fontColor: "rgba(255, 255, 255, 1)",
+          bold: false, italic: false, alignment: 0x0084
+        },
+        {
+          id: "timer_countdown",
+          kind: "timer",
+          timerId: "sermon_countdown",
+          x: 40, y: 20, w: 420, h: 90,
+          fontFamily: "Bebas Neue", fontSize: 68, fontColor: "rgba(0, 255, 255, 1)",
+          bold: false, italic: false, alignment: 0x0081
+        },
+        {
+          id: "timer_elapsed",
+          kind: "timer",
+          timerId: "service_stopwatch",
+          x: 1460, y: 20, w: 420, h: 90,
+          fontFamily: "Bebas Neue", fontSize: 60, fontColor: "rgba(180, 255, 140, 1)",
+          bold: false, italic: false, alignment: 0x0082
+        },
+        {
+          id: "ComponentName_1",
+          kind: "ComponentName",
+          x: 40, y: 150, w: 300, h: 70,
+          fontFamily: "Bebas Neue", fontSize: 48, fontColor: "rgba(160, 200, 255, 1)",
+          bold: false, italic: false, allCaps: true, alignment: 0x0081
+        },
+        {
+          id: "GroupSlideCount_1",
+          kind: "GroupSlideCount",
+          x: 40, y: 220, w: 200, h: 60,
+          fontFamily: "Bebas Neue", fontSize: 42, fontColor: "rgba(180, 180, 180, 1)",
+          bold: false, italic: false, allCaps: false, alignment: 0x0081
+        },
+        {
+          id: "mainText",
+          kind: "mainText",
+          x: 240, y: 160, w: 1220, h: 380,
+          fontFamily: "Bebas Neue", fontSize: 112, fontColor: "rgba(255, 255, 255, 1)",
+          bold: false, italic: false, allCaps: true, alignment: 0x0084
+        },
+        {
+          id: "nextText",
+          kind: "nextText",
+          x: 240, y: 580, w: 1220, h: 280,
+          fontFamily: "Bebas Neue", fontSize: 88, fontColor: "rgba(255, 165, 0, 1)",
+          bold: false, italic: false, allCaps: true, alignment: 0x0084
+        },
+        {
+          id: "ShowProgress_1",
+          kind: "ShowProgress",
+          x: 1500, y: 160, w: 380, h: 720,
+          fontFamily: "Bebas Neue", fontSize: 40, fontColor: "rgba(210, 210, 210, 1)",
+          bold: false, italic: false, allCaps: false, alignment: 0x0022
+        },
+        {
+          id: "SlideCount_1",
+          kind: "SlideCount",
+          x: 40, y: 920, w: 220, h: 60,
+          fontFamily: "Bebas Neue", fontSize: 42, fontColor: "rgba(180, 180, 180, 1)",
+          bold: false, italic: false, allCaps: false, alignment: 0x0081
+        },
+        {
+          id: "Minimap_1",
+          kind: "Minimap",
+          x: 20, y: 1000, w: 1880, h: 60
+        }
+      ]
+    };
+
+    const slides = [
+      { comp: "Intro", color: "rgba(189, 183, 107, 1)", text: "(Instrumental Intro)", gIdx: 1, gTot: 1 },
+      { comp: "Verse 1", color: "rgba(0, 114, 198, 1)", text: "Joy to the world\nThe Lord is come", gIdx: 1, gTot: 2 },
+      { comp: "Verse 1", color: "rgba(0, 114, 198, 1)", text: "Let earth receive her King", gIdx: 2, gTot: 2 },
+      { comp: "Chorus", color: "rgba(216, 0, 90, 1)", text: "Let every heart\nPrepare Him room", gIdx: 1, gTot: 2 },
+      { comp: "Chorus", color: "rgba(216, 0, 90, 1)", text: "And heaven and nature sing", gIdx: 2, gTot: 2 },
+      { comp: "Blank", color: "rgba(0, 0, 0, 1)", text: "", gIdx: 1, gTot: 1 }
+    ];
+
+    let slideIdx = 1;
+    let countdownRunning = true;
+    let countdownRemainingMs = 5 * 60 * 1000;
+    let countdownEndEpochMs = Date.now() + countdownRemainingMs;
+    let stopwatchStartEpoch = Date.now();
+    let syncSeq = 0;
+
+    function post(msg) {
+      frame.contentWindow.postMessage(msg, "*");
+    }
+
+    function pushState() {
+      const cur = slides[slideIdx];
+      const nxt = slides[slideIdx + 1];
+      const now = Date.now();
+      post({
+        type: "state",
+        slideText: cur.text,
+        nextSlideText: nxt ? nxt.text : "",
+        slideCount: `${slideIdx + 1} / ${slides.length}`,
+        groupSlideCount: `${cur.gIdx} / ${cur.gTot}`,
+        componentName: cur.comp,
+        nextComponentName: nxt ? nxt.comp : "",
+        showProgress: {
+          items: [
+            { name: "Joy To The World", isActive: true },
+            { name: "O Come All Ye Faithful", isActive: false },
+            { name: "O Holy Night", isActive: false },
+            { name: "Silent Night", isActive: false }
+          ]
+        },
+        minimap: slides.map((s, i) => ({ color: s.color, isActive: i === slideIdx })),
+        timers: [
+          {
+            id: "wall_clock",
+            type: "clock",
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            utcOffsetSec: -new Date().getTimezoneOffset() * 60,
+            formatString: "hh:mm:ss AP",
+            is24Hour: false
+          },
+          {
+            id: "sermon_countdown",
+            type: "countdownDuration",
+            state: countdownRunning ? "running" : "stopped",
+            durationMs: 5 * 60 * 1000,
+            accumulatedMs: countdownRunning ? 0 : (5 * 60 * 1000 - countdownRemainingMs),
+            lastStartTimeEpoch: now,
+            endEpochMs: countdownEndEpochMs,
+            visibleWhenStopped: true
+          },
+          {
+            id: "service_stopwatch",
+            type: "stopwatch",
+            state: "running",
+            accumulatedMs: 0,
+            lastStartTimeEpoch: stopwatchStartEpoch,
+            visibleWhenStopped: true
+          }
+        ]
+      });
+    }
+
+    function runClockSyncAndPush() {
+      syncSeq++;
+      post({ type: "time_sync", seq: syncSeq, t0: Date.now() });
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "hello") {
+        statusLine.textContent = `Receiver hello v${msg.version} (bundled: ${msg.bundledFonts.join(", ")})`;
+        runClockSyncAndPush();
+      } else if (msg.type === "time_sync_ack") {
+        const t2 = Date.now();
+        const rtt = Math.max(0, t2 - msg.t0);
+        const epochAtPerfZero = (msg.t0 + rtt / 2) - msg.castPerfMs;
+        post({ type: "clock_anchor", epochAtPerfZero, rttMs: rtt });
+        post(sampleLayout);
+        pushState();
+        statusLine.textContent = `Clock synced (RTT ${rtt.toFixed(1)} ms) — Layout & State pushed`;
+      }
+    });
+
+    document.getElementById("btn-sync").onclick = runClockSyncAndPush;
+    document.getElementById("btn-prev").onclick = () => {
+      slideIdx = Math.max(0, slideIdx - 1);
+      pushState();
+    };
+    document.getElementById("btn-next").onclick = () => {
+      slideIdx = Math.min(slides.length - 1, slideIdx + 1);
+      pushState();
+    };
+    document.getElementById("btn-toggle-timer").onclick = () => {
+      if (countdownRunning) {
+        countdownRemainingMs = Math.max(0, countdownEndEpochMs - Date.now());
+        countdownRunning = false;
+      } else {
+        countdownEndEpochMs = Date.now() + countdownRemainingMs;
+        countdownRunning = true;
+      }
+      pushState();
+    };
+    document.getElementById("btn-reset-timer").onclick = () => {
+      stopwatchStartEpoch = Date.now();
+      pushState();
+    };
+    document.getElementById("btn-identify").onclick = () => {
+      post({
+        type: "identify",
+        screenName: "Stage",
+        deviceName: "Stage Left Google TV Streamer",
+        host: "192.168.1.45",
+        durationMs: 3500
+      });
+    };
+  </script>
+</body>
+</html>

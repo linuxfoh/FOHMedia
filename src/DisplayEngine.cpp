@@ -1,6 +1,11 @@
 #include "../inc/DisplayEngine.h"
 #include "../inc/ShowSerializer.h"
 #include "../inc/ScreenModel.h"
+#include "../inc/ChromecastManager.h"
+#include "../inc/TimerManager.h"
+#include "../inc/ShowViewModel.h"
+#include "../inc/Show.h"
+#include "../inc/SettingsManager.h"
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -403,6 +408,163 @@ void DisplayEngine::clearLayoutCache() {
     // Layout cache is no longer managed by DisplayEngine (handled by QML and view models)
 }
 
+void DisplayEngine::onLayoutSaved(const QString& layoutName) {
+    if (!m_running || layoutName.isEmpty()) return;
+    QString normalized = layoutName;
+    if (normalized.endsWith(QLatin1String(".fohl"))) normalized.chop(5);
+
+    for (const auto& item : m_screenViews) {
+        if (!item.chromecastOutput) continue;
+        if (item.chromecastOutput->currentLayoutName().compare(normalized, Qt::CaseInsensitive) == 0) {
+            const bool isDisabled = (normalized.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+            item.chromecastOutput->updateLayout(loadSlideLayout(normalized), normalized, isDisabled);
+        }
+    }
+}
+
+void DisplayEngine::pushChromecastState() {
+    if (!m_running) return;
+    bool hasAny = false;
+    for (const auto& item : m_screenViews) {
+        if (item.chromecastOutput) {
+            hasAny = true;
+            break;
+        }
+    }
+    if (!hasAny) return;
+
+    const QJsonObject stateJson = buildChromecastStateJson();
+    for (const auto& item : m_screenViews) {
+        if (item.chromecastOutput) {
+            item.chromecastOutput->updateState(stateJson);
+        }
+    }
+}
+
+QString DisplayEngine::resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const {
+    QString layoutFile = currentSlide.layouts.value(screenName);
+    if (layoutFile.isEmpty()) {
+        if (QFile::exists(Library::layoutsDir() + QLatin1Char('/') + screenName + QLatin1String(".fohl"))) {
+            layoutFile = screenName + QLatin1String(".fohl");
+        } else {
+            layoutFile = QStringLiteral("StageDefault.fohl");
+        }
+    }
+    if (layoutFile.endsWith(QLatin1String(".fohl"))) {
+        layoutFile.chop(5);
+    }
+    return layoutFile;
+}
+
+SlideLayout DisplayEngine::loadSlideLayout(const QString& layoutName) const {
+    if (layoutName.isEmpty() || layoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
+        return SlideLayout{};
+    }
+    QString filename = layoutName;
+    if (!filename.endsWith(QLatin1String(".fohl")) && !filename.endsWith(QLatin1String(".json"))) {
+        filename += QLatin1String(".fohl");
+    }
+    const QString path = QDir(Library::layoutsDir()).filePath(filename);
+    if (QFile::exists(path)) {
+        return ShowSerializer::loadLayoutFile(path);
+    }
+    return SlideLayout{};
+}
+
+QJsonObject DisplayEngine::buildChromecastStateJson() const {
+    QJsonObject state;
+    state[QStringLiteral("type")] = QStringLiteral("state");
+    state[QStringLiteral("slideText")] = currentSlideText();
+    state[QStringLiteral("nextSlideText")] = currentNextSlideText();
+
+    const int totalSlides = totalSlideCount();
+    state[QStringLiteral("slideCount")] = (totalSlides == 0)
+        ? QString()
+        : QStringLiteral("%1 / %2").arg(currentSlideNumber()).arg(totalSlides);
+
+    const int totalGroup = totalGroupSlideCount();
+    state[QStringLiteral("groupSlideCount")] = (totalGroup == 0)
+        ? QString()
+        : QStringLiteral("%1 / %2").arg(currentGroupSlideIndex()).arg(totalGroup);
+
+    state[QStringLiteral("componentName")] = currentComponentGroupName();
+    state[QStringLiteral("nextComponentName")] = nextComponentGroupName();
+
+    // ShowProgress (structured setlist matching ShowViewModel::showProgressText)
+    QJsonObject showProgressObj;
+    QJsonArray progressItems;
+    if (m_showViewModel) {
+        if (Show* activeShow = m_showViewModel->activeShow()) {
+            const int showStartFlat = m_showViewModel->flatIndexForShowDeck(activeShow, 0);
+            const int activeFlat = m_showViewModel->activeIndex();
+            for (int i = 0; i < activeShow->deckCount(); ++i) {
+                if (SlideDeck* deck = activeShow->deckAt(i)) {
+                    QJsonObject item;
+                    item[QStringLiteral("name")] = deck->name();
+                    item[QStringLiteral("isActive")] = (showStartFlat + i == activeFlat);
+                    progressItems.append(item);
+                }
+            }
+        }
+    }
+    showProgressObj[QStringLiteral("items")] = progressItems;
+    state[QStringLiteral("showProgress")] = showProgressObj;
+
+    // Minimap with resolved component colors
+    QJsonArray minimapArr;
+    for (int i = 0; i < m_deck.size(); ++i) {
+        const QString& compName = m_deck[i].componentName;
+        QColor segColor(QStringLiteral("#2d2d2d"));
+        if (m_componentColorResolver) {
+            segColor = m_componentColorResolver(compName, segColor);
+        }
+        QJsonObject seg;
+        seg[QStringLiteral("color")] = ChromecastDisplayOutput::toCssColor(segColor);
+        seg[QStringLiteral("isActive")] = (i == m_currentSlideIndex);
+        minimapArr.append(seg);
+    }
+    state[QStringLiteral("minimap")] = minimapArr;
+
+    // Timers & Clocks
+    if (m_timerManager) {
+        state[QStringLiteral("timers")] = m_timerManager->toChromecastTimersJson();
+    } else {
+        state[QStringLiteral("timers")] = QJsonArray();
+    }
+
+    return state;
+}
+
+void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
+    if (!m_running) return;
+
+    SlideData currentSlide;
+    if (!m_deck.isEmpty() && m_currentSlideIndex < static_cast<int>(m_deck.size())) {
+        currentSlide = m_deck[m_currentSlideIndex];
+    }
+
+    bool hasAnyChromecast = false;
+    for (const auto& item : m_screenViews) {
+        if (item.chromecastOutput) {
+            hasAnyChromecast = true;
+            break;
+        }
+    }
+    if (!hasAnyChromecast) return;
+
+    const QJsonObject stateJson = buildChromecastStateJson();
+    for (const auto& item : m_screenViews) {
+        if (!item.chromecastOutput) continue;
+
+        const QString targetLayout = resolveLayoutForChromecastScreen(item.screenName, currentSlide);
+        if (forceLayoutRefresh || item.chromecastOutput->currentLayoutName() != targetLayout) {
+            const bool isDisabled = (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+            item.chromecastOutput->updateLayout(loadSlideLayout(targetLayout), targetLayout, isDisabled);
+        }
+        item.chromecastOutput->updateState(stateJson);
+    }
+}
+
 // ─── Start / Stop ───────────────────────────────────────────────────────────
 
 void DisplayEngine::setupView(QQuickView* view, const ScreenConfig& config, bool isStage, int screenIndex) {
@@ -486,6 +648,25 @@ VirtualDisplayOutput* DisplayEngine::virtualOutputForScreen(const QString& scree
     return nullptr;
 }
 
+int DisplayEngine::activeChromecastOutputCount() const {
+    int count = 0;
+    for (const auto& item : m_screenViews) {
+        if (item.chromecastOutput && item.chromecastOutput->isRunning()) {
+            count++;
+        }
+    }
+    return count;
+}
+
+ChromecastDisplayOutput* DisplayEngine::chromecastOutputForScreen(const QString& screenName) const {
+    for (const auto& item : m_screenViews) {
+        if (item.screenName == screenName && item.chromecastOutput) {
+            return item.chromecastOutput.get();
+        }
+    }
+    return nullptr;
+}
+
 void DisplayEngine::start() {
     if (m_running) return;
 
@@ -500,6 +681,10 @@ void DisplayEngine::start() {
             if (item.virtualOutput) {
                 item.virtualOutput->stop();
                 item.virtualOutput.reset();
+            }
+            if (item.chromecastOutput) {
+                item.chromecastOutput->stop(false);
+                item.chromecastOutput.reset();
             }
         }
         m_screenViews.clear();
@@ -523,7 +708,7 @@ void DisplayEngine::start() {
         bool needsPhysicalDisplay = false;
         for (const auto& cfg : screenConfigs) {
             if (cfg.hardwareDisplayIndex == -2 || cfg.disabled || cfg.presentationDisabled) continue;
-            if (!cfg.isVirtualObsDisplay()) {
+            if (!cfg.isVirtualObsDisplay() && !cfg.isChromecastDisplay()) {
                 needsPhysicalDisplay = true;
                 break;
             }
@@ -543,15 +728,26 @@ void DisplayEngine::start() {
                 auto vOut = std::make_shared<VirtualDisplayOutput>(
                     m_qmlEngine, cfg.name, cfg.width, cfg.height, isStage, this);
                 if (vOut->start()) {
-                    m_screenViews.append({cfg.name, nullptr, vOut});
+                    m_screenViews.append({cfg.name, nullptr, vOut, nullptr});
                 } else {
                     std::cerr << "DisplayEngine: Failed to start virtual display output for "
                               << cfg.name.toStdString() << std::endl;
                 }
+            } else if (cfg.isChromecastDisplay()) {
+                const QString appId = m_settingsManager ? m_settingsManager->chromecastAppId().trimmed() : QString();
+                if (appId.isEmpty()) {
+                    emit errorOccurred(QStringLiteral("Chromecast screen '%1' requires a Custom Web Receiver App ID in Settings.")
+                                           .arg(cfg.name));
+                } else {
+                    auto ccOut = std::make_shared<ChromecastDisplayOutput>(cfg, appId, m_chromecastManager, this);
+                    if (ccOut->start()) {
+                        m_screenViews.append({cfg.name, nullptr, nullptr, ccOut});
+                    }
+                }
             } else {
                 QQuickView* view = new QQuickView(m_qmlEngine, nullptr);
                 setupView(view, cfg, isStage, i);
-                m_screenViews.append({cfg.name, view, nullptr});
+                m_screenViews.append({cfg.name, view, nullptr, nullptr});
             }
         }
 
@@ -584,6 +780,7 @@ void DisplayEngine::stop() {
     m_hoveredDisplayView.clear();
     updateCursorVisibility();
     
+    const bool stopChromecastApp = m_settingsManager ? m_settingsManager->chromecastStopOnEnd() : true;
     for (auto& item : m_screenViews) {
         if (item.view) {
             item.view->close();
@@ -592,6 +789,10 @@ void DisplayEngine::stop() {
         if (item.virtualOutput) {
             item.virtualOutput->stop();
             item.virtualOutput.reset();
+        }
+        if (item.chromecastOutput) {
+            item.chromecastOutput->stop(stopChromecastApp);
+            item.chromecastOutput.reset();
         }
     }
     m_screenViews.clear();
@@ -679,6 +880,9 @@ void DisplayEngine::updateQmlContext(bool immediate) {
     const QString transType = m_transitionType;
     const int transDur = m_transitionDurationMs;
     const QString bgMedia = m_globalBackgroundMedia;
+
+    // Chromecast displays always receive instant (0 ms) updates
+    updateChromecastOutputs(immediate);
 
     for (const auto& item : m_screenViews) {
         QQuickItem* root = item.rootObject();

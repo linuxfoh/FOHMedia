@@ -26,6 +26,8 @@
 #include "LayoutEditorViewModel.h"
 #include "DisplayEngine.h"
 #include "MediaImageProvider.h"
+#include "ChromecastManager.h"
+#include "ChromecastDiscovery.h"
 
 int main(int argc, char *argv[]) {
     // Enable alpha buffer for transparent QQuickWindow / QQuickView instances
@@ -157,6 +159,8 @@ int main(int argc, char *argv[]) {
     qmlRegisterUncreatableType<LyricsEditorViewModel>("fohmedia", 1, 0, "LyricsEditorViewModel", "Provided by AppContext");
     qmlRegisterUncreatableType<LayoutEditorViewModel>("fohmedia", 1, 0, "LayoutEditorViewModel", "Provided by AppContext");
     qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+    qmlRegisterUncreatableType<ChromecastManager>("fohmedia", 1, 0, "ChromecastManager", "Provided by AppContext");
+    qmlRegisterUncreatableType<ChromecastDiscovery>("fohmedia", 1, 0, "ChromecastDiscovery", "Provided by AppContext");
 
     using namespace Qt::StringLiterals;
     const QUrl url(u"qrc:/fohmedia/qml/Main.qml"_s);

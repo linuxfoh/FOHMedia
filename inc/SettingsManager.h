@@ -20,6 +20,8 @@ class SettingsManager : public QObject {
     Q_PROPERTY(QString arrangementPrefix READ arrangementPrefix WRITE setArrangementPrefix NOTIFY arrangementPrefixChanged)
     Q_PROPERTY(QStringList leaderNames READ leaderNames WRITE setLeaderNames NOTIFY leaderNamesChanged)
     Q_PROPERTY(double servicesZoom READ servicesZoom WRITE setServicesZoom NOTIFY servicesZoomChanged)
+    Q_PROPERTY(QString chromecastAppId READ chromecastAppId WRITE setChromecastAppId NOTIFY chromecastAppIdChanged)
+    Q_PROPERTY(bool chromecastStopOnEnd READ chromecastStopOnEnd WRITE setChromecastStopOnEnd NOTIFY chromecastStopOnEndChanged)
 
     // Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY activeLayoutChanged)
     Q_PROPERTY(QColor introComponentColor READ introComponentColor WRITE setIntroComponentColor NOTIFY lyricsColorChanged)
@@ -77,6 +79,12 @@ public:
 
     double servicesZoom() const { return m_servicesZoom; }
     void setServicesZoom(double zoom);
+
+    QString chromecastAppId() const { return m_chromecastAppId; }
+    void setChromecastAppId(const QString& appId);
+
+    bool chromecastStopOnEnd() const { return m_chromecastStopOnEnd; }
+    void setChromecastStopOnEnd(bool stopOnEnd);
 
 
     QJsonArray getTimersJson() const { return m_timersJson; }
@@ -140,6 +148,8 @@ signals:
     void arrangementPrefixChanged();
     void leaderNamesChanged();
     void servicesZoomChanged();
+    void chromecastAppIdChanged();
+    void chromecastStopOnEndChanged();
     void settingsLoaded();
     void lyricsColorChanged();
 
@@ -158,6 +168,8 @@ private:
     QString m_arrangementPrefix;
     QStringList m_leaderNames;
     double m_servicesZoom = 1.0;
+    QString m_chromecastAppId = QStringLiteral("059248BC");
+    bool m_chromecastStopOnEnd = true;
 
     QColor m_introComponentColor = QColor("#BDB76B");
     QColor m_verseComponentColor = QColor("#0072C6");

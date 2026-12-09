@@ -57,6 +57,88 @@ Item {
         }
     }
 
+    Dialog {
+        id: manualChromecastDialog
+        title: "Add Chromecast by IP Address"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        anchors.centerIn: parent
+        modal: true
+        padding: 24
+        width: 420
+        property int screenIndex: -1
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Label {
+                text: "Use manual IP entry if your Chromecast is on another VLAN without mDNS reflection."
+                color: palette.placeholderText
+                wrapMode: Text.WordWrap
+                font.pixelSize: 11
+                Layout.fillWidth: true
+            }
+
+            GridLayout {
+                columns: 2
+                rowSpacing: 10
+                columnSpacing: 10
+                Layout.fillWidth: true
+
+                Label { text: "IP / Host:" }
+                TextField {
+                    id: manualHostField
+                    Layout.fillWidth: true
+                    placeholderText: "e.g. 192.168.1.45"
+                    onAccepted: manualChromecastDialog.accept()
+                }
+
+                Label { text: "Port:" }
+                SpinBox {
+                    id: manualPortSpin
+                    from: 1
+                    to: 65535
+                    value: 8009
+                    editable: true
+                }
+
+                Label { text: "Label:" }
+                TextField {
+                    id: manualNameField
+                    Layout.fillWidth: true
+                    placeholderText: "e.g. Stage Left TV (optional)"
+                    onAccepted: manualChromecastDialog.accept()
+                }
+            }
+        }
+
+        onOpened: {
+            manualHostField.text = ""
+            manualPortSpin.value = 8009
+            manualNameField.text = ""
+            manualHostField.forceActiveFocus()
+        }
+
+        onAccepted: {
+            if (manualChromecastDialog.screenIndex !== -1 && manualHostField.text.trim() !== "") {
+                AppContext.screenModel.addChromecastTarget(
+                    manualChromecastDialog.screenIndex,
+                    "",
+                    manualNameField.text.trim(),
+                    manualHostField.text.trim(),
+                    manualPortSpin.value,
+                    true
+                )
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        if (AppContext.chromecastManager) {
+            AppContext.chromecastManager.startDiscovery()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 20
@@ -107,6 +189,7 @@ Item {
                     delegate: GroupBox {
                         id: screenDelegate
                         property var screenModel: model
+                        property int screenRowIndex: index
                         width: 600
                     
                         RowLayout {
@@ -261,8 +344,11 @@ Item {
                                             screenDelegate.screenModel.hardwareDisplayIndex = hwIndex
                                             if (hwIndex >= 0) {
                                                 AppContext.screenModel.applyHardwareDisplayGeometry(index, hwIndex)
-                                            } else if (hwIndex === -3) {
+                                            } else if (hwIndex === -3 || hwIndex === -4) {
                                                 screenDelegate.screenModel.isFullscreen = false
+                                                if (hwIndex === -4 && AppContext.chromecastManager) {
+                                                    AppContext.chromecastManager.startDiscovery()
+                                                }
                                             }
                                         }
                                     }
@@ -296,8 +382,8 @@ Item {
                                     CheckBox {
                                         text: "Fullscreen"
                                         checked: model.isFullscreen
-                                        visible: model.hardwareDisplayIndex !== -3
-                                        enabled: model.hardwareDisplayIndex !== -3
+                                        visible: model.hardwareDisplayIndex !== -3 && model.hardwareDisplayIndex !== -4
+                                        enabled: model.hardwareDisplayIndex !== -3 && model.hardwareDisplayIndex !== -4
                                         onCheckedChanged: {
                                             if (model.isFullscreen !== checked) {
                                                 model.isFullscreen = checked
@@ -310,6 +396,203 @@ Item {
                                         text: "OBS Source: FOHMedia - " + model.name + " (RGBA)"
                                         color: palette.highlight
                                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 11 : 12
+                                    }
+
+                                    Label {
+                                        visible: model.hardwareDisplayIndex === -4
+                                        text: (model.chromecastTargets ? model.chromecastTargets.length : 0) + " Chromecast(s)"
+                                        color: palette.highlight
+                                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 11 : 12
+                                    }
+                                }
+
+                                // Chromecast target management panel (1-to-many per logical screen)
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    visible: model.hardwareDisplayIndex === -4
+                                    enabled: !model.disabled
+                                    opacity: model.disabled ? 0.6 : 1.0
+                                    spacing: 8
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 1
+                                        color: palette.mid
+                                        opacity: 0.4
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        visible: AppContext.settingsManager.chromecastAppId.trim() === ""
+                                        implicitHeight: appIdWarnLabel.implicitHeight + 12
+                                        radius: 4
+                                        color: "#33FFA000"
+                                        border.color: "#FFA000"
+                                        border.width: 1
+
+                                        Label {
+                                            id: appIdWarnLabel
+                                            anchors.fill: parent
+                                            anchors.margins: 6
+                                            text: "Cast Receiver App ID is not set. Configure it in Settings → Global Settings → Chromecast before presenting."
+                                            color: "#FFD54F"
+                                            font.pixelSize: 11
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        ComboBox {
+                                            id: discoveredCastCombo
+                                            Layout.fillWidth: true
+                                            model: AppContext.chromecastManager ? AppContext.chromecastManager.discoveryModel : null
+                                            textRole: "displayLabel"
+                                            displayText: count > 0 ? currentText : "No Chromecasts discovered yet..."
+                                        }
+
+                                        Button {
+                                            text: "↻"
+                                            implicitWidth: 34
+                                            FohToolTip {
+                                                visible: parent.hovered
+                                                text: "Scan network for Chromecast / Google TV devices"
+                                            }
+                                            onClicked: {
+                                                if (AppContext.chromecastManager) {
+                                                    AppContext.chromecastManager.refreshDiscovery()
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "+ Add"
+                                            enabled: discoveredCastCombo.count > 0 && discoveredCastCombo.currentIndex >= 0
+                                            onClicked: {
+                                                let dev = AppContext.chromecastManager.discoveryModel.deviceAt(discoveredCastCombo.currentIndex)
+                                                if (dev && dev.host) {
+                                                    AppContext.screenModel.addChromecastTarget(
+                                                        index,
+                                                        dev.id || "",
+                                                        dev.name || dev.host,
+                                                        dev.host,
+                                                        dev.port || 8009,
+                                                        false
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "+ Manual IP"
+                                            onClicked: {
+                                                manualChromecastDialog.screenIndex = index
+                                                manualChromecastDialog.open()
+                                            }
+                                        }
+                                    }
+
+                                    Label {
+                                        visible: !model.chromecastTargets || model.chromecastTargets.length === 0
+                                        text: "No Chromecast devices assigned to this screen yet."
+                                        color: palette.placeholderText
+                                        font.pixelSize: 11
+                                        font.italic: true
+                                    }
+
+                                    Repeater {
+                                        model: screenDelegate.screenModel.chromecastTargets ? screenDelegate.screenModel.chromecastTargets : []
+
+                                        delegate: Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: targetRow.implicitHeight + 10
+                                            radius: 4
+                                            color: palette.base
+                                            border.color: palette.mid
+                                            border.width: 1
+
+                                            property int _rev: AppContext.chromecastManager ? AppContext.chromecastManager.statusRevision : 0
+                                            property var devStatus: {
+                                                let _ = _rev
+                                                return AppContext.chromecastManager
+                                                    ? AppContext.chromecastManager.getDeviceStatus(modelData.host, modelData.port)
+                                                    : ({ state: 0, label: "Disconnected", rttMs: -1, error: "" })
+                                            }
+
+                                            RowLayout {
+                                                id: targetRow
+                                                anchors.fill: parent
+                                                anchors.margins: 6
+                                                spacing: 8
+
+                                                Rectangle {
+                                                    width: 10
+                                                    height: 10
+                                                    radius: 5
+                                                    color: {
+                                                        let st = devStatus.state || 0
+                                                        if (st === 5) return "#4CAF50"      // Ready
+                                                        if (st >= 1 && st <= 4) return "#FFC107" // Connecting / Syncing
+                                                        if (st === 6) return "#F44336"      // Error
+                                                        return "#888888"                    // Disconnected
+                                                    }
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 1
+
+                                                    Label {
+                                                        text: (modelData.name || modelData.host) + (modelData.isManual ? " [Manual]" : "")
+                                                        font.bold: true
+                                                        font.pixelSize: 12
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+
+                                                    Label {
+                                                        text: modelData.host + ":" + (modelData.port || 8009) + " • " + (devStatus.label || "Disconnected")
+                                                        font.pixelSize: 11
+                                                        color: (devStatus.state === 6) ? "#EF5350" : palette.placeholderText
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                }
+
+                                                Button {
+                                                    text: "Identify"
+                                                    font.pixelSize: 11
+                                                    FohToolTip {
+                                                        visible: parent.hovered
+                                                        text: "Briefly flash screen & device name on this TV"
+                                                    }
+                                                    onClicked: {
+                                                        if (AppContext.chromecastManager) {
+                                                            AppContext.chromecastManager.identifyDevice(
+                                                                screenDelegate.screenModel.name,
+                                                                modelData.name || modelData.host,
+                                                                modelData.host,
+                                                                modelData.port || 8009
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                ToolButton {
+                                                    text: "✕"
+                                                    font.pixelSize: 12
+                                                    FohToolTip {
+                                                        visible: parent.hovered
+                                                        text: "Remove Chromecast from this screen"
+                                                    }
+                                                    onClicked: {
+                                                        AppContext.screenModel.removeChromecastTarget(screenDelegate.screenRowIndex, index)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

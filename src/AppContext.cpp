@@ -97,6 +97,9 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     m_videoMediaModel = new MediaViewModel(this);
     m_videoMediaModel->setMediaTypeFilter("videos");
 
+    m_chromecastManager = new ChromecastManager(this);
+    m_chromecastManager->setSettingsManager(m_settingsManager);
+
     DisplayOptions opts;
     opts.screenWidth = 1920;
     opts.screenHeight = 1080;
@@ -105,6 +108,13 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     m_displayEngine->setHidePointer(m_settingsManager->hidePointer());
     m_displayEngine->setQmlEngine(engine);
     m_displayEngine->setScreenModel(m_screenModel);
+    m_displayEngine->setChromecastManager(m_chromecastManager);
+    m_displayEngine->setTimerManager(m_timerManager);
+    m_displayEngine->setShowViewModel(m_showModel);
+    m_displayEngine->setSettingsManager(m_settingsManager);
+    m_displayEngine->setComponentColorResolver([this](const QString& name, const QColor& fallback) {
+        return getComponentColor(name, fallback);
+    });
     m_slideDeckModel->setScreenModel(m_screenModel);
 
     QObject::connect(m_settingsManager, &SettingsManager::practiceDelayMsChanged, [this]() {
@@ -188,8 +198,14 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
         m_displayEngine->setGlobalBackgroundMedia(m_showModel->activeDeck()->globalBackgroundMedia());
     }
 
-    // Connect layout edits to clear the DisplayEngine cache
+    // Connect layout edits to clear the DisplayEngine cache and live-update Chromecast layouts
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::activeLayoutChanged, m_displayEngine, &DisplayEngine::clearLayoutCache);
+    QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutSaved, m_displayEngine, &DisplayEngine::onLayoutSaved);
+
+    // Push instant stateless snapshots to Chromecasts on timer transitions, setlist changes, or component color edits
+    QObject::connect(m_timerManager, &TimerManager::timerStateChanged, m_displayEngine, &DisplayEngine::pushChromecastState);
+    QObject::connect(m_showModel, &ShowViewModel::showProgressTextChanged, m_displayEngine, &DisplayEngine::pushChromecastState);
+    QObject::connect(m_settingsManager, &SettingsManager::lyricsColorChanged, m_displayEngine, &DisplayEngine::pushChromecastState);
 }
 
 QUrl AppContext::getLocalFileUrl(const QString& path) const {

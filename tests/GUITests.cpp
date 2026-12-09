@@ -20,9 +20,22 @@
 #include "../inc/ScreenModel.h"
 #include "../inc/VirtualDisplayOutput.h"
 #include "../inc/AppContext.h"
+#include "../inc/CastMessageCodec.h"
+#include "../inc/CastV2Client.h"
+#include "../inc/ChromecastDiscovery.h"
+#include "../inc/FontFileResolver.h"
+#include "../inc/ChromecastDisplayOutput.h"
+#include "../inc/ChromecastManager.h"
+#include "../inc/TimerManager.h"
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QTcpServer>
+#include <QSslSocket>
+#include <QSslCertificate>
+#include <QSslKey>
+#include <QProcess>
+#include <QtEndian>
 #include <rhi/qrhi.h>
 #if defined(Q_OS_MACOS)
 #include <IOSurface/IOSurface.h>
@@ -828,16 +841,19 @@ private slots:
     void testVirtualObsDisplayScreenModelAndSerialization() {
         ScreenModel model;
         QStringList displays = model.getHardwareDisplays();
-        QVERIFY(displays.size() >= 2);
+        QVERIFY(displays.size() >= 3);
         QCOMPARE(displays[0], QString("Unassigned"));
         QCOMPARE(displays[1], QString("Virtual Display (OBS)"));
+        QCOMPARE(displays[2], QString("Chromecast"));
 
         // Verify bidirectional ComboBox <-> hardwareDisplayIndex mapping
         QCOMPARE(model.comboIndexForHardwareDisplay(ScreenConfig::UnassignedDisplay), 0);
         QCOMPARE(model.comboIndexForHardwareDisplay(ScreenConfig::VirtualObsDisplay), 1);
+        QCOMPARE(model.comboIndexForHardwareDisplay(ScreenConfig::ChromecastDisplay), 2);
         QCOMPARE(model.hardwareDisplayForComboIndex(0), ScreenConfig::UnassignedDisplay);
         QCOMPARE(model.hardwareDisplayForComboIndex(1), ScreenConfig::VirtualObsDisplay);
-        QCOMPARE(model.hardwareDisplayForComboIndex(2), 0);
+        QCOMPARE(model.hardwareDisplayForComboIndex(2), ScreenConfig::ChromecastDisplay);
+        QCOMPARE(model.hardwareDisplayForComboIndex(3), 0);
 
         // Add a virtual OBS screen with custom resolution
         model.addScreen("OBS Overlay");
@@ -1291,6 +1307,530 @@ private slots:
         vm.selectPreviousDeck();
         QCOMPARE(vm.activeIndex(), 0);
         QCOMPARE(vm.activeDeck()->name(), QString("S1 Deck 1"));
+    }
+
+    void testCastMessageCodecRoundTripAndFraming() {
+        // 1. UTF-8 string payload round-trip
+        CastMessage msg;
+        msg.sourceId = "sender-0";
+        msg.destinationId = "receiver-0";
+        msg.namespaceName = "urn:x-cast:org.fohmedia.stage";
+        msg.payloadType = CastMessage::PayloadType::String;
+        msg.payloadUtf8 = R"({"type":"state","slideText":"Joy to the world"})";
+
+        const QByteArray framed1 = CastMessageCodec::framePacket(msg);
+        QVERIFY(framed1.size() > 4);
+
+        // 2. Binary payload round-trip
+        CastMessage binMsg;
+        binMsg.sourceId = "sender-1";
+        binMsg.destinationId = "transport-99";
+        binMsg.namespaceName = "urn:x-cast:com.google.cast.tp.deviceauth";
+        binMsg.payloadType = CastMessage::PayloadType::Binary;
+        binMsg.payloadBinary = QByteArray("\x01\x02\x00\xFF\x7F", 5);
+        const QByteArray framed2 = CastMessageCodec::framePacket(binMsg);
+
+        // Feed partial bytes, then remaining bytes + second packet back-to-back
+        QByteArray stream;
+        CastMessage decoded;
+        QString err;
+
+        stream.append(framed1.left(3));
+        QVERIFY(!CastMessageCodec::tryUnframePacket(stream, decoded, &err));
+        QVERIFY(err.isEmpty());
+
+        stream.append(framed1.mid(3, 5));
+        QVERIFY(!CastMessageCodec::tryUnframePacket(stream, decoded, &err));
+        QVERIFY(err.isEmpty());
+
+        stream.append(framed1.mid(8));
+        stream.append(framed2);
+
+        QVERIFY(CastMessageCodec::tryUnframePacket(stream, decoded, &err));
+        QVERIFY(err.isEmpty());
+        QCOMPARE(decoded.sourceId, msg.sourceId);
+        QCOMPARE(decoded.destinationId, msg.destinationId);
+        QCOMPARE(decoded.namespaceName, msg.namespaceName);
+        QCOMPARE(decoded.payloadType, CastMessage::PayloadType::String);
+        QCOMPARE(decoded.payloadUtf8, msg.payloadUtf8);
+
+        QVERIFY(CastMessageCodec::tryUnframePacket(stream, decoded, &err));
+        QVERIFY(err.isEmpty());
+        QCOMPARE(decoded.payloadType, CastMessage::PayloadType::Binary);
+        QCOMPARE(decoded.payloadBinary, binMsg.payloadBinary);
+        QVERIFY(stream.isEmpty());
+
+        // 3. Invalid zero-length frame must report error
+        QByteArray badFrame(4, '\0');
+        QVERIFY(!CastMessageCodec::tryUnframePacket(badFrame, decoded, &err));
+        QVERIFY(!err.isEmpty());
+    }
+
+    void testChromecastMdnsPacketParser() {
+        auto appendLabels = [](QByteArray& pkt, const QStringList& labels) {
+            for (const QString& l : labels) {
+                QByteArray u = l.toUtf8();
+                pkt.append(static_cast<char>(u.size()));
+                pkt.append(u);
+            }
+            pkt.append('\0');
+        };
+        auto appendU16 = [](QByteArray& pkt, quint16 v) {
+            char b[2];
+            qToBigEndian<quint16>(v, reinterpret_cast<uchar*>(b));
+            pkt.append(b, 2);
+        };
+        auto appendU32 = [](QByteArray& pkt, quint32 v) {
+            char b[4];
+            qToBigEndian<quint32>(v, reinterpret_cast<uchar*>(b));
+            pkt.append(b, 4);
+        };
+
+        // Packet 1: Response with PTR + SRV + TXT (without A record yet)
+        QByteArray pkt1;
+        appendU16(pkt1, 0);      // ID
+        appendU16(pkt1, 0x8400); // Flags: QR=1, AA=1
+        appendU16(pkt1, 0);      // QDCOUNT
+        appendU16(pkt1, 3);      // ANCOUNT: PTR, SRV, TXT
+        appendU16(pkt1, 0);      // NSCOUNT
+        appendU16(pkt1, 0);      // ARCOUNT
+
+        // RR 1: PTR _googlecast._tcp.local -> StageLeft._googlecast._tcp.local
+        const quint16 serviceNameOffset = static_cast<quint16>(pkt1.size());
+        appendLabels(pkt1, {"_googlecast", "_tcp", "local"});
+        appendU16(pkt1, 12); // PTR
+        appendU16(pkt1, 1);  // IN
+        appendU32(pkt1, 120);
+        QByteArray ptrRdata;
+        ptrRdata.append(static_cast<char>(9));
+        ptrRdata.append("StageLeft");
+        // Pointer compression back to _googlecast._tcp.local
+        appendU16(ptrRdata, static_cast<quint16>(0xC000 | serviceNameOffset));
+        appendU16(pkt1, static_cast<quint16>(ptrRdata.size()));
+        const quint16 instanceNameOffset = static_cast<quint16>(pkt1.size());
+        pkt1.append(ptrRdata);
+
+        // RR 2: SRV StageLeft._googlecast._tcp.local -> stage-left.local:8009
+        appendU16(pkt1, static_cast<quint16>(0xC000 | instanceNameOffset));
+        appendU16(pkt1, 33); // SRV
+        appendU16(pkt1, 1);
+        appendU32(pkt1, 120);
+        QByteArray srvRdata;
+        appendU16(srvRdata, 0);    // priority
+        appendU16(srvRdata, 0);    // weight
+        appendU16(srvRdata, 8009); // port
+        appendLabels(srvRdata, {"stage-left", "local"});
+        appendU16(pkt1, static_cast<quint16>(srvRdata.size()));
+        pkt1.append(srvRdata);
+
+        // RR 3: TXT StageLeft._googlecast._tcp.local (id, fn, md)
+        appendU16(pkt1, static_cast<quint16>(0xC000 | instanceNameOffset));
+        appendU16(pkt1, 16); // TXT
+        appendU16(pkt1, 1);
+        appendU32(pkt1, 120);
+        QByteArray txtRdata;
+        for (const QByteArray& kv : {QByteArray("id=cc-uuid-1234"),
+                                     QByteArray("fn=Stage Left TV"),
+                                     QByteArray("md=Google TV Streamer")}) {
+            txtRdata.append(static_cast<char>(kv.size()));
+            txtRdata.append(kv);
+        }
+        appendU16(pkt1, static_cast<quint16>(txtRdata.size()));
+        pkt1.append(txtRdata);
+
+        // Packet 2: A record resolving stage-left.local -> 192.168.1.45
+        QByteArray pkt2;
+        appendU16(pkt2, 0);
+        appendU16(pkt2, 0x8400);
+        appendU16(pkt2, 0);
+        appendU16(pkt2, 1);
+        appendU16(pkt2, 0);
+        appendU16(pkt2, 0);
+        appendLabels(pkt2, {"stage-left", "local"});
+        appendU16(pkt2, 1); // A
+        appendU16(pkt2, 1);
+        appendU32(pkt2, 120);
+        appendU16(pkt2, 4);
+        pkt2.append(static_cast<char>(192));
+        pkt2.append(static_cast<char>(168));
+        pkt2.append(static_cast<char>(1));
+        pkt2.append(static_cast<char>(45));
+
+        ChromecastDiscovery discovery;
+        discovery.processDatagram(pkt1);
+        QCOMPARE(discovery.rowCount(), 0); // Waiting for A record
+
+        discovery.processDatagram(pkt2);
+        QCOMPARE(discovery.rowCount(), 1);
+        const QVariantMap dev = discovery.deviceAt(0);
+        QCOMPARE(dev["id"].toString(), QString("cc-uuid-1234"));
+        QCOMPARE(dev["name"].toString(), QString("Stage Left TV"));
+        QCOMPARE(dev["model"].toString(), QString("Google TV Streamer"));
+        QCOMPARE(dev["host"].toString(), QString("192.168.1.45"));
+        QCOMPARE(dev["port"].toInt(), 8009);
+        QVERIFY(discovery.data(discovery.index(0, 0), ChromecastDiscovery::DisplayLabelRole)
+                    .toString().contains("Stage Left TV"));
+    }
+
+    void testChromecastScreenModelAndSerialization() {
+        ScreenModel model;
+        model.addScreen("Stage Cast");
+        model.updateScreen(0, "Stage Cast", ScreenConfig::ChromecastDisplay, 1920, 1080, false, true, false, false);
+
+        QVERIFY(model.addChromecastTarget(0, "cc-1", "Stage Left", "192.168.1.45", 8009, false));
+        QVERIFY(model.addChromecastTarget(0, "", "Stage Right", "192.168.1.46", 8009, true));
+        // Duplicate host:port must not add a third row
+        QVERIFY(!model.addChromecastTarget(0, "cc-dup", "Stage Left Renamed", "192.168.1.45", 8009, false));
+
+        QList<ScreenConfig> screens = model.screens();
+        QCOMPARE(screens.size(), 1);
+        QVERIFY(screens[0].isChromecastDisplay());
+        QCOMPARE(screens[0].chromecastTargets.size(), 2);
+        QCOMPARE(screens[0].chromecastTargets[0].name, QString("Stage Left Renamed"));
+        QCOMPARE(screens[0].chromecastTargets[1].isManual, true);
+
+        // JSON round-trip
+        const QJsonObject json = screens[0].toJson();
+        const ScreenConfig loaded = ScreenConfig::fromJson(json);
+        QVERIFY(loaded.isChromecastDisplay());
+        QCOMPARE(loaded.chromecastTargets.size(), 2);
+        QCOMPARE(loaded.chromecastTargets[0].host, QString("192.168.1.45"));
+        QCOMPARE(loaded.chromecastTargets[1].host, QString("192.168.1.46"));
+        QCOMPARE(loaded.chromecastTargets[1].port, static_cast<quint16>(8009));
+
+        model.removeChromecastTarget(0, 0);
+        QCOMPARE(model.screens()[0].chromecastTargets.size(), 1);
+        QCOMPARE(model.screens()[0].chromecastTargets[0].host, QString("192.168.1.46"));
+    }
+
+    void testFontFileResolverAndChunking() {
+        FontFileResolver resolver;
+        // Resolve a standard system font (or bundled Bebas Neue if resource is available)
+        ResolvedFont font = resolver.resolveFont("DejaVu Sans", false, false);
+        if (!font.valid) {
+            font = resolver.resolveFont("Arial", false, false);
+        }
+        if (!font.valid) {
+            font = resolver.resolveFont("Sans", false, false);
+        }
+        QVERIFY2(font.valid, "Expected FontFileResolver to resolve at least one system TTF/OTF font");
+        QVERIFY(!font.rawBytes.isEmpty());
+
+        const QStringList chunks = FontFileResolver::chunkFontBase64(font.rawBytes, 40000);
+        QVERIFY(!chunks.isEmpty());
+        QByteArray reconstructedB64;
+        for (const QString& c : chunks) {
+            QVERIFY(c.size() <= 40000);
+            reconstructedB64.append(c.toLatin1());
+        }
+        QCOMPARE(QByteArray::fromBase64(reconstructedB64), font.rawBytes);
+    }
+
+    void testTimerManagerChromecastSnapshotAndSignals() {
+        TimerManager tm;
+        int stateSignals = 0;
+        QObject::connect(&tm, &TimerManager::timerStateChanged, [&]() { ++stateSignals; });
+
+        tm.addTimer("Wall Clock", TimerManager::Clock, 0, QDateTime::currentDateTime());
+        tm.addTimer("Sermon", TimerManager::CountdownDuration, 120000, QDateTime::currentDateTime());
+        QCOMPARE(stateSignals, 2);
+
+        const QString clockId = tm.data(tm.index(0), TimerManager::IdRole).toString();
+        const QString sermonId = tm.data(tm.index(1), TimerManager::IdRole).toString();
+
+        tm.updateClock(clockId, "Wall Clock", "UTC", true, false, "HH:mm:ss");
+        QCOMPARE(stateSignals, 3);
+
+        tm.startTimer(sermonId);
+        QCOMPARE(stateSignals, 4);
+
+        const int beforeTicks = stateSignals;
+        QTest::qWait(250); // Allow internal 100ms tick() timer to run
+        QCOMPARE(stateSignals, beforeTicks); // Normal ticks MUST NOT emit timerStateChanged()
+
+        const QJsonArray snap = tm.toChromecastTimersJson();
+        QCOMPARE(snap.size(), 2);
+        const QJsonObject clockObj = snap[0].toObject();
+        QCOMPARE(clockObj["type"].toString(), QString("clock"));
+        QCOMPARE(clockObj["timezone"].toString(), QString("UTC"));
+        QCOMPARE(clockObj["utcOffsetSec"].toInt(), 0);
+        QCOMPARE(clockObj["formatString"].toString(), QString("HH:mm:ss"));
+
+        const QJsonObject sermonObj = snap[1].toObject();
+        QCOMPARE(sermonObj["type"].toString(), QString("countdownDuration"));
+        QCOMPARE(sermonObj["state"].toString(), QString("running"));
+        QVERIFY(sermonObj["endEpochMs"].toDouble() > 0.0);
+
+        tm.stopTimer(sermonId);
+        QCOMPARE(stateSignals, 5);
+        tm.resetTimer(sermonId);
+        QCOMPARE(stateSignals, 6);
+    }
+
+    void testCastV2ClientLoopbackHandshakeAndMultiChromecastEngine() {
+        if (!QSslSocket::supportsSsl()) {
+            QSKIP("QSslSocket TLS support unavailable in this Qt build");
+        }
+
+        // Generate an ephemeral self-signed localhost TLS cert/key for loopback mock Chromecast servers
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString certPath = tempDir.filePath("mock_cast.crt");
+        const QString keyPath = tempDir.filePath("mock_cast.key");
+
+        QProcess openssl;
+        openssl.start("openssl", {
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", keyPath, "-out", certPath,
+            "-days", "1", "-subj", "/CN=localhost"
+        });
+        if (!openssl.waitForFinished(10000) || openssl.exitCode() != 0) {
+            QSKIP("openssl CLI unavailable to generate ephemeral self-signed test cert");
+        }
+
+        QFile certFile(certPath);
+        QFile keyFile(keyPath);
+        QVERIFY(certFile.open(QIODevice::ReadOnly));
+        QVERIFY(keyFile.open(QIODevice::ReadOnly));
+        const QSslCertificate cert(&certFile, QSsl::Pem);
+        const QSslKey key(&keyFile, QSsl::Rsa, QSsl::Pem);
+        QVERIFY(!cert.isNull());
+        QVERIFY(!key.isNull());
+
+        class MockChromecastServer : public QTcpServer {
+        public:
+            QSslCertificate cert;
+            QSslKey key;
+            QString expectedAppId;
+            QString transportId = "transport-mock-1";
+            QString sessionId = "session-mock-1";
+            bool launched = false;
+            int launchCount = 0;
+            bool stopped = false;
+            int timeSyncCount = 0;
+            bool receivedAnchor = false;
+            QPointer<QSslSocket> lastSocket;
+            QString lastSenderId;
+            QList<QJsonObject> layoutMessages;
+            QList<QJsonObject> stateMessages;
+            QList<QJsonObject> identifyMessages;
+
+            void simulateScreensaverTakeover() {
+                if (!lastSocket || lastSenderId.isEmpty()) return;
+                CastMessage out;
+                out.sourceId = "receiver-0";
+                out.destinationId = lastSenderId;
+                out.namespaceName = CastV2Client::kReceiverNamespace;
+                out.payloadType = CastMessage::PayloadType::String;
+                QJsonObject payload{
+                    {"type", "RECEIVER_STATUS"},
+                    {"requestId", 0},
+                    {"status", QJsonObject{{"applications", QJsonArray()}}}
+                };
+                out.payloadUtf8 = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                lastSocket->write(CastMessageCodec::framePacket(out));
+            }
+
+            MockChromecastServer(const QSslCertificate& c, const QSslKey& k, const QString& appId, QObject* parent = nullptr)
+                : QTcpServer(parent), cert(c), key(k), expectedAppId(appId) {}
+
+        protected:
+            void incomingConnection(qintptr socketDescriptor) override {
+                auto* sock = new QSslSocket(this);
+                if (!sock->setSocketDescriptor(socketDescriptor)) {
+                    sock->deleteLater();
+                    return;
+                }
+                sock->setLocalCertificate(cert);
+                sock->setPrivateKey(key);
+                lastSocket = sock;
+                auto* buf = new QByteArray();
+
+                QObject::connect(sock, &QIODevice::readyRead, sock, [this, sock, buf]() {
+                    buf->append(sock->readAll());
+                    CastMessage msg;
+                    QString err;
+                    while (CastMessageCodec::tryUnframePacket(*buf, msg, &err)) {
+                        lastSenderId = msg.sourceId;
+                        const QJsonObject obj = QJsonDocument::fromJson(msg.payloadUtf8.toUtf8()).object();
+                        const QString type = obj["type"].toString();
+
+                        auto reply = [&](const QString& src, const QString& ns, const QJsonObject& payload) {
+                            CastMessage out;
+                            out.sourceId = src;
+                            out.destinationId = msg.sourceId;
+                            out.namespaceName = ns;
+                            out.payloadType = CastMessage::PayloadType::String;
+                            out.payloadUtf8 = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                            sock->write(CastMessageCodec::framePacket(out));
+                        };
+
+                        if (msg.namespaceName == CastV2Client::kHeartbeatNamespace && type == "PING") {
+                            reply("receiver-0", CastV2Client::kHeartbeatNamespace, {{"type", "PONG"}});
+                        } else if (msg.namespaceName == CastV2Client::kReceiverNamespace) {
+                            if (type == "GET_STATUS") {
+                                reply("receiver-0", CastV2Client::kReceiverNamespace, {
+                                    {"type", "RECEIVER_STATUS"},
+                                    {"requestId", obj["requestId"]},
+                                    {"status", QJsonObject{{"applications", QJsonArray()}}}
+                                });
+                            } else if (type == "LAUNCH" && obj["appId"].toString() == expectedAppId) {
+                                launched = true;
+                                ++launchCount;
+                                transportId = QString("transport-mock-%1").arg(launchCount);
+                                sessionId = QString("session-mock-%1").arg(launchCount);
+                                QJsonObject app{
+                                    {"appId", expectedAppId},
+                                    {"transportId", transportId},
+                                    {"sessionId", sessionId}
+                                };
+                                reply("receiver-0", CastV2Client::kReceiverNamespace, {
+                                    {"type", "RECEIVER_STATUS"},
+                                    {"requestId", obj["requestId"]},
+                                    {"status", QJsonObject{{"applications", QJsonArray{app}}}}
+                                });
+                            } else if (type == "STOP") {
+                                stopped = true;
+                            }
+                        } else if (msg.namespaceName == CastV2Client::kConnectionNamespace &&
+                                   type == "CONNECT" && msg.destinationId == transportId) {
+                            reply(transportId, CastV2Client::kStageNamespace, {
+                                {"type", "hello"},
+                                {"version", 1},
+                                {"bundledFonts", QJsonArray{"Bebas Neue"}}
+                            });
+                        } else if (msg.namespaceName == CastV2Client::kStageNamespace) {
+                            if (type == "time_sync") {
+                                ++timeSyncCount;
+                                reply(transportId, CastV2Client::kStageNamespace, {
+                                    {"type", "time_sync_ack"},
+                                    {"seq", obj["seq"]},
+                                    {"t0", obj["t0"]},
+                                    {"castPerfMs", 1234.5 + timeSyncCount * 50.0}
+                                });
+                            } else if (type == "clock_anchor") {
+                                receivedAnchor = true;
+                            } else if (type == "layout") {
+                                layoutMessages.append(obj);
+                            } else if (type == "state") {
+                                stateMessages.append(obj);
+                            } else if (type == "identify") {
+                                identifyMessages.append(obj);
+                            }
+                        }
+                    }
+                });
+
+                QObject::connect(sock, &QAbstractSocket::disconnected, sock, [sock, buf]() {
+                    delete buf;
+                    sock->deleteLater();
+                });
+
+                sock->startServerEncryption();
+            }
+        };
+
+        const QString testAppId = "TESTAPP1";
+        MockChromecastServer mock1(cert, key, testAppId);
+        MockChromecastServer mock2(cert, key, testAppId);
+        QVERIFY(mock1.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(mock2.listen(QHostAddress::LocalHost, 0));
+
+        // Configure 1 logical Chromecast screen with 2 target devices (1-to-many fan-out)
+        ScreenModel screenModel;
+        screenModel.addScreen("Stage");
+        screenModel.updateScreen(0, "Stage", ScreenConfig::ChromecastDisplay, 1920, 1080, false, true, false, false);
+        QVERIFY(screenModel.addChromecastTarget(0, "m1", "Stage Left", "127.0.0.1", mock1.serverPort(), true));
+        QVERIFY(screenModel.addChromecastTarget(0, "m2", "Stage Right", "127.0.0.1", mock2.serverPort(), true));
+
+        SettingsManager settings;
+        QCOMPARE(settings.chromecastAppId(), QString("059248BC"));
+        settings.loadSettings();
+        const QString prevAppId = settings.chromecastAppId();
+        const bool prevStopOnEnd = settings.chromecastStopOnEnd();
+        settings.setChromecastAppId(testAppId);
+        settings.setChromecastStopOnEnd(true);
+
+        TimerManager timerManager;
+        timerManager.addTimer("Wall", TimerManager::Clock, 0, QDateTime::currentDateTime());
+
+        ChromecastManager ccManager;
+        ccManager.setSettingsManager(&settings);
+
+        DisplayOptions opts;
+        opts.audienceDelayMs = 273; // Verify Chromecast ignores audienceDelayMs (0 ms instant update)
+        DisplayEngine engine(opts);
+        engine.setScreenModel(&screenModel);
+        engine.setChromecastManager(&ccManager);
+        engine.setTimerManager(&timerManager);
+        engine.setSettingsManager(&settings);
+        engine.setComponentColorResolver([](const QString&, const QColor&) { return QColor("#0072C6"); });
+
+        SlideData s1;
+        s1.componentName = "Verse 1";
+        s1.groupSlideIndex = 0;
+        s1.groupSlideCount = 2;
+        s1.lines = {"Line One", "Line Two"};
+        SlideData s2;
+        s2.componentName = "Verse 1";
+        s2.groupSlideIndex = 1;
+        s2.groupSlideCount = 2;
+        s2.lines = {"Line Three"};
+        engine.setSlidesContent({s1, s2});
+
+        engine.start();
+        QVERIFY(engine.isRunning());
+        QCOMPARE(engine.activeChromecastOutputCount(), 1);
+
+        // Wait for both loopback mock Chromecasts to finish TLS + LAUNCH + 3-sample clock sync + layout + state
+        QTRY_VERIFY_WITH_TIMEOUT(
+            mock1.receivedAnchor && mock2.receivedAnchor &&
+            !mock1.layoutMessages.isEmpty() && !mock2.layoutMessages.isEmpty() &&
+            !mock1.stateMessages.isEmpty() && !mock2.stateMessages.isEmpty(),
+            5000);
+
+        QVERIFY(mock1.launched);
+        QVERIFY(mock2.launched);
+        QCOMPARE(mock1.timeSyncCount, 3);
+        QCOMPARE(mock2.timeSyncCount, 3);
+        QCOMPARE(mock1.stateMessages.last()["slideText"].toString(), QString("Line One\nLine Two"));
+        QCOMPARE(mock2.stateMessages.last()["nextSlideText"].toString(), QString("Line Three"));
+        QCOMPARE(mock1.stateMessages.last()["timers"].toArray().size(), 1);
+
+        // Advance slide -> BOTH Chromecasts must receive instant (0 ms, << 273 ms) state updates
+        const int count1Before = static_cast<int>(mock1.stateMessages.size());
+        const int count2Before = static_cast<int>(mock2.stateMessages.size());
+        engine.advanceSlides(1);
+
+        QTRY_VERIFY_WITH_TIMEOUT(
+            mock1.stateMessages.size() > count1Before && mock2.stateMessages.size() > count2Before,
+            150);
+        QCOMPARE(mock1.stateMessages.last()["slideText"].toString(), QString("Line Three"));
+        QCOMPARE(mock2.stateMessages.last()["slideText"].toString(), QString("Line Three"));
+
+        // Identify device #1
+        ccManager.identifyDevice("Stage", "Stage Left", "127.0.0.1", mock1.serverPort());
+        QTRY_VERIFY_WITH_TIMEOUT(!mock1.identifyMessages.isEmpty(), 1000);
+        QCOMPARE(mock1.identifyMessages.last()["screenName"].toString(), QString("Stage"));
+
+        // Simulate TV screensaver / Backdrop kicking our app out -> CastV2Client must auto-relaunch & restore state
+        const int layoutsBeforeTakeover = static_cast<int>(mock1.layoutMessages.size());
+        const int statesBeforeTakeover = static_cast<int>(mock1.stateMessages.size());
+        mock1.simulateScreensaverTakeover();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            mock1.launchCount == 2 &&
+            mock1.layoutMessages.size() > layoutsBeforeTakeover &&
+            mock1.stateMessages.size() > statesBeforeTakeover,
+            3000);
+        QCOMPARE(mock1.stateMessages.last()["slideText"].toString(), QString("Line Three"));
+
+        // Stop presentation -> both Chromecasts receive STOP
+        engine.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(mock1.stopped && mock2.stopped, 2000);
+
+        // Restore user's settings
+        settings.setChromecastAppId(prevAppId);
+        settings.setChromecastStopOnEnd(prevStopOnEnd);
     }
 };
 

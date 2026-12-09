@@ -6,14 +6,21 @@
 #include <QList>
 #include <QPointer>
 #include <QQuickView>
+#include <functional>
 #include <memory>
 
 #include "../inc/SlideDeck.h"
 #include "../inc/SlideLayout.h"
 #include "../inc/VirtualDisplayOutput.h"
+#include "../inc/ChromecastDisplayOutput.h"
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QQuickItem>
 class ScreenModel;
+class ChromecastManager;
+class TimerManager;
+class ShowViewModel;
+class SettingsManager;
 struct ScreenConfig;
 
 struct DisplayOptions {
@@ -98,10 +105,19 @@ public:
 
     void setQmlEngine(QQmlEngine* engine) { m_qmlEngine = engine; }
     void setScreenModel(ScreenModel* model) { m_screenModel = model; }
+    void setChromecastManager(ChromecastManager* manager) { m_chromecastManager = manager; }
+    void setTimerManager(TimerManager* timerManager) { m_timerManager = timerManager; }
+    void setShowViewModel(ShowViewModel* showViewModel) { m_showViewModel = showViewModel; }
+    void setSettingsManager(SettingsManager* settingsManager) { m_settingsManager = settingsManager; }
+    void setComponentColorResolver(std::function<QColor(const QString&, const QColor&)> resolver) {
+        m_componentColorResolver = std::move(resolver);
+    }
 
     int activeOutputCount() const { return static_cast<int>(m_screenViews.size()); }
     int activeVirtualOutputCount() const;
     VirtualDisplayOutput* virtualOutputForScreen(const QString& screenName) const;
+    int activeChromecastOutputCount() const;
+    ChromecastDisplayOutput* chromecastOutputForScreen(const QString& screenName) const;
 
 public slots:
     void setPrimaryDisplayIndex(int index) { m_opts.primaryDisplayIndex = index; }
@@ -121,6 +137,12 @@ public slots:
 
     /// Clear the layout cache to force reloading from disk
     Q_INVOKABLE void clearLayoutCache();
+
+    /// Refresh a specific layout on any active Chromecast outputs (called on LayoutEditor save)
+    void onLayoutSaved(const QString& layoutName);
+
+    /// Push latest stateless snapshot (timers/setlist/colors) to all active Chromecast outputs
+    void pushChromecastState();
 
     /// Navigation
     void advanceSlides(int count);
@@ -156,6 +178,7 @@ private:
         QString screenName;
         QPointer<QQuickView> view;
         std::shared_ptr<VirtualDisplayOutput> virtualOutput;
+        std::shared_ptr<ChromecastDisplayOutput> chromecastOutput;
 
         QQuickItem* rootObject() const {
             if (view && view->rootObject()) return view->rootObject();
@@ -166,6 +189,10 @@ private:
 
     void updateQmlContext(bool immediate = false);
     void applyAudienceUpdate();
+    void updateChromecastOutputs(bool forceLayoutRefresh = false);
+    QJsonObject buildChromecastStateJson() const;
+    QString resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const;
+    SlideLayout loadSlideLayout(const QString& layoutName) const;
     void setupView(QQuickView* view, const ScreenConfig& config, bool isStage, int screenIndex = 0);
     void updateCursorVisibility();
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -190,4 +217,9 @@ private:
     QList<ScreenViewInfo> m_screenViews;
     QQmlEngine* m_qmlEngine = nullptr;
     ScreenModel* m_screenModel = nullptr;
+    ChromecastManager* m_chromecastManager = nullptr;
+    TimerManager* m_timerManager = nullptr;
+    ShowViewModel* m_showViewModel = nullptr;
+    SettingsManager* m_settingsManager = nullptr;
+    std::function<QColor(const QString&, const QColor&)> m_componentColorResolver;
 };

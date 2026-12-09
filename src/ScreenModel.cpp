@@ -3,6 +3,35 @@
 #include <QScreen>
 #include <QJsonObject>
 #include <QUuid>
+#include <QVariantList>
+#include <QVariantMap>
+
+QJsonObject ChromecastTarget::toJson() const {
+    QJsonObject json;
+    json["id"] = id;
+    json["name"] = name;
+    json["host"] = host;
+    json["port"] = static_cast<int>(port);
+    json["isManual"] = isManual;
+    return json;
+}
+
+ChromecastTarget ChromecastTarget::fromJson(const QJsonObject& json) {
+    ChromecastTarget t;
+    t.id = json["id"].toString();
+    t.name = json["name"].toString();
+    t.host = json["host"].toString().trimmed();
+    const int p = json["port"].toInt(8009);
+    t.port = static_cast<quint16>((p > 0 && p <= 65535) ? p : 8009);
+    t.isManual = json["isManual"].toBool(false);
+    if (t.id.isEmpty() && !t.host.isEmpty()) {
+        t.id = QStringLiteral("%1:%2").arg(t.host).arg(t.port);
+    }
+    if (t.name.isEmpty()) {
+        t.name = t.host;
+    }
+    return t;
+}
 
 QJsonObject ScreenConfig::toJson() const {
     QJsonObject json;
@@ -16,6 +45,12 @@ QJsonObject ScreenConfig::toJson() const {
     json["monitorEnabled"] = monitorEnabled;
     json["disabled"] = disabled;
     json["presentationDisabled"] = presentationDisabled;
+
+    QJsonArray ccArr;
+    for (const auto& t : chromecastTargets) {
+        ccArr.append(t.toJson());
+    }
+    json["chromecastTargets"] = ccArr;
     return json;
 }
 
@@ -31,6 +66,17 @@ ScreenConfig ScreenConfig::fromJson(const QJsonObject& json) {
     config.monitorEnabled = json["monitorEnabled"].toBool(true);
     config.disabled = json["disabled"].toBool(false);
     config.presentationDisabled = json["presentationDisabled"].toBool(false);
+    if (json.contains("chromecastTargets") && json["chromecastTargets"].isArray()) {
+        const QJsonArray arr = json["chromecastTargets"].toArray();
+        for (const QJsonValue& val : arr) {
+            if (val.isObject()) {
+                ChromecastTarget t = ChromecastTarget::fromJson(val.toObject());
+                if (!t.host.isEmpty()) {
+                    config.chromecastTargets.append(t);
+                }
+            }
+        }
+    }
     // Enforce business logic on load
     if (config.disabled) {
         config.presentationDisabled = true;
@@ -64,6 +110,19 @@ QVariant ScreenModel::data(const QModelIndex& index, int role) const {
         case MonitorEnabledRole: return screen.monitorEnabled;
         case DisabledRole: return screen.disabled;
         case PresentationDisabledRole: return screen.presentationDisabled;
+        case ChromecastTargetsRole: {
+            QVariantList list;
+            for (const auto& t : screen.chromecastTargets) {
+                QVariantMap m;
+                m["id"] = t.id;
+                m["name"] = t.name;
+                m["host"] = t.host;
+                m["port"] = static_cast<int>(t.port);
+                m["isManual"] = t.isManual;
+                list.append(m);
+            }
+            return list;
+        }
     }
     return QVariant();
 }
@@ -145,6 +204,7 @@ QHash<int, QByteArray> ScreenModel::roleNames() const {
     roles[MonitorEnabledRole] = "monitorEnabled";
     roles[DisabledRole] = "disabled";
     roles[PresentationDisabledRole] = "presentationDisabled";
+    roles[ChromecastTargetsRole] = "chromecastTargets";
     return roles;
 }
 
@@ -206,6 +266,7 @@ QStringList ScreenModel::getHardwareDisplays() const {
     QStringList displayNames;
     displayNames << "Unassigned";            // cbIndex 0 -> hardwareDisplayIndex -1
     displayNames << "Virtual Display (OBS)"; // cbIndex 1 -> hardwareDisplayIndex -3
+    displayNames << "Chromecast";            // cbIndex 2 -> hardwareDisplayIndex -4
     
     const QList<QScreen*> screens = QGuiApplication::screens();
     for (int i = 0; i < screens.size(); ++i) {
@@ -219,10 +280,13 @@ int ScreenModel::comboIndexForHardwareDisplay(int hardwareDisplayIndex) const {
     if (hardwareDisplayIndex == ScreenConfig::VirtualObsDisplay) {
         return 1;
     }
+    if (hardwareDisplayIndex == ScreenConfig::ChromecastDisplay) {
+        return 2;
+    }
     if (hardwareDisplayIndex >= 0) {
         const QList<QScreen*> screens = QGuiApplication::screens();
         if (hardwareDisplayIndex < screens.size()) {
-            return hardwareDisplayIndex + 2;
+            return hardwareDisplayIndex + 3;
         }
     }
     return 0; // Unassigned (-1) or out-of-range
@@ -232,10 +296,61 @@ int ScreenModel::hardwareDisplayForComboIndex(int comboIndex) const {
     if (comboIndex == 1) {
         return ScreenConfig::VirtualObsDisplay;
     }
-    if (comboIndex >= 2) {
-        return comboIndex - 2;
+    if (comboIndex == 2) {
+        return ScreenConfig::ChromecastDisplay;
+    }
+    if (comboIndex >= 3) {
+        return comboIndex - 3;
     }
     return ScreenConfig::UnassignedDisplay;
+}
+
+bool ScreenModel::addChromecastTarget(int screenIndex,
+                                      const QString& id,
+                                      const QString& name,
+                                      const QString& host,
+                                      int port,
+                                      bool isManual) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return false;
+    const QString trimmedHost = host.trimmed();
+    if (trimmedHost.isEmpty()) return false;
+
+    const quint16 normalizedPort = static_cast<quint16>((port > 0 && port <= 65535) ? port : 8009);
+    ScreenConfig& screen = m_screens[screenIndex];
+
+    // Deduplicate by host:port
+    for (auto& existing : screen.chromecastTargets) {
+        if (existing.host.compare(trimmedHost, Qt::CaseInsensitive) == 0 && existing.port == normalizedPort) {
+            if (!name.trimmed().isEmpty()) {
+                existing.name = name.trimmed();
+                emit dataChanged(this->index(screenIndex, 0), this->index(screenIndex, 0), {ChromecastTargetsRole});
+                emit screensChanged();
+            }
+            return false;
+        }
+    }
+
+    ChromecastTarget target;
+    target.host = trimmedHost;
+    target.port = normalizedPort;
+    target.id = id.trimmed().isEmpty() ? QStringLiteral("%1:%2").arg(trimmedHost).arg(normalizedPort) : id.trimmed();
+    target.name = name.trimmed().isEmpty() ? trimmedHost : name.trimmed();
+    target.isManual = isManual;
+
+    screen.chromecastTargets.append(target);
+    emit dataChanged(this->index(screenIndex, 0), this->index(screenIndex, 0), {ChromecastTargetsRole});
+    emit screensChanged();
+    return true;
+}
+
+void ScreenModel::removeChromecastTarget(int screenIndex, int targetIndex) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    ScreenConfig& screen = m_screens[screenIndex];
+    if (targetIndex < 0 || targetIndex >= screen.chromecastTargets.size()) return;
+
+    screen.chromecastTargets.removeAt(targetIndex);
+    emit dataChanged(this->index(screenIndex, 0), this->index(screenIndex, 0), {ChromecastTargetsRole});
+    emit screensChanged();
 }
 
 void ScreenModel::applyHardwareDisplayGeometry(int screenIndex, int hardwareDisplayIndex) {

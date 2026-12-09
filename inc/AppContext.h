@@ -15,6 +15,7 @@
 #include "TimerManager.h"
 #include "SettingsManager.h"
 #include "ScreenModel.h"
+#include "ChromecastManager.h"
 
 class QQmlEngine;
 
@@ -34,6 +35,7 @@ class AppContext : public QObject {
     Q_PROPERTY(SettingsManager* settingsManager READ settingsManager CONSTANT)
     Q_PROPERTY(MediaViewModel* imageMediaModel READ imageMediaModel CONSTANT)
     Q_PROPERTY(MediaViewModel* videoMediaModel READ videoMediaModel CONSTANT)
+    Q_PROPERTY(ChromecastManager* chromecastManager READ chromecastManager CONSTANT)
     Q_PROPERTY(QString fixedFontFamily READ fixedFontFamily CONSTANT)
 
 public:
@@ -53,6 +55,7 @@ public:
     SettingsManager* settingsManager() const { return m_settingsManager; }
     MediaViewModel* imageMediaModel() const { return m_imageMediaModel; }
     MediaViewModel* videoMediaModel() const { return m_videoMediaModel; }
+    ChromecastManager* chromecastManager() const { return m_chromecastManager; }
     QString fixedFontFamily() const;
 
     Q_INVOKABLE QUrl getLocalFileUrl(const QString& path) const;
@@ -73,4 +76,5 @@ private:
     SettingsManager* m_settingsManager = nullptr;
     MediaViewModel* m_imageMediaModel = nullptr;
     MediaViewModel* m_videoMediaModel = nullptr;
+    ChromecastManager* m_chromecastManager = nullptr;
 };

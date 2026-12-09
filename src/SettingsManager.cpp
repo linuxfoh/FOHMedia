@@ -35,6 +35,8 @@ void SettingsManager::applyDefaults() {
     m_arrangementPrefix = "<YYYY>-<MM>-<DD> <LEADER-NAME>";
     m_leaderNames.clear();
     m_servicesZoom = 1.0;
+    m_chromecastAppId = QStringLiteral("059248BC");
+    m_chromecastStopOnEnd = true;
 }
 
 void SettingsManager::loadSettings() {
@@ -87,6 +89,15 @@ void SettingsManager::loadSettings() {
         }
         if (root.contains("servicesZoom") && root["servicesZoom"].isDouble()) {
             setServicesZoom(root["servicesZoom"].toDouble(1.0));
+        }
+        if (root.contains("chromecastAppId")) {
+            const QString loadedId = root["chromecastAppId"].toString().trimmed();
+            if (!loadedId.isEmpty()) {
+                setChromecastAppId(loadedId);
+            }
+        }
+        if (root.contains("chromecastStopOnEnd")) {
+            setChromecastStopOnEnd(root["chromecastStopOnEnd"].toBool(true));
         }
         if (root.contains("leaderNames") && root["leaderNames"].isArray()) {
             QStringList names;
@@ -150,6 +161,8 @@ void SettingsManager::saveSettings() {
     root["hidePointer"] = m_hidePointer;
     root["arrangementPrefix"] = m_arrangementPrefix;
     root["servicesZoom"] = m_servicesZoom;
+    root["chromecastAppId"] = m_chromecastAppId;
+    root["chromecastStopOnEnd"] = m_chromecastStopOnEnd;
     QJsonArray leadersArray;
     for (const QString& name : m_leaderNames) {
         leadersArray.append(name);
@@ -256,6 +269,23 @@ void SettingsManager::setLeaderNames(const QStringList& names) {
     if (m_leaderNames != names) {
         m_leaderNames = names;
         emit leaderNamesChanged();
+        saveSettings();
+    }
+}
+
+void SettingsManager::setChromecastAppId(const QString& appId) {
+    const QString trimmed = appId.trimmed();
+    if (m_chromecastAppId != trimmed) {
+        m_chromecastAppId = trimmed;
+        emit chromecastAppIdChanged();
+        saveSettings();
+    }
+}
+
+void SettingsManager::setChromecastStopOnEnd(bool stopOnEnd) {
+    if (m_chromecastStopOnEnd != stopOnEnd) {
+        m_chromecastStopOnEnd = stopOnEnd;
+        emit chromecastStopOnEndChanged();
         saveSettings();
     }
 }

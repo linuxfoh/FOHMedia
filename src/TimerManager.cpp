@@ -99,6 +99,7 @@ void TimerManager::addTimer(const QString& name, int type, qint64 durationMs, co
     m_timers.append(t);
     endInsertRows();
     emit timersChanged();
+    emit timerStateChanged();
 }
 
 void TimerManager::updateTimer(const QString& id, const QString& name, int type, qint64 durationMs, const QDateTime& targetTime) {
@@ -120,6 +121,7 @@ void TimerManager::updateTimer(const QString& id, const QString& name, int type,
             calculateCurrentString(m_timers[i]);
             emit dataChanged(index(i), index(i), {NameRole, TypeRole, DurationMsRole, TargetTimeRole, CurrentStringRole, StateRole});
             emit timersChanged();
+            emit timerStateChanged();
             break;
         }
     }
@@ -137,6 +139,7 @@ void TimerManager::updateClock(const QString& id, const QString& name, const QSt
             calculateCurrentString(m_timers[i]);
             emit dataChanged(index(i), index(i));
             emit timersChanged();
+            emit timerStateChanged();
             break;
         }
     }
@@ -149,6 +152,7 @@ void TimerManager::removeTimer(const QString& id) {
             m_timers.removeAt(i);
             endRemoveRows();
             emit timersChanged();
+            emit timerStateChanged();
             break;
         }
     }
@@ -184,6 +188,7 @@ void TimerManager::startTimer(const QString& id) {
                 
                 calculateCurrentString(m_timers[i]);
                 emit dataChanged(index(i), index(i), {StateRole, CurrentStringRole});
+                emit timerStateChanged();
             }
             break;
         }
@@ -199,6 +204,7 @@ void TimerManager::stopTimer(const QString& id) {
                 m_timers[i].accumulatedMs += (now - m_timers[i].lastStartTimeEpoch);
                 calculateCurrentString(m_timers[i]);
                 emit dataChanged(index(i), index(i), {StateRole, CurrentStringRole});
+                emit timerStateChanged();
             }
             break;
         }
@@ -217,6 +223,7 @@ void TimerManager::resetTimer(const QString& id) {
                 calculateCurrentString(m_timers[i]);
             }
             emit dataChanged(index(i), index(i), {StateRole, CurrentStringRole});
+            emit timerStateChanged();
             break;
         }
     }
@@ -240,12 +247,75 @@ void TimerManager::loadFromJson(const QJsonArray& json) {
         m_timers.append(t);
     }
     endResetModel();
+    emit timerStateChanged();
 }
 
 QJsonArray TimerManager::saveToJson() const {
     QJsonArray arr;
     for (const auto& t : m_timers) {
         arr.append(t.toJson());
+    }
+    return arr;
+}
+
+QJsonArray TimerManager::toChromecastTimersJson() const {
+    QJsonArray arr;
+    const QDateTime nowLocal = QDateTime::currentDateTime();
+
+    for (const auto& t : m_timers) {
+        QJsonObject obj;
+        obj[QStringLiteral("id")] = t.id;
+        obj[QStringLiteral("name")] = t.name;
+
+        QString stateStr = QStringLiteral("stopped");
+        if (t.state == Running) stateStr = QStringLiteral("running");
+        else if (t.state == Expired) stateStr = QStringLiteral("expired");
+        obj[QStringLiteral("state")] = stateStr;
+
+        if (t.type == Clock) {
+            obj[QStringLiteral("type")] = QStringLiteral("clock");
+            QDateTime zonedNow = nowLocal;
+            QString resolvedTz;
+            if (t.timezone == QLatin1String("UTC")) {
+                zonedNow = QDateTime::currentDateTimeUtc();
+                resolvedTz = QStringLiteral("UTC");
+            } else if (t.timezone != QLatin1String("Local") && !t.timezone.isEmpty()) {
+                QTimeZone tz(t.timezone.toUtf8());
+                if (tz.isValid()) {
+                    zonedNow = nowLocal.toTimeZone(tz);
+                    resolvedTz = QString::fromUtf8(tz.id());
+                } else {
+                    resolvedTz = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+                }
+            } else {
+                resolvedTz = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+            }
+            obj[QStringLiteral("timezone")] = resolvedTz;
+            obj[QStringLiteral("utcOffsetSec")] = zonedNow.offsetFromUtc();
+            obj[QStringLiteral("formatString")] = t.formatString.isEmpty() ? QStringLiteral("hh:mm:ss AP") : t.formatString;
+            obj[QStringLiteral("is24Hour")] = t.is24Hour;
+        } else if (t.type == Stopwatch) {
+            obj[QStringLiteral("type")] = QStringLiteral("stopwatch");
+            obj[QStringLiteral("accumulatedMs")] = static_cast<double>(t.accumulatedMs);
+            obj[QStringLiteral("lastStartTimeEpoch")] = static_cast<double>(t.lastStartTimeEpoch);
+            obj[QStringLiteral("visibleWhenStopped")] = !t.currentString.isEmpty();
+        } else if (t.type == CountdownDuration) {
+            obj[QStringLiteral("type")] = QStringLiteral("countdownDuration");
+            obj[QStringLiteral("durationMs")] = static_cast<double>(t.durationMs);
+            obj[QStringLiteral("accumulatedMs")] = static_cast<double>(t.accumulatedMs);
+            obj[QStringLiteral("lastStartTimeEpoch")] = static_cast<double>(t.lastStartTimeEpoch);
+            const qint64 remainingAtStart = t.durationMs - t.accumulatedMs;
+            obj[QStringLiteral("endEpochMs")] = static_cast<double>(t.lastStartTimeEpoch + remainingAtStart);
+            obj[QStringLiteral("visibleWhenStopped")] = !t.currentString.isEmpty();
+        } else if (t.type == CountdownToTime) {
+            obj[QStringLiteral("type")] = QStringLiteral("countdownToTime");
+            obj[QStringLiteral("endEpochMs")] = static_cast<double>(t.targetDateTime.isValid()
+                ? t.targetDateTime.toMSecsSinceEpoch()
+                : 0);
+            obj[QStringLiteral("visibleWhenStopped")] = false;
+        }
+
+        arr.append(obj);
     }
     return arr;
 }
@@ -329,6 +399,7 @@ void TimerManager::calculateCurrentString(TimerData& t) {
 
 void TimerManager::tick() {
     bool anyTicked = false;
+    bool anyStateChanged = false;
     for (int i = 0; i < m_timers.count(); ++i) {
         if (m_timers[i].state == Running || m_timers[i].type == Clock) {
             QString oldString = m_timers[i].currentString;
@@ -337,11 +408,17 @@ void TimerManager::tick() {
             if (oldString != m_timers[i].currentString || oldState != m_timers[i].state) {
                 emit dataChanged(index(i), index(i), {CurrentStringRole, IsNegativeRole, StateRole});
                 anyTicked = true;
+                if (oldState != m_timers[i].state) {
+                    anyStateChanged = true;
+                }
             }
         }
     }
     if (anyTicked) {
         emit timerTicked();
+    }
+    if (anyStateChanged) {
+        emit timerStateChanged();
     }
 }
 

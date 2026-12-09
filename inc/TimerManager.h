@@ -92,9 +92,14 @@ public:
     void loadFromJson(const QJsonArray& json);
     QJsonArray saveToJson() const;
 
+    /// Serialize timers with exact epoch anchors for Chromecast local ticking.
+    QJsonArray toChromecastTimersJson() const;
+
 signals:
     void timersChanged();
     void timerTicked();
+    /// Emitted only on timer add/edit/remove/start/stop/reset/expire (never on normal 1s ticks).
+    void timerStateChanged();
 
 private slots:
     void tick();

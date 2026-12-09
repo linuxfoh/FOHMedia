@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FOHMedia Stage Receiver</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+</head>
+<body>
+  <div id="viewport">
+    <div id="stage-canvas" aria-live="polite"></div>
+
+    <div id="waiting-screen">
+      <div class="waiting-title">FOHMedia</div>
+      <div class="waiting-subtitle" id="waiting-status">Waiting for stage layout...</div>
+    </div>
+
+    <div id="identify-overlay" hidden>
+      <div class="identify-card">
+        <div class="identify-badge">IDENTIFY</div>
+        <div class="identify-screen" id="identify-screen"></div>
+        <div class="identify-device" id="identify-device"></div>
+        <div class="identify-host" id="identify-host"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="receiver.js"></script>
+</body>
+</html>

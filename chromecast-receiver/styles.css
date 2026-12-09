@@ -1,0 +1,168 @@
+@font-face {
+  font-family: "Bebas Neue";
+  src: url("fonts/BebasNeue-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #000000;
+  color: #ffffff;
+  font-family: "Roboto", "Inter", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+#viewport {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-color: #000000;
+}
+
+#stage-canvas {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1920px;
+  height: 1080px;
+  transform-origin: center center;
+  overflow: hidden;
+  background-color: #000000;
+  display: none;
+}
+
+.stage-widget {
+  position: absolute;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  line-height: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.stage-widget-text-inner {
+  width: 100%;
+}
+
+.show-progress-line {
+  display: block;
+}
+
+.show-progress-line.is-active {
+  color: #FFAA00;
+  font-weight: 700;
+}
+
+.stage-minimap {
+  position: absolute;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.minimap-segment {
+  flex: 1 1 0;
+  height: 100%;
+  border-radius: 2px;
+  opacity: 0.6;
+  border: 0 solid transparent;
+}
+
+.minimap-segment.is-active {
+  opacity: 1.0;
+  border: 2px solid #ffffff;
+}
+
+#waiting-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at center, #141820 0%, #000000 75%);
+  text-align: center;
+  gap: 12px;
+}
+
+.waiting-title {
+  font-family: "Bebas Neue", "Roboto", sans-serif;
+  font-size: 72px;
+  letter-spacing: 0.08em;
+  color: #ffffff;
+}
+
+.waiting-subtitle {
+  font-size: 22px;
+  color: #8b95a5;
+}
+
+#identify-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  z-index: 9999;
+}
+
+#identify-overlay[hidden] {
+  display: none;
+}
+
+.identify-card {
+  padding: 40px 64px;
+  border-radius: 16px;
+  background: #141923;
+  border: 3px solid #2a82da;
+  text-align: center;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+}
+
+.identify-badge {
+  display: inline-block;
+  padding: 4px 16px;
+  margin-bottom: 16px;
+  border-radius: 999px;
+  background: #2a82da;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.identify-screen {
+  font-family: "Bebas Neue", "Roboto", sans-serif;
+  font-size: 76px;
+  line-height: 1.05;
+  color: #ffffff;
+}
+
+.identify-device {
+  margin-top: 10px;
+  font-size: 32px;
+  color: #ffd54f;
+}
+
+.identify-host {
+  margin-top: 6px;
+  font-size: 22px;
+  color: #9aa5b4;
+  font-family: monospace;
+}

@@ -1,0 +1,628 @@
+"use strict";
+
+(function () {
+  const STAGE_NAMESPACE = "urn:x-cast:org.fohmedia.stage";
+  const BUNDLED_FONTS = ["Bebas Neue"];
+
+  // Qt::Alignment bitmask constants (matching Qt6 qnamespace.h)
+  const QT_ALIGN_LEFT    = 0x0001;
+  const QT_ALIGN_RIGHT   = 0x0002;
+  const QT_ALIGN_HCENTER = 0x0004;
+  const QT_ALIGN_TOP     = 0x0020;
+  const QT_ALIGN_BOTTOM  = 0x0040;
+  const QT_ALIGN_VCENTER = 0x0080;
+
+  function pad2(n) {
+    return String(Math.floor(Math.max(0, n))).padStart(2, "0");
+  }
+
+  function applyQtAlignment(el, alignment) {
+    const align = typeof alignment === "number" ? alignment : (QT_ALIGN_HCENTER | QT_ALIGN_VCENTER);
+
+    if (align & QT_ALIGN_LEFT) {
+      el.style.alignItems = "flex-start";
+      el.style.textAlign = "left";
+    } else if (align & QT_ALIGN_RIGHT) {
+      el.style.alignItems = "flex-end";
+      el.style.textAlign = "right";
+    } else {
+      el.style.alignItems = "center";
+      el.style.textAlign = "center";
+    }
+
+    if (align & QT_ALIGN_TOP) {
+      el.style.justifyContent = "flex-start";
+    } else if (align & QT_ALIGN_BOTTOM) {
+      el.style.justifyContent = "flex-end";
+    } else {
+      el.style.justifyContent = "center";
+    }
+  }
+
+  function formatDurationMs(ms) {
+    if (ms <= 0) return "";
+    const totalSecs = Math.floor(ms / 1000);
+    const hours = Math.floor(totalSecs / 3600);
+    const mins = Math.floor((totalSecs % 3600) / 60);
+    const secs = totalSecs % 60;
+    if (hours > 0) {
+      return `${pad2(hours)}:${pad2(mins)}:${pad2(secs)}`;
+    }
+    return `${pad2(mins)}:${pad2(secs)}`;
+  }
+
+  function getClockParts(epochMs, timezone, utcOffsetSec) {
+    if (timezone) {
+      try {
+        const fmt = new Intl.DateTimeFormat("en-US", {
+          timeZone: timezone,
+          hourCycle: "h23",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit"
+        });
+        const parts = fmt.formatToParts(new Date(epochMs));
+        let h = 0, m = 0, s = 0;
+        for (const p of parts) {
+          if (p.type === "hour") h = parseInt(p.value, 10) % 24;
+          else if (p.type === "minute") m = parseInt(p.value, 10);
+          else if (p.type === "second") s = parseInt(p.value, 10);
+        }
+        return { h, m, s };
+      } catch (_) {
+        // Fallback to numeric UTC offset below
+      }
+    }
+    const offsetMs = (typeof utcOffsetSec === "number" ? utcOffsetSec : 0) * 1000;
+    const d = new Date(epochMs + offsetMs);
+    return {
+      h: d.getUTCHours(),
+      m: d.getUTCMinutes(),
+      s: d.getUTCSeconds()
+    };
+  }
+
+  function formatQtTimeString(formatStr, h24, m, s) {
+    const fmt = formatStr || "hh:mm:ss AP";
+    const hasAmPm = /(?:AP|ap|A|a)/.test(fmt);
+    const isPm = h24 >= 12;
+    const h12 = (h24 % 12) || 12;
+
+    // Single-pass token replacement matching Qt QTime::toString
+    return fmt.replace(/HH|H|hh|h|mm|m|ss|s|AP|ap|A|a/g, (tok) => {
+      switch (tok) {
+        case "HH": return pad2(h24);
+        case "H":  return String(h24);
+        case "hh": return pad2(hasAmPm ? h12 : h24);
+        case "h":  return String(hasAmPm ? h12 : h24);
+        case "mm": return pad2(m);
+        case "m":  return String(m);
+        case "ss": return pad2(s);
+        case "s":  return String(s);
+        case "AP":
+        case "A":  return isPm ? "PM" : "AM";
+        case "ap":
+        case "a":  return isPm ? "pm" : "am";
+        default:   return tok;
+      }
+    });
+  }
+
+  function base64ToUint8Array(b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  /**
+   * Transport-agnostic StageRenderer.
+   * Works identically over CastV2, postMessage (preview.html), or a future WebSocket adapter.
+   */
+  class StageRenderer {
+    constructor() {
+      this.canvasEl = document.getElementById("stage-canvas");
+      this.waitingEl = document.getElementById("waiting-screen");
+      this.identifyOverlayEl = document.getElementById("identify-overlay");
+      this.identifyScreenEl = document.getElementById("identify-screen");
+      this.identifyDeviceEl = document.getElementById("identify-device");
+      this.identifyHostEl = document.getElementById("identify-host");
+
+      this.canvasWidth = 1920;
+      this.canvasHeight = 1080;
+      this.layout = null;
+      this.state = null;
+
+      this.widgetDomMap = new Map();
+      this.timerDomEntries = [];
+      this.timersById = new Map();
+      this.pendingFontChunks = new Map();
+      this.loadedFonts = new Set();
+
+      // Monotonic clock sync anchor: syncedHostNow = epochAtPerfZero + performance.now()
+      this.epochAtPerfZero = Date.now() - performance.now();
+      this.hasClockAnchor = false;
+      this.identifyTimeoutId = null;
+
+      window.addEventListener("resize", () => this.updateScale());
+      this.updateScale();
+
+      this._boundTick = this._tickLoop.bind(this);
+      requestAnimationFrame(this._boundTick);
+    }
+
+    getSyncedHostNow() {
+      return this.epochAtPerfZero + performance.now();
+    }
+
+    getHelloPayload() {
+      return {
+        type: "hello",
+        version: 1,
+        bundledFonts: BUNDLED_FONTS
+      };
+    }
+
+    updateScale() {
+      const vw = window.innerWidth || 1920;
+      const vh = window.innerHeight || 1080;
+      const scale = Math.min(vw / this.canvasWidth, vh / this.canvasHeight);
+      this.canvasEl.style.width = `${this.canvasWidth}px`;
+      this.canvasEl.style.height = `${this.canvasHeight}px`;
+      this.canvasEl.style.transform = `translate(-50%, -50%) scale(${scale})`;
+    }
+
+    handleMessage(msg, replyFn) {
+      if (!msg || typeof msg !== "object") return;
+
+      switch (msg.type) {
+        case "time_sync": {
+          if (typeof replyFn === "function") {
+            replyFn({
+              type: "time_sync_ack",
+              seq: msg.seq,
+              t0: msg.t0,
+              castPerfMs: performance.now(),
+              castEpochMs: Date.now()
+            });
+          }
+          break;
+        }
+        case "clock_anchor": {
+          if (typeof msg.epochAtPerfZero === "number" && Number.isFinite(msg.epochAtPerfZero)) {
+            this.epochAtPerfZero = msg.epochAtPerfZero;
+            this.hasClockAnchor = true;
+            this._renderTimers(true);
+          }
+          break;
+        }
+        case "font_chunk": {
+          this._handleFontChunk(msg);
+          break;
+        }
+        case "layout": {
+          this._applyLayout(msg);
+          if (this.state) {
+            this._applyState(this.state);
+          }
+          break;
+        }
+        case "state": {
+          this._applyState(msg);
+          break;
+        }
+        case "identify": {
+          this._showIdentify(msg);
+          break;
+        }
+        case "keepalive": {
+          this._pulseKeepAwake();
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    _initKeepAwake() {
+      // Layer 1: Screen Wake Lock API (maps to Android FLAG_KEEP_SCREEN_ON in Chromium)
+      this._wakeLock = null;
+      this._requestWakeLock = async () => {
+        try {
+          if (navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
+            this._wakeLock = await navigator.wakeLock.request("screen");
+            this._wakeLock.addEventListener("release", () => {
+              this._wakeLock = null;
+            });
+          }
+        } catch (_) {
+          // Ignore if unsupported or blocked; hidden video loop below provides fallback
+        }
+      };
+      this._requestWakeLock();
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && !this._wakeLock) {
+          this._requestWakeLock();
+        }
+      });
+
+      // Layer 2: Invisible 2x2 1-fps silent canvas->video stream so Android TV / Google TV
+      // MediaShell treats the Cast session as active video playback and suppresses Ambient Mode.
+      try {
+        const c = document.createElement("canvas");
+        c.width = 2;
+        c.height = 2;
+        const ctx = c.getContext("2d");
+        this._keepAwakeCtx = ctx;
+        this._keepAwakeToggle = false;
+        const drawTick = () => {
+          if (!ctx) return;
+          this._keepAwakeToggle = !this._keepAwakeToggle;
+          ctx.fillStyle = this._keepAwakeToggle ? "#000000" : "#010101";
+          ctx.fillRect(0, 0, 2, 2);
+        };
+        drawTick();
+        setInterval(drawTick, 5000);
+
+        if (typeof c.captureStream === "function") {
+          const video = document.createElement("video");
+          video.muted = true;
+          video.autoplay = true;
+          video.playsInline = true;
+          video.setAttribute("aria-hidden", "true");
+          video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0.001;pointer-events:none;bottom:0;right:0;z-index:-1;";
+          video.srcObject = c.captureStream(1);
+          document.body.appendChild(video);
+          this._keepAwakeVideo = video;
+          const playPromise = video.play();
+          if (playPromise && typeof playPromise.catch === "function") {
+            playPromise.catch(() => {});
+          }
+        }
+      } catch (_) {
+        // Non-fatal if captureStream is unavailable
+      }
+    }
+
+    _pulseKeepAwake() {
+      if (!this._wakeLock && typeof this._requestWakeLock === "function") {
+        this._requestWakeLock();
+      }
+      if (this._keepAwakeVideo && this._keepAwakeVideo.paused) {
+        const p = this._keepAwakeVideo.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      }
+    }
+
+    async _handleFontChunk(msg) {
+      const fontId = msg.fontId;
+      if (!fontId || this.loadedFonts.has(fontId)) return;
+
+      const total = msg.totalChunks || 1;
+      const idx = msg.chunkIndex || 0;
+      let entry = this.pendingFontChunks.get(fontId);
+      if (!entry || entry.total !== total) {
+        entry = {
+          family: msg.family,
+          weight: msg.weight || "400",
+          style: msg.style || "normal",
+          total,
+          chunks: new Array(total),
+          received: 0
+        };
+        this.pendingFontChunks.set(fontId, entry);
+      }
+
+      if (entry.chunks[idx] === undefined) {
+        entry.chunks[idx] = msg.data || "";
+        entry.received++;
+      }
+
+      if (entry.received >= entry.total) {
+        this.pendingFontChunks.delete(fontId);
+        try {
+          const fullB64 = entry.chunks.join("");
+          const bytes = base64ToUint8Array(fullB64);
+          const face = new FontFace(entry.family, bytes, {
+            weight: entry.weight,
+            style: entry.style
+          });
+          await face.load();
+          document.fonts.add(face);
+          this.loadedFonts.add(fontId);
+        } catch (err) {
+          console.warn("FOHMedia Receiver: Failed to load custom font", fontId, err);
+        }
+      }
+    }
+
+    _applyLayout(layoutMsg) {
+      this.layout = layoutMsg;
+      const canvas = layoutMsg.canvas || {};
+      this.canvasWidth = canvas.width > 0 ? canvas.width : 1920;
+      this.canvasHeight = canvas.height > 0 ? canvas.height : 1080;
+
+      this.canvasEl.style.backgroundColor = canvas.backgroundColor || "#000000";
+      this.canvasEl.style.display = "block";
+      this.waitingEl.style.display = "none";
+      this.updateScale();
+
+      // Rebuild widget DOM from scratch (stateless)
+      this.canvasEl.textContent = "";
+      this.widgetDomMap.clear();
+      this.timerDomEntries = [];
+
+      if (layoutMsg.disabled) {
+        return;
+      }
+
+      const widgets = Array.isArray(layoutMsg.widgets) ? layoutMsg.widgets : [];
+      for (const w of widgets) {
+        if (w.kind === "Minimap") {
+          const el = document.createElement("div");
+          el.className = "stage-minimap";
+          el.style.left = `${w.x || 0}px`;
+          el.style.top = `${w.y || 0}px`;
+          el.style.width = `${w.w || 0}px`;
+          el.style.height = `${w.h || 0}px`;
+          this.canvasEl.appendChild(el);
+          this.widgetDomMap.set(w.id, { spec: w, el, innerEl: el });
+          continue;
+        }
+
+        const el = document.createElement("div");
+        el.className = "stage-widget";
+        el.style.left = `${w.x || 0}px`;
+        el.style.top = `${w.y || 0}px`;
+        el.style.width = `${w.w || 0}px`;
+        el.style.height = `${w.h || 0}px`;
+        el.style.color = w.fontColor || "#ffffff";
+        el.style.fontFamily = w.fontFamily ? `"${w.fontFamily}", "Bebas Neue", sans-serif` : `"Bebas Neue", sans-serif`;
+        el.style.fontSize = `${w.fontSize || 60}px`;
+        el.style.fontWeight = w.bold ? "700" : "400";
+        el.style.fontStyle = w.italic ? "italic" : "normal";
+        el.style.textTransform = w.allCaps ? "uppercase" : "none";
+        applyQtAlignment(el, w.alignment);
+
+        const inner = document.createElement("div");
+        inner.className = "stage-widget-text-inner";
+        el.appendChild(inner);
+        this.canvasEl.appendChild(el);
+
+        const record = { spec: w, el, innerEl: inner, lastRenderedText: null };
+        this.widgetDomMap.set(w.id, record);
+        if (w.kind === "timer") {
+          this.timerDomEntries.push(record);
+        }
+      }
+    }
+
+    _applyState(stateMsg) {
+      this.state = stateMsg;
+
+      // Index timers by ID for local 60fps rendering
+      this.timersById.clear();
+      if (Array.isArray(stateMsg.timers)) {
+        for (const t of stateMsg.timers) {
+          if (t && t.id) {
+            this.timersById.set(t.id, t);
+          }
+        }
+      }
+
+      if (!this.layout || this.layout.disabled) {
+        return;
+      }
+
+      for (const record of this.widgetDomMap.values()) {
+        const kind = record.spec.kind;
+        switch (kind) {
+          case "mainText":
+            record.innerEl.textContent = stateMsg.slideText || "";
+            break;
+          case "nextText":
+            record.innerEl.textContent = stateMsg.nextSlideText || "";
+            record.el.style.visibility = stateMsg.nextSlideText ? "visible" : "hidden";
+            break;
+          case "SlideCount":
+            record.innerEl.textContent = stateMsg.slideCount || "";
+            break;
+          case "GroupSlideCount":
+            record.innerEl.textContent = stateMsg.groupSlideCount || "";
+            break;
+          case "ComponentName":
+            record.innerEl.textContent = stateMsg.componentName || "";
+            break;
+          case "NextComponentName":
+            record.innerEl.textContent = stateMsg.nextComponentName || "";
+            break;
+          case "ShowProgress":
+            this._renderShowProgress(record.innerEl, stateMsg.showProgress);
+            break;
+          case "Minimap":
+            this._renderMinimap(record.el, stateMsg.minimap);
+            break;
+          default:
+            break;
+        }
+      }
+
+      this._renderTimers(true);
+    }
+
+    _renderShowProgress(container, showProgress) {
+      container.textContent = "";
+      const items = showProgress && Array.isArray(showProgress.items) ? showProgress.items : [];
+      for (const item of items) {
+        const line = document.createElement("span");
+        line.className = item.isActive ? "show-progress-line is-active" : "show-progress-line";
+        line.textContent = item.name || "";
+        container.appendChild(line);
+      }
+    }
+
+    _renderMinimap(container, segments) {
+      container.textContent = "";
+      if (!Array.isArray(segments) || segments.length === 0) return;
+
+      const frag = document.createDocumentFragment();
+      for (const seg of segments) {
+        const div = document.createElement("div");
+        div.className = seg.isActive ? "minimap-segment is-active" : "minimap-segment";
+        div.style.backgroundColor = seg.color || "#2d2d2d";
+        frag.appendChild(div);
+      }
+      container.appendChild(frag);
+    }
+
+    _computeTimerString(timer, nowMs) {
+      if (!timer) return "";
+
+      if (timer.type === "clock") {
+        const { h, m, s } = getClockParts(nowMs, timer.timezone, timer.utcOffsetSec);
+        return formatQtTimeString(timer.formatString, h, m, s);
+      }
+
+      if (timer.type === "stopwatch") {
+        if (timer.state === "stopped" && !timer.visibleWhenStopped) {
+          return "";
+        }
+        let elapsed = timer.accumulatedMs || 0;
+        if (timer.state === "running") {
+          elapsed += Math.max(0, nowMs - (timer.lastStartTimeEpoch || nowMs));
+        }
+        return formatDurationMs(elapsed);
+      }
+
+      if (timer.type === "countdownDuration") {
+        if (timer.state === "expired") return "";
+        if (timer.state === "stopped" && !timer.visibleWhenStopped) return "";
+        let remaining = 0;
+        if (timer.state === "running") {
+          remaining = (timer.endEpochMs || 0) - nowMs;
+        } else {
+          remaining = (timer.durationMs || 0) - (timer.accumulatedMs || 0);
+        }
+        if (remaining <= 0) return "";
+        return formatDurationMs(remaining);
+      }
+
+      if (timer.type === "countdownToTime") {
+        if (timer.state !== "running") return "";
+        const remaining = (timer.endEpochMs || 0) - nowMs;
+        if (remaining <= 0) return "";
+        return formatDurationMs(remaining);
+      }
+
+      return "";
+    }
+
+    _renderTimers(force) {
+      if (this.timerDomEntries.length === 0) return;
+      const nowMs = this.getSyncedHostNow();
+
+      for (const entry of this.timerDomEntries) {
+        const timer = this.timersById.get(entry.spec.timerId);
+        const text = this._computeTimerString(timer, nowMs);
+        if (force || entry.lastRenderedText !== text) {
+          entry.lastRenderedText = text;
+          entry.innerEl.textContent = text;
+        }
+      }
+    }
+
+    _tickLoop() {
+      this._renderTimers(false);
+      requestAnimationFrame(this._boundTick);
+    }
+
+    _showIdentify(msg) {
+      this.identifyScreenEl.textContent = msg.screenName || "Stage";
+      this.identifyDeviceEl.textContent = msg.deviceName || "";
+      this.identifyHostEl.textContent = msg.host || "";
+      this.identifyOverlayEl.hidden = false;
+
+      if (this.identifyTimeoutId !== null) {
+        clearTimeout(this.identifyTimeoutId);
+      }
+      const dur = typeof msg.durationMs === "number" && msg.durationMs > 0 ? msg.durationMs : 4000;
+      this.identifyTimeoutId = setTimeout(() => {
+        this.identifyOverlayEl.hidden = true;
+        this.identifyTimeoutId = null;
+      }, dur);
+    }
+  }
+
+  // ── Transport Adapters ────────────────────────────────────────────────────
+
+  function initCastV2Transport(renderer) {
+    const context = window.cast.framework.CastReceiverContext.getInstance();
+
+    context.addCustomMessageListener(STAGE_NAMESPACE, (event) => {
+      const senderId = event.senderId;
+      let payload = event.data;
+      if (typeof payload === "string") {
+        try {
+          payload = JSON.parse(payload);
+        } catch (_) {
+          return;
+        }
+      }
+      renderer.handleMessage(payload, (replyObj) => {
+        context.sendCustomMessage(STAGE_NAMESPACE, senderId, replyObj);
+      });
+    });
+
+    context.addEventListener(window.cast.framework.system.EventType.SENDER_CONNECTED, (event) => {
+      if (event && event.senderId) {
+        context.sendCustomMessage(STAGE_NAMESPACE, event.senderId, renderer.getHelloPayload());
+      }
+    });
+
+    const options = new window.cast.framework.CastReceiverOptions();
+    // Critical: prevent Google Cast's 5-minute idle kill when no <video> element is active
+    options.disableIdleTimeout = true;
+    options.maxInactivity = 3600;
+    options.customNamespaces = {};
+    options.customNamespaces[STAGE_NAMESPACE] = window.cast.framework.system.MessageType.JSON;
+
+    context.start(options);
+    renderer._initKeepAwake();
+  }
+
+  function initPostMessageTransport(renderer) {
+    window.addEventListener("message", (event) => {
+      const payload = event.data;
+      if (!payload || typeof payload !== "object" || typeof payload.type !== "string") {
+        return;
+      }
+      renderer.handleMessage(payload, (replyObj) => {
+        if (event.source && typeof event.source.postMessage === "function") {
+          event.source.postMessage(replyObj, "*");
+        }
+      });
+    });
+
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(renderer.getHelloPayload(), "*");
+    }
+  }
+
+  // Boot
+  const renderer = new StageRenderer();
+  window.fohStageRenderer = renderer;
+
+  const hasCastSdk = Boolean(window.cast && window.cast.framework && window.cast.framework.CastReceiverContext);
+  if (hasCastSdk && window.parent === window) {
+    try {
+      initCastV2Transport(renderer);
+    } catch (err) {
+      console.warn("CastReceiverContext start failed, falling back to postMessage transport:", err);
+      initPostMessageTransport(renderer);
+    }
+  } else {
+    initPostMessageTransport(renderer);
+  }
+})();
