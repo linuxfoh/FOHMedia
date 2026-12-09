@@ -3,7 +3,10 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <algorithm>
 #include <iostream>
+#include <string>
+#include <vector>
 
 #if defined(Q_OS_LINUX)
 #include <fontconfig/fontconfig.h>
@@ -11,6 +14,9 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreText/CoreText.h>
 #elif defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <dwrite.h>
 #include <wrl/client.h>
 #endif
@@ -37,7 +43,7 @@ QStringList FontFileResolver::chunkFontBase64(const QByteArray& rawBytes, qsizet
     }
     const QByteArray b64 = rawBytes.toBase64();
     for (qsizetype offset = 0; offset < b64.size(); offset += maxChunkChars) {
-        const qsizetype len = std::min(maxChunkChars, b64.size() - offset);
+        const qsizetype len = qMin(maxChunkChars, b64.size() - offset);
         chunks.append(QString::fromLatin1(b64.constData() + offset, len));
     }
     return chunks;
@@ -255,10 +261,19 @@ QString FontFileResolver::findFontFilePath(const QString& family, bool bold, boo
         return {};
     }
 
-    ComPtr<IDWriteFontFile> fontFile;
-    UINT32 fetchCount = 1;
-    if (FAILED(face->GetFiles(&fetchCount, &fontFile)) || !fontFile) {
+    std::vector<IDWriteFontFile*> rawFiles(fileCount, nullptr);
+    UINT32 fetchCount = fileCount;
+    if (FAILED(face->GetFiles(&fetchCount, rawFiles.data())) || fetchCount == 0 || !rawFiles[0]) {
+        for (IDWriteFontFile* f : rawFiles) {
+            if (f) f->Release();
+        }
         return {};
+    }
+
+    ComPtr<IDWriteFontFile> fontFile;
+    fontFile.Attach(rawFiles[0]);
+    for (size_t i = 1; i < rawFiles.size(); ++i) {
+        if (rawFiles[i]) rawFiles[i]->Release();
     }
 
     const void* refKey = nullptr;
