@@ -22,7 +22,6 @@ Item {
 
     Component.onCompleted: {
         AppContext.layoutEditorModel.loadLayouts()
-        AppContext.screenModel.reloadScreens()
     }
 
     SplitView {
