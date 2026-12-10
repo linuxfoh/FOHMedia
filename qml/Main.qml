@@ -282,14 +282,25 @@ ApplicationWindow {
             RowLayout {
                 spacing: 1
                 Layout.leftMargin: 10
-                
+
+                property var viewOrder: [
+                    "ServicesView.qml",
+                    "LyricsEditorView.qml",
+                    "LayoutEditorView.qml",
+                    "DisplaysView.qml",
+                    "MediaView.qml",
+                    "SettingsView.qml"
+                ]
                 property string currentView: "ServicesView.qml"
 
                 function switchToView(view) {
-                    if (currentView !== view) {
-                        currentView = view
-                        stackView.replace(view)
-                    }
+                    if (currentView === view)
+                        return
+
+                    stackView.navigationDirection =
+                            viewOrder.indexOf(view) > viewOrder.indexOf(currentView) ? 1 : -1
+                    currentView = view
+                    stackView.replace(view)
                 }
 
                 ToolButton {
@@ -404,6 +415,27 @@ ApplicationWindow {
         id: stackView
         anchors.fill: parent
         initialItem: "ServicesView.qml"
+        // +1 means navigating right/forward; -1 means left/backward.
+        property int navigationDirection: 1
+
+        replaceEnter: Transition {
+            NumberAnimation {
+                property: "x"
+                from: stackView.navigationDirection * stackView.width
+                to: 0
+                duration: 240
+                easing.type: Easing.OutCubic
+            }
+        }
+        replaceExit: Transition {
+            NumberAnimation {
+                property: "x"
+                from: 0
+                to: -stackView.navigationDirection * stackView.width
+                duration: 240
+                easing.type: Easing.OutCubic
+            }
+        }
     }
 
     Connections {
