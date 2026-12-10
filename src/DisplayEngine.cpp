@@ -463,6 +463,11 @@ QString DisplayEngine::resolveLayoutForChromecastScreen(const QString& screenNam
     if (layoutFile.isEmpty()) {
         if (QFile::exists(Library::layoutsDir() + QLatin1Char('/') + screenName + QLatin1String(".fohl"))) {
             layoutFile = screenName + QLatin1String(".fohl");
+        } else if (screenName.compare(QLatin1String("Overlay"), Qt::CaseInsensitive) == 0 &&
+                   QFile::exists(Library::layoutsDir() + QLatin1String("/LyricsOverlay.fohl"))) {
+            layoutFile = QStringLiteral("LyricsOverlay.fohl");
+        } else if (screenName.compare(QLatin1String("Audience"), Qt::CaseInsensitive) == 0) {
+            layoutFile = QStringLiteral("Default.fohl");
         } else {
             layoutFile = QStringLiteral("StageDefault.fohl");
         }

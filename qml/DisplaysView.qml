@@ -379,7 +379,8 @@ Item {
                                     
                                     Item { Layout.fillWidth: true } // Spacer
                                     
-                                    CheckBox {
+                                    Switch {
+                                        id: fullscreenSwitch
                                         text: "Fullscreen"
                                         checked: model.isFullscreen
                                         visible: model.hardwareDisplayIndex !== -3 && model.hardwareDisplayIndex !== -4 && model.hardwareDisplayIndex !== -5
@@ -388,6 +389,37 @@ Item {
                                             if (model.isFullscreen !== checked) {
                                                 model.isFullscreen = checked
                                             }
+                                        }
+
+                                        indicator: Rectangle {
+                                            implicitWidth: 40
+                                            implicitHeight: 22
+                                            x: fullscreenSwitch.leftPadding
+                                            y: parent.height / 2 - height / 2
+                                            radius: 11
+                                            color: fullscreenSwitch.checked ? palette.highlight : palette.mid
+                                            border.color: Qt.darker(color, 1.2)
+                                            border.width: 1
+
+                                            Rectangle {
+                                                x: fullscreenSwitch.checked ? parent.width - width - 2 : 2
+                                                y: 2
+                                                width: 16
+                                                height: 16
+                                                radius: 8
+                                                color: "white"
+
+                                                Behavior on x {
+                                                    NumberAnimation { duration: 150; easing.type: Easing.OutQuad }
+                                                }
+                                            }
+                                        }
+
+                                        contentItem: Label {
+                                            text: fullscreenSwitch.text
+                                            font: fullscreenSwitch.font
+                                            verticalAlignment: Text.AlignVCenter
+                                            leftPadding: fullscreenSwitch.indicator.width + fullscreenSwitch.spacing
                                         }
                                     }
 
@@ -420,13 +452,45 @@ Item {
                                     enabled: !model.disabled
                                     opacity: model.disabled ? 0.6 : 1.0
 
-                                    CheckBox {
+                                    Switch {
+                                        id: webMirrorSwitch
                                         text: "Allow Web / Tablet viewers (LAN browser)"
                                         checked: model.webMirrorEnabled
                                         onCheckedChanged: {
                                             if (model.webMirrorEnabled !== checked) {
                                                 model.webMirrorEnabled = checked
                                             }
+                                        }
+
+                                        indicator: Rectangle {
+                                            implicitWidth: 40
+                                            implicitHeight: 22
+                                            x: webMirrorSwitch.leftPadding
+                                            y: parent.height / 2 - height / 2
+                                            radius: 11
+                                            color: webMirrorSwitch.checked ? palette.highlight : palette.mid
+                                            border.color: Qt.darker(color, 1.2)
+                                            border.width: 1
+
+                                            Rectangle {
+                                                x: webMirrorSwitch.checked ? parent.width - width - 2 : 2
+                                                y: 2
+                                                width: 16
+                                                height: 16
+                                                radius: 8
+                                                color: "white"
+
+                                                Behavior on x {
+                                                    NumberAnimation { duration: 150; easing.type: Easing.OutQuad }
+                                                }
+                                            }
+                                        }
+
+                                        contentItem: Label {
+                                            text: webMirrorSwitch.text
+                                            font: webMirrorSwitch.font
+                                            verticalAlignment: Text.AlignVCenter
+                                            leftPadding: webMirrorSwitch.indicator.width + webMirrorSwitch.spacing
                                         }
                                     }
                                 }
@@ -609,8 +673,7 @@ Item {
                                         ComboBox {
                                             id: discoveredCastCombo
                                             Layout.fillWidth: true
-                                            model: AppContext.chromecastManager ? AppContext.chromecastManager.discoveryModel : null
-                                            textRole: "displayLabel"
+                                            model: AppContext.chromecastManager ? AppContext.chromecastManager.discoveryModel.displayLabels : []
                                             displayText: count > 0 ? currentText : "No Chromecasts discovered yet..."
                                         }
 

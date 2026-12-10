@@ -1474,6 +1474,9 @@ private slots:
         QCOMPARE(dev["port"].toInt(), 8009);
         QVERIFY(discovery.data(discovery.index(0, 0), ChromecastDiscovery::DisplayLabelRole)
                     .toString().contains("Stage Left TV"));
+        QCOMPARE(discovery.data(discovery.index(0, 0), Qt::DisplayRole).toString(),
+                 discovery.data(discovery.index(0, 0), ChromecastDiscovery::DisplayLabelRole).toString());
+        QCOMPARE(discovery.displayLabels(), QStringList{"Stage Left TV (Google TV Streamer - 192.168.1.45)"});
     }
 
     void testChromecastScreenModelAndSerialization() {
@@ -2032,6 +2035,57 @@ private slots:
             return false;
         }()), 1000);
         QCOMPARE(server.connectedClientCount("Web Stage"), 1);
+
+        // Also verify "Audience" WebDisplay resolves to "Default" layout (not "StageDefault")
+        {
+            ScreenModel audModel;
+            audModel.addScreen("Audience");
+            audModel.updateScreen(0, "Audience", ScreenConfig::WebDisplay, 1920, 1080, false, true, false, false);
+
+            WebStageServer audServer;
+            audServer.setEnabledScreenNames({"Audience"});
+            QVERIFY(audServer.start(0));
+            const quint16 audPort = static_cast<quint16>(audServer.port());
+
+            QTcpSocket audWs;
+            audWs.connectToHost(QHostAddress::LocalHost, audPort);
+            QVERIFY(audWs.waitForConnected(2000));
+            audWs.write(
+                "GET /ws?screen=Audience HTTP/1.1\r\n"
+                "Host: localhost\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+            audWs.flush();
+            QByteArray audRx;
+            QTRY_VERIFY_WITH_TIMEOUT((audRx.append(audWs.readAll()), audRx.contains("\r\n\r\n")), 2000);
+            audRx.remove(0, audRx.indexOf("\r\n\r\n") + 4);
+
+            DisplayEngine audEngine(opts);
+            audEngine.setScreenModel(&audModel);
+            audEngine.setWebStageServer(&audServer);
+            audEngine.setSlidesContent({s1});
+            audEngine.start();
+
+            QList<QJsonObject> audMsgs;
+            QString resolvedLayoutName;
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                audRx.append(audWs.readAll());
+                decodeServerFrames(audRx, audMsgs);
+                for (const auto& m : audMsgs) {
+                    if (m["type"].toString() == "layout") {
+                        resolvedLayoutName = m["layoutName"].toString();
+                        return true;
+                    }
+                }
+                return false;
+            }()), 1500);
+            QCOMPARE(resolvedLayoutName, QString("Default"));
+            audEngine.stop();
+            audWs.disconnectFromHost();
+            audServer.stop();
+        }
 
         wsSock.disconnectFromHost();
         QTRY_COMPARE_WITH_TIMEOUT(server.connectedClientCount("Web Stage"), 0, 1000);

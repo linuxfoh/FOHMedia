@@ -106,6 +106,7 @@ QVariant ChromecastDiscovery::data(const QModelIndex& index, int role) const {
         case ModelRole:        return dev.modelName;
         case HostRole:         return dev.host;
         case PortRole:         return dev.port;
+        case Qt::DisplayRole:
         case DisplayLabelRole: {
             const QString label = dev.friendlyName.isEmpty() ? dev.host : dev.friendlyName;
             if (!dev.modelName.isEmpty()) {
@@ -126,6 +127,20 @@ QHash<int, QByteArray> ChromecastDiscovery::roleNames() const {
     roles[PortRole]         = "port";
     roles[DisplayLabelRole] = "displayLabel";
     return roles;
+}
+
+QStringList ChromecastDiscovery::displayLabels() const {
+    QStringList labels;
+    labels.reserve(m_devices.size());
+    for (const auto& dev : m_devices) {
+        const QString label = dev.friendlyName.isEmpty() ? dev.host : dev.friendlyName;
+        if (!dev.modelName.isEmpty()) {
+            labels.append(QStringLiteral("%1 (%2 - %3)").arg(label, dev.modelName, dev.host));
+        } else {
+            labels.append(QStringLiteral("%1 (%2)").arg(label, dev.host));
+        }
+    }
+    return labels;
 }
 
 QVariantMap ChromecastDiscovery::deviceAt(int index) const {

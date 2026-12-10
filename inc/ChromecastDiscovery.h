@@ -20,6 +20,7 @@ class ChromecastDiscovery : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(bool scanning READ isScanning NOTIFY scanningChanged)
     Q_PROPERTY(int count READ count NOTIFY devicesChanged)
+    Q_PROPERTY(QStringList displayLabels READ displayLabels NOTIFY devicesChanged)
 
 public:
     enum Roles {
@@ -40,6 +41,7 @@ public:
 
     bool isScanning() const { return m_scanning; }
     int count() const { return static_cast<int>(m_devices.size()); }
+    QStringList displayLabels() const;
     QList<DiscoveredChromecast> devices() const { return m_devices; }
 
     Q_INVOKABLE void start();
