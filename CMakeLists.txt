@@ -99,6 +99,8 @@ add_library(fohmedia_core STATIC
     src/ShowSerializer.cpp
     inc/LyricsEditorViewModel.h
     src/LyricsEditorViewModel.cpp
+    inc/LyricsSyntaxHighlighter.h
+    src/LyricsSyntaxHighlighter.cpp
     inc/ScreenModel.h
     src/ScreenModel.cpp
     inc/ShortcutManager.h

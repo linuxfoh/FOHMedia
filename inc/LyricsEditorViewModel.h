@@ -2,11 +2,14 @@
 #pragma once
 
 #include <QObject>
+#include <QPointer>
+#include <QQuickTextDocument>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
 #include "SlideDeck.h"
 #include "SlideDeckViewModel.h"
+#include "LyricsSyntaxHighlighter.h"
 #include <QQmlEngine>
 
 class LyricsEditorViewModel : public QObject {
@@ -87,6 +90,10 @@ public:
     Q_INVOKABLE void removeArrangement(const QString& name);
     Q_INVOKABLE void cloneArrangement(const QString& sourceName, const QString& newName);
 
+    void setComponentColorResolver(LyricsSyntaxHighlighter::ColorResolver resolver);
+    Q_INVOKABLE void attachSyntaxHighlighter(QQuickTextDocument* quickDocument);
+    Q_INVOKABLE void rehighlightLyrics();
+
 signals:
     void libraryFilesChanged();
     void currentTitleChanged();
@@ -111,4 +118,6 @@ private:
     QString m_rawLyricsText;
     QMap<QString, QString> m_screenLayouts;
     QVariantList m_libraryFiles;
+    LyricsSyntaxHighlighter::ColorResolver m_componentColorResolver;
+    QPointer<LyricsSyntaxHighlighter> m_highlighter;
 };

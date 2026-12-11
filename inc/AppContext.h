@@ -39,6 +39,7 @@ class AppContext : public QObject {
     Q_PROPERTY(ChromecastManager* chromecastManager READ chromecastManager CONSTANT)
     Q_PROPERTY(WebStageServer* webStageServer READ webStageServer CONSTANT)
     Q_PROPERTY(QString fixedFontFamily READ fixedFontFamily CONSTANT)
+    Q_PROPERTY(QStringList monospaceFontFamilies READ monospaceFontFamilies CONSTANT)
 
 public:
     // Requires QQmlEngine pointer so DisplayEngine can reuse the main QML engine
@@ -60,6 +61,7 @@ public:
     ChromecastManager* chromecastManager() const { return m_chromecastManager; }
     WebStageServer* webStageServer() const { return m_webStageServer; }
     QString fixedFontFamily() const;
+    QStringList monospaceFontFamilies() const;
 
     Q_INVOKABLE QUrl getLocalFileUrl(const QString& path) const;
     Q_INVOKABLE QUrl getImageProviderUrl(const QString& path) const;

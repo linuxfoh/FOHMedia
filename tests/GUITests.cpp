@@ -14,6 +14,11 @@
 #include "../inc/ShowViewModel.h"
 #include "../inc/ShowSerializer.h"
 #include "../inc/LyricsEditorViewModel.h"
+#include "../inc/LyricsSyntaxHighlighter.h"
+#include <QTextDocument>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextLayout>
 #include "../inc/DisplayEngine.h"
 #include "../inc/SettingsManager.h"
 #include "../inc/ProPresenterImporter.h"
@@ -2090,6 +2095,224 @@ private slots:
         wsSock.disconnectFromHost();
         QTRY_COMPARE_WITH_TIMEOUT(server.connectedClientCount("Web Stage"), 0, 1000);
         server.stop();
+    }
+
+    void testLyricsSyntaxHighlighterDarkModeAdaptation() {
+        // Pure black ([PassThrough]/[Blank]) must lift to readable slate on dark background
+        const QColor adaptedBlack = LyricsSyntaxHighlighter::adaptColorForDarkMode(QColor("#000000"));
+        QVERIFY(adaptedBlack.isValid());
+        QVERIFY(adaptedBlack.lightnessF() >= 0.55f);
+
+        // Heavily darkened component color (e.g. Verse 4 after darker(300)) must stay bright and keep hue
+        const QColor darkVerse = QColor("#0072C6").darker(300);
+        const QColor adaptedDarkVerse = LyricsSyntaxHighlighter::adaptColorForDarkMode(darkVerse);
+        QVERIFY(adaptedDarkVerse.lightnessF() >= 0.64f);
+        QVERIFY(adaptedDarkVerse.lightnessF() <= 0.80f);
+
+        // Invalid color falls back to warm amber accent
+        const QColor adaptedInvalid = LyricsSyntaxHighlighter::adaptColorForDarkMode(QColor());
+        QVERIFY(adaptedInvalid.isValid());
+        QVERIFY(adaptedInvalid.lightnessF() >= 0.50f);
+
+        // Background pill tint should be subtle translucent alpha
+        const QColor tagBg = LyricsSyntaxHighlighter::tagBackgroundForDarkMode(adaptedDarkVerse);
+        QVERIFY(tagBg.alpha() > 0 && tagBg.alpha() <= 60);
+    }
+
+    void testLyricsSyntaxHighlighterRules() {
+        QTextDocument doc;
+        LyricsSyntaxHighlighter highlighter(&doc);
+        highlighter.setColorResolver([](const QString& name, const QColor& fallback) {
+            if (name.startsWith("Verse")) return QColor("#0072C6");
+            if (name.startsWith("Chorus")) return QColor("#D8005A");
+            if (name == "PassThrough") return QColor("#000000");
+            return fallback;
+        });
+
+        auto formatAt = [](const QTextBlock& block, int pos) -> QTextCharFormat {
+            const auto ranges = block.layout()->formats();
+            for (const auto& r : ranges) {
+                if (pos >= r.start && pos < r.start + r.length) {
+                    return r.format;
+                }
+            }
+            return QTextCharFormat();
+        };
+
+        const QString sampleLyrics =
+            "Orphaned line before header\n"
+            "[Verse 1]\n"
+            "Amazing grace, how sweet the sound\n"
+            "It's saved a wretch like me (Oh yeah)\n"
+            "\n"
+            "\n"
+            "Second slide line here\n"
+            "\n"
+            "[Chorus]\n"
+            "First chorus line\n"
+            "\n"
+            "[Chorus]\n"
+            "Duplicate chorus body\n"
+            "\n"
+            "[PassThrough]\n"
+            "Valid passthrough line\n"
+            "\n"
+            "[Unclosed Tag\n"
+            "Line under unclosed tag\n"
+            "\n"
+            "Second slide under unclosed tag\n"
+            "\n"
+            "[Outro]\n"
+            "Valid outro line\n"
+            "[]";
+
+        doc.setPlainText(sampleLyrics);
+        highlighter.rehighlight();
+
+        // Plain text must remain 100% unmodified
+        QCOMPARE(doc.toPlainText(), sampleLyrics);
+
+        // Block 0: Orphaned line -> italic muted color, StateNoComponent
+        QTextBlock b0 = doc.findBlockByNumber(0);
+        QCOMPARE(b0.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateNoComponent));
+        QVERIFY(formatAt(b0, 0).fontItalic());
+
+        // Block 1: [Verse 1] -> bold, adapted blue foreground, translucent background, StateAfterHeader
+        QTextBlock b1 = doc.findBlockByNumber(1);
+        QCOMPARE(b1.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateAfterHeader));
+        const QTextCharFormat verseNameFmt = formatAt(b1, 2);
+        QCOMPARE(verseNameFmt.fontWeight(), static_cast<int>(QFont::Bold));
+        QVERIFY(verseNameFmt.foreground().color().lightnessF() >= 0.64f);
+        QVERIFY(verseNameFmt.background().color().alpha() > 0);
+
+        // Block 2: "Amazing grace, how sweet the sound" -> even slide + amber comma
+        QTextBlock b2 = doc.findBlockByNumber(2);
+        QCOMPARE(b2.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentEven));
+        const QColor evenSlideColor = formatAt(b2, 0).foreground().color();
+        const QColor commaColor = formatAt(b2, 13).foreground().color();
+        QVERIFY(commaColor != evenSlideColor);
+
+        // Block 3: "It's saved a wretch like me (Oh yeah)" -> apostrophe stays normal, (Oh yeah) is italic blue
+        QTextBlock b3 = doc.findBlockByNumber(3);
+        QCOMPARE(b3.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentEven));
+        QCOMPARE(formatAt(b3, 2).foreground().color(), evenSlideColor); // apostrophe in "It's"
+        const QTextCharFormat parenFmt = formatAt(b3, static_cast<int>(b3.text().indexOf("Oh")));
+        QVERIFY(parenFmt.fontItalic());
+        QVERIFY(parenFmt.foreground().color() != evenSlideColor);
+
+        // Block 6: "Second slide line here" after double blank line -> odd slide color distinct from even slide
+        QTextBlock b6 = doc.findBlockByNumber(6);
+        QCOMPARE(b6.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentOdd));
+        const QColor oddSlideColor = formatAt(b6, 0).foreground().color();
+        QVERIFY(oddSlideColor != evenSlideColor);
+
+        // Block 8: First [Chorus] -> valid header
+        QTextBlock b8 = doc.findBlockByNumber(8);
+        QCOMPARE(b8.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateAfterHeader));
+        QVERIFY(formatAt(b8, 2).underlineStyle() != QTextCharFormat::WaveUnderline);
+
+        // Block 11: Duplicate [Chorus] -> wavy underline error, StateInDuplicate
+        QTextBlock b11 = doc.findBlockByNumber(11);
+        QCOMPARE(b11.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInDuplicate));
+        QCOMPARE(formatAt(b11, 2).underlineStyle(), QTextCharFormat::WaveUnderline);
+
+        // Block 12: Duplicate body -> italic muted, StateInDuplicate
+        QTextBlock b12 = doc.findBlockByNumber(12);
+        QCOMPARE(b12.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInDuplicate));
+        QVERIFY(formatAt(b12, 0).fontItalic());
+
+        // Block 14: [PassThrough] (black base color) -> lifted to readable light foreground
+        QTextBlock b14 = doc.findBlockByNumber(14);
+        QCOMPARE(b14.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateAfterHeader));
+        QVERIFY(formatAt(b14, 2).foreground().color().lightnessF() >= 0.55f);
+
+        // Block 15: Valid line under [PassThrough] -> StateInComponentEven
+        QTextBlock b15 = doc.findBlockByNumber(15);
+        QCOMPARE(b15.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentEven));
+
+        // Block 17: [Unclosed Tag after a valid section -> wavy underline warning & transitions to StateNoComponent
+        QTextBlock b17 = doc.findBlockByNumber(17);
+        QCOMPARE(formatAt(b17, 1).underlineStyle(), QTextCharFormat::WaveUnderline);
+        QCOMPARE(b17.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateNoComponent));
+
+        // Block 18 & 20: Lines under unclosed tag (even after a valid section & blank line) are italicized warnings
+        QTextBlock b18 = doc.findBlockByNumber(18);
+        QCOMPARE(b18.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateNoComponent));
+        QVERIFY(formatAt(b18, 0).fontItalic());
+        QTextBlock b20 = doc.findBlockByNumber(20);
+        QCOMPARE(b20.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateNoComponent));
+        QVERIFY(formatAt(b20, 0).fontItalic());
+
+        // Block 22 & 23: Subsequent valid [Outro] restores normal section & lyric highlighting
+        QTextBlock b22 = doc.findBlockByNumber(22);
+        QCOMPARE(b22.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateAfterHeader));
+        QTextBlock b23 = doc.findBlockByNumber(23);
+        QCOMPARE(b23.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentEven));
+        QVERIFY(!formatAt(b23, 0).fontItalic());
+
+        // Block 24: [] -> wavy underline error and resets to StateNoComponent
+        QTextBlock b24 = doc.findBlockByNumber(24);
+        QCOMPARE(b24.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateNoComponent));
+        QCOMPARE(formatAt(b24, 0).underlineStyle(), QTextCharFormat::WaveUnderline);
+
+        // Rename first [Chorus] (block 8) to [Chorus 1] -> second [Chorus] (block 11) should become valid!
+        QTextCursor cursor(b8);
+        cursor.select(QTextCursor::BlockUnderCursor);
+        cursor.insertText(b8.blockNumber() > 0 ? "\n[Chorus 1]" : "[Chorus 1]");
+        QCoreApplication::processEvents();
+
+        QTextBlock updatedSecondChorus = doc.findBlockByNumber(11);
+        QCOMPARE(updatedSecondChorus.text(), QString("[Chorus]"));
+        QCOMPARE(updatedSecondChorus.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateAfterHeader));
+        QVERIFY(formatAt(updatedSecondChorus, 2).underlineStyle() != QTextCharFormat::WaveUnderline);
+    }
+
+    void testSettingsManagerLyricsEditorFont() {
+        SettingsManager sm;
+        sm.loadSettings();
+        const QString originalFamily = sm.lyricsEditorFontFamily();
+        const int originalSize = sm.lyricsEditorFontSize();
+
+        bool familySignaled = false;
+        bool sizeSignaled = false;
+        QObject::connect(&sm, &SettingsManager::lyricsEditorFontFamilyChanged, [&]() {
+            familySignaled = true;
+        });
+        QObject::connect(&sm, &SettingsManager::lyricsEditorFontSizeChanged, [&]() {
+            sizeSignaled = true;
+        });
+
+        const QString testFamily = (originalFamily == "DejaVu Sans Mono") ? "Monospace" : "DejaVu Sans Mono";
+        const int testSize = (originalSize == 18) ? 16 : 18;
+
+        sm.setLyricsEditorFontFamily(testFamily);
+        sm.setLyricsEditorFontSize(testSize);
+        QCOMPARE(sm.lyricsEditorFontFamily(), testFamily);
+        QCOMPARE(sm.lyricsEditorFontSize(), testSize);
+        QVERIFY(familySignaled);
+        QVERIFY(sizeSignaled);
+
+        // Verify persistence across reload
+        SettingsManager smReloaded;
+        smReloaded.loadSettings();
+        QCOMPARE(smReloaded.lyricsEditorFontFamily(), testFamily);
+        QCOMPARE(smReloaded.lyricsEditorFontSize(), testSize);
+
+        // Verify size clamping and 0 reset
+        sm.setLyricsEditorFontSize(4);
+        QCOMPARE(sm.lyricsEditorFontSize(), 10);
+        sm.setLyricsEditorFontSize(99);
+        QCOMPARE(sm.lyricsEditorFontSize(), 32);
+        sm.setLyricsEditorFontSize(0);
+        QCOMPARE(sm.lyricsEditorFontSize(), 0);
+
+        // Verify AppContext monospace font enumeration returns at least one family
+        AppContext ctx;
+        QVERIFY(!ctx.monospaceFontFamilies().isEmpty());
+
+        // Restore original user settings
+        sm.setLyricsEditorFontFamily(originalFamily);
+        sm.setLyricsEditorFontSize(originalSize);
     }
 };
 

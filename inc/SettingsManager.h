@@ -23,6 +23,8 @@ class SettingsManager : public QObject {
     Q_PROPERTY(QString chromecastAppId READ chromecastAppId WRITE setChromecastAppId NOTIFY chromecastAppIdChanged)
     Q_PROPERTY(bool chromecastStopOnEnd READ chromecastStopOnEnd WRITE setChromecastStopOnEnd NOTIFY chromecastStopOnEndChanged)
     Q_PROPERTY(int webDisplayPort READ webDisplayPort WRITE setWebDisplayPort NOTIFY webDisplayPortChanged)
+    Q_PROPERTY(QString lyricsEditorFontFamily READ lyricsEditorFontFamily WRITE setLyricsEditorFontFamily NOTIFY lyricsEditorFontFamilyChanged)
+    Q_PROPERTY(int lyricsEditorFontSize READ lyricsEditorFontSize WRITE setLyricsEditorFontSize NOTIFY lyricsEditorFontSizeChanged)
 
     // Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY activeLayoutChanged)
     Q_PROPERTY(QColor introComponentColor READ introComponentColor WRITE setIntroComponentColor NOTIFY lyricsColorChanged)
@@ -90,6 +92,12 @@ public:
     int webDisplayPort() const { return m_webDisplayPort; }
     void setWebDisplayPort(int port);
 
+    QString lyricsEditorFontFamily() const { return m_lyricsEditorFontFamily; }
+    void setLyricsEditorFontFamily(const QString& family);
+
+    int lyricsEditorFontSize() const { return m_lyricsEditorFontSize; }
+    void setLyricsEditorFontSize(int size);
+
 
     QJsonArray getTimersJson() const { return m_timersJson; }
     void setTimersJson(const QJsonArray& timers);
@@ -155,6 +163,8 @@ signals:
     void chromecastAppIdChanged();
     void chromecastStopOnEndChanged();
     void webDisplayPortChanged();
+    void lyricsEditorFontFamilyChanged();
+    void lyricsEditorFontSizeChanged();
     void settingsLoaded();
     void lyricsColorChanged();
 
@@ -176,6 +186,8 @@ private:
     QString m_chromecastAppId = QStringLiteral("059248BC");
     bool m_chromecastStopOnEnd = true;
     int m_webDisplayPort = 8090;
+    QString m_lyricsEditorFontFamily;
+    int m_lyricsEditorFontSize = 0;
 
     QColor m_introComponentColor = QColor("#BDB76B");
     QColor m_verseComponentColor = QColor("#0072C6");

@@ -511,3 +511,37 @@ void LyricsEditorViewModel::cloneArrangement(const QString& sourceName, const QS
         }
     }
 }
+
+void LyricsEditorViewModel::setComponentColorResolver(LyricsSyntaxHighlighter::ColorResolver resolver) {
+    m_componentColorResolver = std::move(resolver);
+    if (m_highlighter) {
+        m_highlighter->setColorResolver(m_componentColorResolver);
+    }
+}
+
+void LyricsEditorViewModel::attachSyntaxHighlighter(QQuickTextDocument* quickDocument) {
+    if (!quickDocument) {
+        return;
+    }
+    QTextDocument* doc = quickDocument->textDocument();
+    if (!doc) {
+        return;
+    }
+
+    if (m_highlighter && m_highlighter->document() == doc) {
+        m_highlighter->setColorResolver(m_componentColorResolver);
+        m_highlighter->rehighlight();
+        return;
+    }
+
+    auto* highlighter = new LyricsSyntaxHighlighter(doc);
+    highlighter->setColorResolver(m_componentColorResolver);
+    m_highlighter = highlighter;
+    highlighter->rehighlight();
+}
+
+void LyricsEditorViewModel::rehighlightLyrics() {
+    if (m_highlighter) {
+        m_highlighter->rehighlight();
+    }
+}

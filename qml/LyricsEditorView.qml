@@ -509,21 +509,59 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     color: palette.base
+                    border.color: lyricsEditor.activeFocus ? palette.highlight : "#2C2F36"
+                    border.width: 1
                     radius: 4
+                    Behavior on border.color { ColorAnimation { duration: 150 } }
 
                     ScrollView {
+                        id: lyricsScrollView
                         anchors.fill: parent
-                        anchors.margins: 16
+                        anchors.margins: 12
                         clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ScrollBar.vertical: ScrollBar {
+                            id: lyricsScrollBar
+                            policy: ScrollBar.AsNeeded
+                            width: 8
+                            hoverEnabled: true
+                            active: hovered || pressed
+
+                            contentItem: Rectangle {
+                                implicitWidth: 6
+                                radius: width / 2
+                                color: lyricsScrollBar.pressed ? palette.highlight : (lyricsScrollBar.hovered ? "#888888" : "#555555")
+                                opacity: lyricsScrollBar.active ? 0.85 : (lyricsScrollBar.size < 1.0 ? 0.35 : 0.0)
+                                Behavior on opacity { NumberAnimation { duration: 200 } }
+                            }
+                            background: Rectangle {
+                                implicitWidth: 8
+                                color: "transparent"
+                            }
+                        }
 
                         TextArea {
                             id: lyricsEditor
                             text: AppContext.lyricsModel.rawLyricsText
-                            font.family: AppContext.fixedFontFamily
-                            font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 14
+                            font.family: AppContext.settingsManager.lyricsEditorFontFamily !== ""
+                                         ? AppContext.settingsManager.lyricsEditorFontFamily
+                                         : AppContext.fixedFontFamily
+                            font.pixelSize: AppContext.settingsManager.lyricsEditorFontSize > 0
+                                            ? AppContext.settingsManager.lyricsEditorFontSize
+                                            : (Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 14)
+                            color: "#EAECEF"
+                            selectionColor: "#4DFF8C00"
+                            selectedTextColor: "#FFFFFF"
+                            placeholderText: "[Verse 1]\nEnter lyrics here...\n\nSeparate slides with a blank line"
+                            placeholderTextColor: "#5C6370"
                             wrapMode: TextArea.Wrap
                             selectByMouse: true
                             background: null // Remove default background
+
+                            Component.onCompleted: {
+                                AppContext.lyricsModel.attachSyntaxHighlighter(lyricsEditor.textDocument)
+                            }
 
                             onTextChanged: {
                                 if (AppContext.lyricsModel.rawLyricsText !== text) {

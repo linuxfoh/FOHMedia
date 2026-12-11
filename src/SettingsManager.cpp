@@ -38,6 +38,8 @@ void SettingsManager::applyDefaults() {
     m_chromecastAppId = QStringLiteral("059248BC");
     m_chromecastStopOnEnd = true;
     m_webDisplayPort = 8090;
+    m_lyricsEditorFontFamily.clear();
+    m_lyricsEditorFontSize = 0;
 }
 
 void SettingsManager::loadSettings() {
@@ -102,6 +104,12 @@ void SettingsManager::loadSettings() {
         }
         if (root.contains("webDisplayPort")) {
             setWebDisplayPort(root["webDisplayPort"].toInt(8090));
+        }
+        if (root.contains("lyricsEditorFontFamily") && root["lyricsEditorFontFamily"].isString()) {
+            setLyricsEditorFontFamily(root["lyricsEditorFontFamily"].toString());
+        }
+        if (root.contains("lyricsEditorFontSize")) {
+            setLyricsEditorFontSize(root["lyricsEditorFontSize"].toInt(0));
         }
         if (root.contains("leaderNames") && root["leaderNames"].isArray()) {
             QStringList names;
@@ -168,6 +176,8 @@ void SettingsManager::saveSettings() {
     root["chromecastAppId"] = m_chromecastAppId;
     root["chromecastStopOnEnd"] = m_chromecastStopOnEnd;
     root["webDisplayPort"] = m_webDisplayPort;
+    root["lyricsEditorFontFamily"] = m_lyricsEditorFontFamily;
+    root["lyricsEditorFontSize"] = m_lyricsEditorFontSize;
     QJsonArray leadersArray;
     for (const QString& name : m_leaderNames) {
         leadersArray.append(name);
@@ -300,6 +310,24 @@ void SettingsManager::setWebDisplayPort(int port) {
     if (m_webDisplayPort != clamped) {
         m_webDisplayPort = clamped;
         emit webDisplayPortChanged();
+        saveSettings();
+    }
+}
+
+void SettingsManager::setLyricsEditorFontFamily(const QString& family) {
+    const QString trimmed = family.trimmed();
+    if (m_lyricsEditorFontFamily != trimmed) {
+        m_lyricsEditorFontFamily = trimmed;
+        emit lyricsEditorFontFamilyChanged();
+        saveSettings();
+    }
+}
+
+void SettingsManager::setLyricsEditorFontSize(int size) {
+    const int normalized = (size <= 0) ? 0 : qBound(10, size, 32);
+    if (m_lyricsEditorFontSize != normalized) {
+        m_lyricsEditorFontSize = normalized;
+        emit lyricsEditorFontSizeChanged();
         saveSettings();
     }
 }

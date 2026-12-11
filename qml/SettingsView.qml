@@ -662,6 +662,134 @@ Item {
         }
 
         Label {
+            text: "Lyrics Editor";
+            font.bold: true;
+            color: palette.highlight;
+            padding: 10;
+        }
+
+        GroupBox {
+            id: lyricsEditorGroup
+            Layout.fillWidth: true
+
+            property int defaultLyricsFontSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 14
+            property string effectiveLyricsFontFamily: AppContext.settingsManager.lyricsEditorFontFamily !== ""
+                                                       ? AppContext.settingsManager.lyricsEditorFontFamily
+                                                       : AppContext.fixedFontFamily
+            property int effectiveLyricsFontSize: AppContext.settingsManager.lyricsEditorFontSize > 0
+                                                  ? AppContext.settingsManager.lyricsEditorFontSize
+                                                  : defaultLyricsFontSize
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 12
+
+                GridLayout {
+                    columns: 2
+                    rowSpacing: 12
+                    columnSpacing: 16
+                    Layout.fillWidth: true
+
+                    Label {
+                        text: "Monospace Font:"
+                    }
+
+                    ComboBox {
+                        id: lyricsFontCombo
+                        Layout.fillWidth: true
+                        property var fontOptions: ["System Default (" + AppContext.fixedFontFamily + ")"].concat(AppContext.monospaceFontFamilies)
+                        model: fontOptions
+                        font.family: lyricsEditorGroup.effectiveLyricsFontFamily
+                        currentIndex: {
+                            let saved = AppContext.settingsManager.lyricsEditorFontFamily
+                            if (!saved || saved === "") return 0
+                            let idx = fontOptions.indexOf(saved)
+                            return idx >= 0 ? idx : 0
+                        }
+                        onActivated: function(index) {
+                            AppContext.settingsManager.lyricsEditorFontFamily = (index === 0) ? "" : fontOptions[index]
+                        }
+                        delegate: ItemDelegate {
+                            width: lyricsFontCombo.width
+                            text: modelData
+                            font.family: index === 0 ? AppContext.fixedFontFamily : modelData
+                            highlighted: lyricsFontCombo.highlightedIndex === index
+                        }
+                    }
+
+                    Label {
+                        text: "Font Size:"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        SpinBox {
+                            id: lyricsFontSizeSpin
+                            from: 10
+                            to: 32
+                            editable: true
+                            value: lyricsEditorGroup.effectiveLyricsFontSize
+                            onValueModified: AppContext.settingsManager.lyricsEditorFontSize = value
+                        }
+
+                        Label {
+                            text: "px"
+                            color: palette.placeholderText
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Button {
+                            text: "Reset"
+                            enabled: AppContext.settingsManager.lyricsEditorFontFamily !== "" || AppContext.settingsManager.lyricsEditorFontSize !== 0
+                            onClicked: {
+                                AppContext.settingsManager.lyricsEditorFontFamily = ""
+                                AppContext.settingsManager.lyricsEditorFontSize = 0
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: previewColumn.implicitHeight + 20
+                    color: palette.base
+                    border.color: "#2C2F36"
+                    border.width: 1
+                    radius: 4
+
+                    Column {
+                        id: previewColumn
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 2
+
+                        Text {
+                            text: "<span style=\"background-color: rgba(84,178,245,0.14); font-weight: bold;\"><span style=\"color: rgba(84,178,245,0.72);\">[</span><span style=\"color: #54B2F5;\">Verse 1</span><span style=\"color: rgba(84,178,245,0.72);\">]</span></span>"
+                            textFormat: Text.RichText
+                            font.family: lyricsEditorGroup.effectiveLyricsFontFamily
+                            font.pixelSize: lyricsEditorGroup.effectiveLyricsFontSize
+                        }
+                        Text {
+                            text: "<span style=\"color: #EAECEF;\">Amazing grace</span><span style=\"color: #D19A66;\">,</span><span style=\"color: #EAECEF;\"> how sweet the sound</span>"
+                            textFormat: Text.RichText
+                            font.family: lyricsEditorGroup.effectiveLyricsFontFamily
+                            font.pixelSize: lyricsEditorGroup.effectiveLyricsFontSize
+                        }
+                        Text {
+                            text: "<span style=\"color: #EAECEF;\">That saved a wretch like me </span><span style=\"color: #8BB8E8; font-style: italic;\">(Oh yeah)</span>"
+                            textFormat: Text.RichText
+                            font.family: lyricsEditorGroup.effectiveLyricsFontFamily
+                            font.pixelSize: lyricsEditorGroup.effectiveLyricsFontSize
+                        }
+                    }
+                }
+            }
+        }
+
+        Label {
             text: "Component Colors";
             font.bold: true;
             color: palette.highlight;

@@ -155,6 +155,11 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     qmlRegisterSingletonInstance("com.company.SettingsManager", 1, 0, "SettingsManager", m_settingsManager);
 
     // Lyrics Editor View Model wiring
+    m_lyricsModel->setComponentColorResolver([this](const QString& name, const QColor& fallback) {
+        return getComponentColor(name, fallback);
+    });
+    QObject::connect(m_settingsManager, &SettingsManager::lyricsColorChanged,
+                     m_lyricsModel, &LyricsEditorViewModel::rehighlightLyrics);
     QObject::connect(m_lyricsModel, &LyricsEditorViewModel::deckSaved, m_showModel, &ShowViewModel::reloadDeck);
 
     // Show View Model active deck -> SlideDeck/Arrangement Model wiring
@@ -273,4 +278,20 @@ QString AppContext::formatShortcut(const QString& sequence) const {
 
 QString AppContext::fixedFontFamily() const {
     return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+}
+
+QStringList AppContext::monospaceFontFamilies() const {
+    QStringList result;
+    const QString defaultFixed = fixedFontFamily();
+    const QStringList allFamilies = QFontDatabase::families();
+    for (const QString& family : allFamilies) {
+        if (QFontDatabase::isFixedPitch(family)) {
+            result.append(family);
+        }
+    }
+    if (!defaultFixed.isEmpty() && !result.contains(defaultFixed)) {
+        result.append(defaultFixed);
+    }
+    result.sort(Qt::CaseInsensitive);
+    return result;
 }
