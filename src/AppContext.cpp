@@ -202,23 +202,21 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
         }
     });
 
-    // Sync transition settings from ShowViewModel to DisplayEngine
-    QObject::connect(m_showModel, &ShowViewModel::defaultTransitionTypeChanged, m_displayEngine, [this]() {
-        m_displayEngine->setTransitionType(m_showModel->defaultTransitionType());
+    // Sync app-wide transition settings from SettingsManager to DisplayEngine
+    QObject::connect(m_settingsManager, &SettingsManager::transitionTypeChanged, m_displayEngine, [this]() {
+        m_displayEngine->setTransitionType(m_settingsManager->transitionType());
     });
-    QObject::connect(m_showModel, &ShowViewModel::defaultTransitionDurationMsChanged, m_displayEngine, [this]() {
-        m_displayEngine->setTransitionDurationMs(m_showModel->defaultTransitionDurationMs());
+    QObject::connect(m_settingsManager, &SettingsManager::transitionDurationMsChanged, m_displayEngine, [this]() {
+        m_displayEngine->setTransitionDurationMs(m_settingsManager->transitionDurationMs());
     });
-    
-    // Safety sync: Ensure transition settings are correctly synced whenever a show is loaded or activated
-    QObject::connect(m_showModel, &ShowViewModel::activeIndexChanged, m_displayEngine, [this]() {
-        m_displayEngine->setTransitionType(m_showModel->defaultTransitionType());
-        m_displayEngine->setTransitionDurationMs(m_showModel->defaultTransitionDurationMs());
+    QObject::connect(m_settingsManager, &SettingsManager::settingsLoaded, m_displayEngine, [this]() {
+        m_displayEngine->setTransitionType(m_settingsManager->transitionType());
+        m_displayEngine->setTransitionDurationMs(m_settingsManager->transitionDurationMs());
     });
 
     // Set initial transition values
-    m_displayEngine->setTransitionType(m_showModel->defaultTransitionType());
-    m_displayEngine->setTransitionDurationMs(m_showModel->defaultTransitionDurationMs());
+    m_displayEngine->setTransitionType(m_settingsManager->transitionType());
+    m_displayEngine->setTransitionDurationMs(m_settingsManager->transitionDurationMs());
 
     // Push initial slides
     m_displayEngine->setSlidesContent(m_slideDeckModel->toSlideDataList());

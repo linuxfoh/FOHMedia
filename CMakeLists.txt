@@ -10,6 +10,11 @@ if (WIN32 AND EXISTS "C:/Qt/6.10.3/msvc2022_64")
     list(APPEND CMAKE_PREFIX_PATH "C:/Qt/6.10.3/msvc2022_64")
 endif()
 
+# Set Qt prefix path for Linux (/opt/Qt installation)
+if (UNIX AND NOT APPLE AND EXISTS "/opt/Qt/6.10.3/gcc_64")
+    list(PREPEND CMAKE_PREFIX_PATH "/opt/Qt/6.10.3/gcc_64")
+endif()
+
 # Set Qt and dependency prefix paths for macOS
 if (APPLE)
     if (EXISTS "$ENV{HOME}/Qt/6.10.3/macos")
@@ -42,7 +47,7 @@ set(CMAKE_AUTORCC ON)
 # SDL2 removed. Qt QML Windows are used for live display output.
 
 # Find Qt6 (fall back to Qt5 if needed)
-find_package(Qt6 REQUIRED COMPONENTS Widgets Test Qml Quick Multimedia QuickControls2 GuiPrivate Network)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Test Qml Quick Multimedia QuickControls2 GuiPrivate Network ShaderTools)
 enable_testing()
 
 if(UNIX AND NOT APPLE)
@@ -287,6 +292,12 @@ qt_add_qml_module(FOHMedia
         qml/qtquickcontrols2.conf
 )
 
+qt6_add_shaders(FOHMedia "fohmedia_shaders"
+    PREFIX "/fohmedia"
+    FILES
+        shaders/cross_dissolve.frag
+)
+
 # Copy the resource files after compilation
 if (APPLE)
     add_custom_command(TARGET FOHMedia POST_BUILD
@@ -368,6 +379,11 @@ endif()
 # --- Testing ---
 add_executable(FOHMedia_GUITest tests/GUITests.cpp)
 target_link_libraries(FOHMedia_GUITest PRIVATE fohmedia_core Qt6::Test)
+qt6_add_shaders(FOHMedia_GUITest "fohmedia_test_shaders"
+    PREFIX "/fohmedia"
+    FILES
+        shaders/cross_dissolve.frag
+)
 add_test(NAME GUITests COMMAND FOHMedia_GUITest)
 
 # add_executable(test_engine sandbox/test_engine.cpp)

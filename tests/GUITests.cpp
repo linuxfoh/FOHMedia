@@ -37,6 +37,13 @@
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlComponent>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QQuickRenderControl>
+#include <QQuickRenderTarget>
+#include <QStandardPaths>
+#include "../inc/MediaImageProvider.h"
 #include <QTcpServer>
 #include <QSslSocket>
 #include <QSslCertificate>
@@ -47,10 +54,6 @@
 #if defined(Q_OS_MACOS)
 #include <IOSurface/IOSurface.h>
 #elif defined(Q_OS_WIN)
-#include <QQuickRenderControl>
-#include <QQuickRenderTarget>
-#include <QQuickWindow>
-#include <QQmlComponent>
 #include <rhi/qrhi_platform.h>
 #include <windows.h>
 #include <d3d11.h>
@@ -2409,6 +2412,332 @@ private slots:
         QCOMPARE(StageProtocol::toCssColor(QColor(255, 0, 128, 255)), QString("rgba(255, 0, 128, 1.0000)"));
         QVERIFY(StageProtocol::isBuiltinOrGenericFont("Arial"));
         QVERIFY(!StageProtocol::isBuiltinOrGenericFont("CustomTestFont"));
+    }
+
+    void testAudienceDissolveTransitionAndGpuPipeline() {
+        // 1. App-wide SettingsManager transition persistence & duration auto-logic
+        // Back up existing settings.json so tests never clobber user preferences.
+        const QString settingsPath = QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation))
+                                         .absoluteFilePath(QStringLiteral("settings.json"));
+        QByteArray originalSettingsBytes;
+        bool hadOriginalSettings = false;
+        {
+            QFile orig(settingsPath);
+            if (orig.open(QIODevice::ReadOnly)) {
+                originalSettingsBytes = orig.readAll();
+                hadOriginalSettings = true;
+            }
+        }
+        auto restoreSettings = qScopeGuard([&]() {
+            if (hadOriginalSettings) {
+                QFile out(settingsPath);
+                if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    out.write(originalSettingsBytes);
+                }
+            } else {
+                QFile::remove(settingsPath);
+            }
+        });
+
+        {
+            SettingsManager sm;
+            QCOMPARE(sm.transitionType(), QString("Cut"));
+            QCOMPARE(sm.transitionDurationMs(), 0);
+
+            // Selecting Dissolve while duration is 0 ms auto-bumps to 500 ms
+            sm.selectTransitionType(QStringLiteral("Dissolve"));
+            QCOMPARE(sm.transitionType(), QString("Dissolve"));
+            QCOMPARE(sm.transitionDurationMs(), 500);
+
+            // Custom duration is preserved when switching between non-Cut transitions
+            sm.setTransitionDurationMs(1200);
+            sm.selectTransitionType(QStringLiteral("Fade"));
+            QCOMPARE(sm.transitionType(), QString("Fade"));
+            QCOMPARE(sm.transitionDurationMs(), 1200);
+
+            // Selecting Cut automatically resets duration to 0 ms
+            sm.selectTransitionType(QStringLiteral("Cut"));
+            QCOMPARE(sm.transitionType(), QString("Cut"));
+            QCOMPARE(sm.transitionDurationMs(), 0);
+
+            // Selecting Dissolve again from 0 ms auto-bumps back to 500 ms
+            sm.selectTransitionType(QStringLiteral("Dissolve"));
+            QCOMPARE(sm.transitionType(), QString("Dissolve"));
+            QCOMPARE(sm.transitionDurationMs(), 500);
+
+            // Verify app-wide persistence across reload
+            SettingsManager smReloaded;
+            smReloaded.loadSettings();
+            QCOMPARE(smReloaded.transitionType(), QString("Dissolve"));
+            QCOMPARE(smReloaded.transitionDurationMs(), 500);
+        }
+
+        // 2. Verify SettingsView.qml & Main.qml bindings
+        {
+            QFile settingsQml(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SettingsView.qml");
+            QVERIFY(settingsQml.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString content = QString::fromUtf8(settingsQml.readAll());
+            QVERIFY(content.contains("\"Dissolve\""));
+            QVERIFY(content.contains("AppContext.settingsManager.transitionType"));
+            QVERIFY(content.contains("AppContext.settingsManager.selectTransitionType(currentValue)"));
+            QVERIFY(content.contains("AppContext.settingsManager.transitionDurationMs"));
+
+            QFile mainQml(QString(QT_TESTCASE_SOURCEDIR) + "/qml/Main.qml");
+            QVERIFY(mainQml.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString mainContent = QString::fromUtf8(mainQml.readAll());
+            QVERIFY(mainContent.contains("value: AppContext.settingsManager.transitionType"));
+            QVERIFY(mainContent.contains("value: AppContext.settingsManager.transitionDurationMs"));
+        }
+
+        // 3. Real GPU RHI + compiled cross_dissolve.frag.qsb + render-thread Animators via QQuickRenderControl
+        //    (exercises the exact same headless RHI pipeline used by VirtualDisplayOutput)
+        const int kW = 320;
+        const int kH = 180;
+        QQuickRenderControl renderControl;
+        QQuickWindow quickWindow(&renderControl);
+        quickWindow.setColor(QColor(0, 0, 0, 0));
+        quickWindow.setGeometry(0, 0, kW, kH);
+        if (!renderControl.initialize()) {
+            QSKIP("Headless QQuickRenderControl RHI backend unavailable in this environment");
+        }
+
+        QRhi* rhi = renderControl.rhi();
+        QVERIFY(rhi != nullptr);
+
+        std::unique_ptr<QRhiTexture> colorTex(rhi->newTexture(
+            QRhiTexture::RGBA8, QSize(kW, kH), 1,
+            QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        QVERIFY(colorTex->create());
+        std::unique_ptr<QRhiRenderBuffer> dsBuf(rhi->newRenderBuffer(
+            QRhiRenderBuffer::DepthStencil, QSize(kW, kH), 1));
+        QVERIFY(dsBuf->create());
+        QRhiTextureRenderTargetDescription rtDesc(QRhiColorAttachment(colorTex.get()));
+        rtDesc.setDepthStencilBuffer(dsBuf.get());
+        std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget(rtDesc));
+        std::unique_ptr<QRhiRenderPassDescriptor> rp(rt->newCompatibleRenderPassDescriptor());
+        rt->setRenderPassDescriptor(rp.get());
+        QVERIFY(rt->create());
+        QQuickRenderTarget qrt = QQuickRenderTarget::fromRhiRenderTarget(rt.get());
+        if (rhi->isYUpInFramebuffer()) {
+            qrt.setMirrorVertically(true);
+        }
+        quickWindow.setRenderTarget(qrt);
+
+        auto renderFrameWithReadback = [&](QImage* outImg = nullptr) {
+            renderControl.polishItems();
+            renderControl.beginFrame();
+            renderControl.sync();
+            renderControl.render();
+            QRhiReadbackResult rb;
+            if (outImg) {
+                QRhiResourceUpdateBatch* batch = rhi->nextResourceUpdateBatch();
+                batch->readBackTexture(QRhiReadbackDescription(colorTex.get()), &rb);
+                renderControl.commandBuffer()->resourceUpdate(batch);
+            }
+            renderControl.endFrame();
+            if (outImg && !rb.data.isEmpty()) {
+                *outImg = QImage(reinterpret_cast<const uchar*>(rb.data.constData()),
+                                 rb.pixelSize.width(), rb.pixelSize.height(),
+                                 rb.pixelSize.width() * 4, QImage::Format_RGBA8888_Premultiplied).copy();
+            }
+        };
+
+        // 3a. Pixel-level verification of qrc:/fohmedia/shaders/cross_dissolve.frag.qsb
+        //     Verify exact smooth premultiplied linear blend (0% dip to black/background, zero blockiness)
+        {
+            QQmlEngine shaderEngine;
+            QQmlComponent shaderComp(&shaderEngine);
+            shaderComp.setData(
+                "import QtQuick\n"
+                "Item {\n"
+                "    width: 320; height: 180\n"
+                "    Rectangle { id: rectOut; anchors.fill: parent; color: \"#ff0000\" }\n"
+                "    Rectangle { id: rectIn;  anchors.fill: parent; color: \"#0000ff\" }\n"
+                "    ShaderEffectSource { id: srcOut; anchors.fill: parent; sourceItem: rectOut; hideSource: true; visible: false }\n"
+                "    ShaderEffectSource { id: srcIn;  anchors.fill: parent; sourceItem: rectIn;  hideSource: true; visible: false }\n"
+                "    ShaderEffect {\n"
+                "        id: fx\n"
+                "        objectName: \"fx\"\n"
+                "        anchors.fill: parent\n"
+                "        property variant sourceOut: srcOut\n"
+                "        property variant sourceIn: srcIn\n"
+                "        property real progress: 0.5\n"
+                "        fragmentShader: \"qrc:/fohmedia/shaders/cross_dissolve.frag.qsb\"\n"
+                "    }\n"
+                "}\n",
+                QUrl());
+            QVERIFY2(!shaderComp.isError(), qPrintable(shaderComp.errorString()));
+            std::unique_ptr<QQuickItem> shaderRoot(qobject_cast<QQuickItem*>(shaderComp.create()));
+            QVERIFY(shaderRoot != nullptr);
+            shaderRoot->setParentItem(quickWindow.contentItem());
+
+            QImage midpointImg;
+            renderFrameWithReadback(&midpointImg);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+            renderFrameWithReadback(&midpointImg);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+            QObject* fx = shaderRoot->findChild<QObject*>("fx");
+            QVERIFY(fx != nullptr);
+            QVERIFY2(fx->property("status").toInt() == 0, // ShaderEffect.Compiled == 0
+                     qPrintable(QString("Shader status=%1 log=%2").arg(fx->property("status").toInt()).arg(fx->property("log").toString())));
+            QVERIFY(!midpointImg.isNull());
+
+            // Check multiple pixels across the frame: all must be smooth uniform (128, 0, 128, 255)
+            // with 100% alpha (0% dip to black/background) and zero blocky variation.
+            const QList<QPoint> samplePts = { {10, 10}, {80, 45}, {160, 90}, {240, 135}, {310, 170} };
+            for (const QPoint& pt : samplePts) {
+                const QColor px = midpointImg.pixelColor(pt);
+                QVERIFY2(qAbs(px.red() - 128) <= 2, qPrintable(QString("Unexpected R=%1 at (%2,%3)").arg(px.red()).arg(pt.x()).arg(pt.y())));
+                QVERIFY2(px.green() <= 1, qPrintable(QString("Unexpected G=%1").arg(px.green())));
+                QVERIFY2(qAbs(px.blue() - 128) <= 2, qPrintable(QString("Unexpected B=%1").arg(px.blue())));
+                QCOMPARE(px.alpha(), 255);
+            }
+        }
+
+        // 3b. Full LiveOutputWindow.qml GPU transition pipeline test
+        {
+            QQmlEngine qmlEngine;
+            qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
+            AppContext appCtx(&qmlEngine);
+            qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterType(QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"),
+                            "fohmedia", 0, 5, "SlidePreview");
+            qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+            qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+            const QUrl liveUrl = QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LiveOutputWindow.qml");
+            QQmlComponent comp(&qmlEngine, liveUrl);
+            QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+
+            std::unique_ptr<QQuickItem> rootItem(qobject_cast<QQuickItem*>(comp.create(qmlEngine.rootContext())));
+            QVERIFY(rootItem != nullptr);
+            rootItem->setParentItem(quickWindow.contentItem());
+            rootItem->setWidth(kW);
+            rootItem->setHeight(kH);
+            rootItem->setProperty("isStage", false);
+            rootItem->setProperty("transitionType", QStringLiteral("Dissolve"));
+            rootItem->setProperty("transitionDurationMs", 120);
+
+            QQuickItem* layerA = rootItem->findChild<QQuickItem*>("slideLayerA");
+            QQuickItem* layerB = rootItem->findChild<QQuickItem*>("slideLayerB");
+            QQuickItem* dissolveFx = rootItem->findChild<QQuickItem*>("dissolveEffect");
+            QObject* dissolveShaderAnim = rootItem->findChild<QObject*>("dissolveShaderAnim");
+            QObject* fadeAnim = rootItem->findChild<QObject*>("fadeAnim");
+            QObject* slideXAnim = rootItem->findChild<QObject*>("slideXAnim");
+            QVERIFY(layerA && layerB && dissolveFx && dissolveShaderAnim && fadeAnim && slideXAnim);
+
+            auto pumpUntilDone = [&](auto predicate, int maxMs = 2000) {
+                QElapsedTimer timer;
+                timer.start();
+                while (!predicate() && timer.elapsed() < maxMs) {
+                    renderFrameWithReadback();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                    QTest::qWait(16);
+                }
+                renderFrameWithReadback();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+            };
+
+            // Initial slide 0
+            rootItem->setProperty("layoutName", QStringLiteral("Default"));
+            rootItem->setProperty("slideText", QStringLiteral("Slide One"));
+            rootItem->setProperty("currentSlideIndex", 0);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            renderFrameWithReadback();
+            QCOMPARE(layerA->property("slideText").toString(), QString("Slide One"));
+            QVERIFY(layerA->isVisible());
+            QVERIFY(!layerB->isVisible());
+            QCOMPARE(rootItem->property("dissolving").toBool(), false);
+
+            // Cross-Dissolve to Slide 1 -> single-pass GPU ShaderEffect + UniformAnimator
+            rootItem->setProperty("slideText", QStringLiteral("Slide Two"));
+            rootItem->setProperty("currentSlideIndex", 1);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            QCOMPARE(rootItem->property("dissolving").toBool(), true);
+            QCOMPARE(rootItem->property("useShaderDissolve").toBool(), true);
+            QCOMPARE(layerA->property("slideText").toString(), QString("Slide One"));
+            QCOMPARE(layerB->property("slideText").toString(), QString("Slide Two"));
+            QVERIFY(layerA->isVisible());
+            QVERIFY(layerB->isVisible());
+            QVERIFY(dissolveFx->isVisible());
+
+            // Verify dissolveEffect actively renders blended pixels on the GPU while both
+            // source layers have hideSource == true (no shader error, non-empty GPU output).
+            int maxMidDissolveNonBlack = 0;
+            QElapsedTimer dissolveTimer;
+            dissolveTimer.start();
+            while (rootItem->property("dissolving").toBool() && dissolveTimer.elapsed() < 2000) {
+                QImage frameImg;
+                renderFrameWithReadback(&frameImg);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                if (!frameImg.isNull()) {
+                    int nonBlack = 0;
+                    for (int y = 0; y < frameImg.height(); y += 2) {
+                        for (int x = 0; x < frameImg.width(); x += 2) {
+                            const QColor c = frameImg.pixelColor(x, y);
+                            if (c.red() > 10 || c.green() > 10 || c.blue() > 10) nonBlack++;
+                        }
+                    }
+                    if (nonBlack > maxMidDissolveNonBlack) {
+                        maxMidDissolveNonBlack = nonBlack;
+                    }
+                }
+                QTest::qWait(16);
+            }
+            QVERIFY2(dissolveFx->property("status").toInt() != 2,
+                     qPrintable(QString("LiveOutputWindow shader error: %1").arg(dissolveFx->property("log").toString())));
+            QVERIFY2(maxMidDissolveNonBlack > 0, "Expected GPU ShaderEffect to render visible cross-dissolved pixels");
+
+            QCOMPARE(rootItem->property("dissolving").toBool(), false);
+            QCOMPARE(rootItem->property("displayedSlideText").toString(), QString("Slide Two"));
+            QVERIFY(layerB->isVisible());
+            QCOMPARE(layerB->opacity(), 1.0);
+            QVERIFY(!layerA->isVisible());
+            QCOMPARE(layerA->property("slideText").toString(), QString(""));
+
+            // Rapid mid-dissolve interruption: Slide 2 -> immediately Slide 3
+            rootItem->setProperty("slideText", QStringLiteral("Slide Three"));
+            rootItem->setProperty("currentSlideIndex", 2);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            renderFrameWithReadback();
+            QCOMPARE(rootItem->property("dissolving").toBool(), true);
+
+            rootItem->setProperty("slideText", QStringLiteral("Slide Four"));
+            rootItem->setProperty("currentSlideIndex", 3);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            pumpUntilDone([&]() { return !rootItem->property("dissolving").toBool(); });
+            QCOMPARE(rootItem->property("dissolving").toBool(), false);
+            QCOMPARE(rootItem->property("displayedSlideText").toString(), QString("Slide Four"));
+
+            // Stage display must bypass Dissolve completely (instant cut)
+            rootItem->setProperty("isStage", true);
+            rootItem->setProperty("slideText", QStringLiteral("Stage Instant"));
+            rootItem->setProperty("currentSlideIndex", 4);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            QCOMPARE(rootItem->property("dissolving").toBool(), false);
+            QCOMPARE(rootItem->property("displayedSlideText").toString(), QString("Stage Instant"));
+
+            // Fade via render-thread OpacityAnimator
+            rootItem->setProperty("isStage", false);
+            rootItem->setProperty("transitionType", QStringLiteral("Fade"));
+            rootItem->setProperty("slideText", QStringLiteral("After Fade"));
+            rootItem->setProperty("currentSlideIndex", 5);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            QCOMPARE(fadeAnim->property("running").toBool(), true);
+            pumpUntilDone([&]() { return !fadeAnim->property("running").toBool(); });
+            QCOMPARE(fadeAnim->property("running").toBool(), false);
+            QCOMPARE(rootItem->property("displayedSlideText").toString(), QString("After Fade"));
+
+            // Slide Left via render-thread XAnimator
+            rootItem->setProperty("transitionType", QStringLiteral("Slide Left"));
+            rootItem->setProperty("slideText", QStringLiteral("After Slide"));
+            rootItem->setProperty("currentSlideIndex", 6);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            QCOMPARE(slideXAnim->property("running").toBool(), true);
+            pumpUntilDone([&]() { return !slideXAnim->property("running").toBool(); });
+            QCOMPARE(slideXAnim->property("running").toBool(), false);
+            QCOMPARE(rootItem->property("displayedSlideText").toString(), QString("After Slide"));
+        }
     }
 };
 

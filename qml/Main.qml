@@ -402,13 +402,13 @@ ApplicationWindow {
     Binding {
         target: AppContext.displayEngine
         property: "transitionType"
-        value: AppContext.showModel.defaultTransitionType
+        value: AppContext.settingsManager.transitionType
     }
 
     Binding {
         target: AppContext.displayEngine
         property: "transitionDurationMs"
-        value: AppContext.showModel.defaultTransitionDurationMs
+        value: AppContext.settingsManager.transitionDurationMs
     }
 
     StackView {

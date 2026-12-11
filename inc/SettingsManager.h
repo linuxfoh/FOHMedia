@@ -11,6 +11,8 @@ class SettingsManager : public QObject {
     Q_OBJECT
     
     Q_PROPERTY(int globalTransition READ globalTransition WRITE setGlobalTransition NOTIFY globalTransitionChanged)
+    Q_PROPERTY(QString transitionType READ transitionType WRITE setTransitionType NOTIFY transitionTypeChanged)
+    Q_PROPERTY(int transitionDurationMs READ transitionDurationMs WRITE setTransitionDurationMs NOTIFY transitionDurationMsChanged)
     Q_PROPERTY(int practiceDelayMs READ practiceDelayMs WRITE setPracticeDelayMs NOTIFY practiceDelayMsChanged)
     Q_PROPERTY(QJsonArray screensJson READ screensJson WRITE setScreensJson NOTIFY screensJsonChanged)
     Q_PROPERTY(QVariantList activeControllers READ activeControllers WRITE setActiveControllers NOTIFY activeControllersChanged)
@@ -53,6 +55,16 @@ public:
 
     int globalTransition() const { return m_globalTransition; }
     void setGlobalTransition(int transition);
+
+    QString transitionType() const { return m_transitionType; }
+    void setTransitionType(const QString& type);
+
+    int transitionDurationMs() const { return m_transitionDurationMs; }
+    void setTransitionDurationMs(int ms);
+
+    /// Updates transitionType and applies duration auto-rules:
+    /// Cut -> 0 ms; non-Cut while duration is 0 ms -> 500 ms (otherwise preserves duration).
+    Q_INVOKABLE void selectTransitionType(const QString& type);
 
     int practiceDelayMs() const { return m_practiceDelayMs; }
     void setPracticeDelayMs(int ms);
@@ -151,6 +163,8 @@ public:
 
 signals:
     void globalTransitionChanged();
+    void transitionTypeChanged();
+    void transitionDurationMsChanged();
     void practiceDelayMsChanged();
     void screensJsonChanged();
     void activeControllersChanged();
@@ -172,7 +186,9 @@ private:
     QString getSettingsFilePath() const;
     void applyDefaults();
 
-    int m_globalTransition = 0; // Default transition (e.g. Cut)
+    int m_globalTransition = 0; // Legacy transition index
+    QString m_transitionType = QStringLiteral("Cut");
+    int m_transitionDurationMs = 0;
     int m_practiceDelayMs = 273; // Audience practice latency delay (ms)
     QJsonArray m_screensJson;
     bool m_disableHwVideo = false;

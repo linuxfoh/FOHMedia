@@ -165,11 +165,14 @@ Item {
                 ComboBox {
                     id: transitionTypeCombo
                     Layout.fillWidth: true
-                    model: ["Cut", "Fade", "Slide Left", "Slide Right", "Slide Up", "Slide Down"]
-                    currentIndex: model.indexOf(AppContext.showModel.defaultTransitionType)
-                    
+                    model: ["Cut", "Dissolve", "Fade", "Slide Left", "Slide Right", "Slide Up", "Slide Down"]
+                    currentIndex: {
+                        let idx = model.indexOf(AppContext.settingsManager.transitionType)
+                        return idx >= 0 ? idx : 0
+                    }
+
                     onActivated: {
-                        AppContext.showModel.defaultTransitionType = currentValue
+                        AppContext.settingsManager.selectTransitionType(currentValue)
                     }
                 }
 
@@ -179,20 +182,20 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    
+
                     Slider {
                         id: transitionDurationSlider
                         Layout.fillWidth: true
                         from: 0
                         to: 3000
                         stepSize: 100
-                        value: AppContext.showModel.defaultTransitionDurationMs
-                        
+                        value: AppContext.settingsManager.transitionDurationMs
+
                         onMoved: {
-                            AppContext.showModel.defaultTransitionDurationMs = value
+                            AppContext.settingsManager.transitionDurationMs = Math.round(value)
                         }
                     }
-                    
+
                     Label {
                         text: Math.round(transitionDurationSlider.value) + " ms"
                         Layout.minimumWidth: 60

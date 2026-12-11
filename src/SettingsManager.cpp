@@ -25,6 +25,8 @@ QString SettingsManager::getSettingsFilePath() const {
 
 void SettingsManager::applyDefaults() {
     m_globalTransition = 0;
+    m_transitionType = QStringLiteral("Cut");
+    m_transitionDurationMs = 0;
     m_practiceDelayMs = 273;
     m_screensJson = QJsonArray();
     m_disableHwVideo = false;
@@ -111,6 +113,12 @@ void SettingsManager::loadSettings() {
         if (root.contains("lyricsEditorFontSize")) {
             setLyricsEditorFontSize(root["lyricsEditorFontSize"].toInt(0));
         }
+        if (root.contains("transitionType") && root["transitionType"].isString()) {
+            setTransitionType(root["transitionType"].toString());
+        }
+        if (root.contains("transitionDurationMs")) {
+            setTransitionDurationMs(root["transitionDurationMs"].toInt(0));
+        }
         if (root.contains("leaderNames") && root["leaderNames"].isArray()) {
             QStringList names;
             QJsonArray arr = root["leaderNames"].toArray();
@@ -166,6 +174,8 @@ void SettingsManager::saveSettings() {
 
     QJsonObject root;
     root["globalTransition"] = m_globalTransition;
+    root["transitionType"] = m_transitionType;
+    root["transitionDurationMs"] = m_transitionDurationMs;
     root["practiceDelayMs"] = m_practiceDelayMs;
     root["screens"] = m_screensJson;
     root["disableHwVideo"] = m_disableHwVideo;
@@ -217,6 +227,36 @@ void SettingsManager::setGlobalTransition(int transition) {
         m_globalTransition = transition;
         emit globalTransitionChanged();
         saveSettings();
+    }
+}
+
+void SettingsManager::setTransitionType(const QString& type) {
+    const QString trimmed = type.trimmed();
+    const QString effective = trimmed.isEmpty() ? QStringLiteral("Cut") : trimmed;
+    if (m_transitionType != effective) {
+        m_transitionType = effective;
+        emit transitionTypeChanged();
+        saveSettings();
+    }
+}
+
+void SettingsManager::setTransitionDurationMs(int ms) {
+    const int clamped = qBound(0, ms, 3000);
+    if (m_transitionDurationMs != clamped) {
+        m_transitionDurationMs = clamped;
+        emit transitionDurationMsChanged();
+        saveSettings();
+    }
+}
+
+void SettingsManager::selectTransitionType(const QString& type) {
+    const QString trimmed = type.trimmed();
+    const QString effective = trimmed.isEmpty() ? QStringLiteral("Cut") : trimmed;
+    setTransitionType(effective);
+    if (effective == QLatin1String("Cut")) {
+        setTransitionDurationMs(0);
+    } else if (m_transitionDurationMs <= 0) {
+        setTransitionDurationMs(500);
     }
 }
 

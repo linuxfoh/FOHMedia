@@ -88,15 +88,72 @@ Rectangle {
         return isColorTransparent(layoutProps.backgroundColor)
     }
 
-    // The text/layout currently painted on the animated layer. These are updated
-    // at the mid-point of a transition (once the outgoing slide is fully hidden)
-    // so that the next slide's text NEVER appears on top of the current slide.
+    // The text/layout currently displayed on the active audience layer.
+    // Kept in sync with DisplayEngine's audienceAlreadyMatches checks.
     property string displayedLayoutName: layoutName
     property string displayedSlideText: slideText
     property string displayedNextSlideText: nextSlideText
     property string displayedForegroundMedia: foregroundMedia
 
     property int lastSlideIndex: -1
+
+    // Ping-pong layer state for zero-flash GPU cross-dissolve
+    property bool activeIsA: true
+    readonly property Item activeLayer: activeIsA ? slideLayerA : slideLayerB
+    readonly property Item inactiveLayer: activeIsA ? slideLayerB : slideLayerA
+
+    property bool dissolving: false
+    property bool useShaderDissolve: false
+    readonly property bool twoPhaseRunning: fadeAnim.running || slideXAnim.running || slideYAnim.running
+    readonly property bool anyTransitionRunning: dissolving || twoPhaseRunning
+
+    property real slideOutOffset: 0
+    property real slideInStartOffset: 0
+
+    function setLayerContent(layer, layout, text, nextText, fgMedia) {
+        layer.layoutName = layout;
+        layer.slideText = text;
+        layer.nextSlideText = nextText;
+        layer.foregroundMedia = fgMedia;
+    }
+
+    function syncDisplayedFromTarget() {
+        root.displayedLayoutName = root.layoutName;
+        root.displayedSlideText = root.slideText;
+        root.displayedNextSlideText = root.nextSlideText;
+        root.displayedForegroundMedia = root.foregroundMedia;
+    }
+
+    function clearInactiveLayer(layer) {
+        layer.visible = false;
+        layer.opacity = 0.0;
+        layer.x = 0;
+        layer.y = 0;
+        layer.slideText = "";
+        layer.nextSlideText = "";
+        layer.foregroundMedia = "";
+    }
+
+    function stopAllTransitions() {
+        dissolveShaderAnim.stop();
+        dissolveFallbackAnim.stop();
+        fadeAnim.stop();
+        slideXAnim.stop();
+        slideYAnim.stop();
+        root.dissolving = false;
+        root.useShaderDissolve = false;
+    }
+
+    function finishDissolve() {
+        root.dissolving = false;
+        root.useShaderDissolve = false;
+        let currentActive = root.activeLayer;
+        currentActive.opacity = 1.0;
+        currentActive.x = 0;
+        currentActive.y = 0;
+        currentActive.visible = true;
+        clearInactiveLayer(root.inactiveLayer);
+    }
 
     property bool transitionCheckScheduled: false
     function scheduleCheckTransition() {
@@ -113,54 +170,133 @@ Rectangle {
     onCurrentSlideIndexChanged: scheduleCheckTransition()
 
     function checkTransition() {
-        root.transitionCheckScheduled = false
+        root.transitionCheckScheduled = false;
+        let currentActive = root.activeLayer;
+        let currentInactive = root.inactiveLayer;
+
         if (root.lastSlideIndex === -1) {
             root.lastSlideIndex = root.currentSlideIndex;
-            root.displayedSlideText = root.slideText;
-            root.displayedLayoutName = root.layoutName;
-            root.displayedForegroundMedia = root.foregroundMedia;
+            syncDisplayedFromTarget();
+            setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+            currentActive.opacity = 1.0;
+            currentActive.x = 0;
+            currentActive.y = 0;
+            currentActive.visible = true;
+            clearInactiveLayer(currentInactive);
+            return;
+        }
+
+        if (root.currentSlideIndex === root.lastSlideIndex) {
+            // Live Edit: Instant update if not mid-two-phase transition.
+            // During a Dissolve, activeLayer already holds the incoming (current) slide
+            // and ShaderEffectSource.live is true, so edits reflect immediately.
+            if (!root.twoPhaseRunning) {
+                syncDisplayedFromTarget();
+                setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+            }
+            return;
+        }
+
+        // Slide changed
+        root.lastSlideIndex = root.currentSlideIndex;
+
+        // Check for silent shift (identical visual content on audience screen)
+        if (root.displayedSlideText === root.slideText &&
+            root.displayedLayoutName === root.layoutName &&
+            root.displayedForegroundMedia === root.foregroundMedia) {
+            stopAllTransitions();
+            clearInactiveLayer(currentInactive);
+            currentActive.opacity = 1.0;
+            currentActive.x = 0;
+            currentActive.y = 0;
+            currentActive.visible = true;
+            currentActive.nextSlideText = root.nextSlideText;
             root.displayedNextSlideText = root.nextSlideText;
             return;
         }
-        
-        if (root.currentSlideIndex === root.lastSlideIndex) {
-            // Live Edit: Instant update if not transitioning
-            if (!transitionAnim.running) {
-                root.displayedSlideText = root.slideText;
-                root.displayedLayoutName = root.layoutName;
-                root.displayedForegroundMedia = root.foregroundMedia;
-                root.displayedNextSlideText = root.nextSlideText;
+
+        // Cut / no-duration / stage: swap instantly, no animation.
+        if (root.isStage || root.transitionType === "Cut" || root.transitionDurationMs <= 0) {
+            stopAllTransitions();
+            clearInactiveLayer(currentInactive);
+            syncDisplayedFromTarget();
+            setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+            currentActive.opacity = 1.0;
+            currentActive.x = 0;
+            currentActive.y = 0;
+            currentActive.visible = true;
+            return;
+        }
+
+        // True pixel-smooth GPU cross-dissolve (no fade to background)
+        if (root.transitionType === "Dissolve") {
+            stopAllTransitions();
+
+            // Keep the outgoing layer untouched in place (zero text re-layout or async image reload).
+            let outgoing = currentActive;
+            outgoing.x = 0;
+            outgoing.y = 0;
+            outgoing.opacity = 1.0;
+            outgoing.visible = true;
+
+            // Flip ping-pong buffer so the alternate layer becomes the incoming slide on top.
+            root.activeIsA = !root.activeIsA;
+            let incoming = root.activeLayer;
+
+            syncDisplayedFromTarget();
+            setLayerContent(incoming, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+            incoming.x = 0;
+            incoming.y = 0;
+            incoming.visible = true;
+
+            if (dissolveEffect.status !== ShaderEffect.Error) {
+                incoming.opacity = 1.0;
+                dissolveEffect.progress = 0.0;
+                root.useShaderDissolve = true;
+                root.dissolving = true;
+                dissolveShaderAnim.start();
+            } else {
+                // Graceful fallback: render-thread OpacityAnimator cross-dissolve
+                incoming.opacity = 0.0;
+                root.useShaderDissolve = false;
+                root.dissolving = true;
+                fallbackAnimA.from = root.activeIsA ? 0.0 : 1.0;
+                fallbackAnimA.to   = root.activeIsA ? 1.0 : 0.0;
+                fallbackAnimB.from = root.activeIsA ? 1.0 : 0.0;
+                fallbackAnimB.to   = root.activeIsA ? 0.0 : 1.0;
+                dissolveFallbackAnim.start();
             }
+            return;
+        }
+
+        // Two-phase GPU-accelerated transitions (Fade, Slide Left/Right/Up/Down)
+        stopAllTransitions();
+        clearInactiveLayer(currentInactive);
+        currentActive.x = 0;
+        currentActive.y = 0;
+        currentActive.opacity = 1.0;
+        currentActive.visible = true;
+
+        if (root.transitionType === "Fade") {
+            fadeOutAnim.target = currentActive;
+            fadeInAnim.target = currentActive;
+            fadeAnim.start();
+        } else if (root.transitionType === "Slide Left" || root.transitionType === "Slide Right") {
+            root.slideOutOffset = (root.transitionType === "Slide Left") ? -root.width : root.width;
+            root.slideInStartOffset = -root.slideOutOffset;
+            slideOutXAnim.target = currentActive;
+            slideInXAnim.target = currentActive;
+            slideXAnim.start();
+        } else if (root.transitionType === "Slide Up" || root.transitionType === "Slide Down") {
+            root.slideOutOffset = (root.transitionType === "Slide Up") ? -root.height : root.height;
+            root.slideInStartOffset = -root.slideOutOffset;
+            slideOutYAnim.target = currentActive;
+            slideInYAnim.target = currentActive;
+            slideYAnim.start();
         } else {
-            // Slide transition
-            root.lastSlideIndex = root.currentSlideIndex;
-            
-            // Check for silent shift
-            if (root.displayedSlideText === root.slideText && root.displayedLayoutName === root.layoutName && root.displayedForegroundMedia === root.foregroundMedia) {
-                transitionAnim.stop();
-                slideLayer.opacity = 1.0;
-                slideLayer.x = 0;
-                slideLayer.y = 0;
-                root.displayedNextSlideText = root.nextSlideText;
-                return;
-            }
-
-            // Cut / no-duration / stage: swap instantly, no animation.
-            if (root.isStage || root.transitionType === "Cut" || root.transitionDurationMs <= 0) {
-                transitionAnim.stop();
-                slideLayer.opacity = 1.0;
-                slideLayer.x = 0;
-                slideLayer.y = 0;
-                root.displayedLayoutName    = root.layoutName;
-                root.displayedSlideText     = root.slideText;
-                root.displayedNextSlideText = root.nextSlideText;
-                root.displayedForegroundMedia = root.foregroundMedia;
-                return;
-            }
-
-            // Kick off a fresh two-phase transition
-            transitionAnim.stop();
-            transitionAnim.start();
+            // Unknown transition string: fall back cleanly to Cut
+            syncDisplayedFromTarget();
+            setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
         }
     }
 
@@ -225,25 +361,28 @@ Rectangle {
         renderText: false
     }
 
-    // Layer 2: Animated Slide Content (Text only). A SINGLE SlidePreview whose
-    // text is swapped at the mid-point of a two-phase animation. This guarantees
-    // the outgoing text is fully gone before the incoming text becomes visible,
-    // so we never see the next slide's text painted on top of the current one.
+    // Layer 2A & 2B: Ping-pong SlidePreview buffers for animated slide content
+    // (text, foreground media, custom elements). Keeping two buffers eliminates
+    // outgoing re-layout and async image reload flicker during cross-dissolves.
     SlidePreview {
-        id: slideLayer
-        // Don't use anchors.fill here: we need x/y to be free so the slide
-        // transitions can move this layer around.
+        id: slideLayerA
+        objectName: "slideLayerA"
+        // Don't use anchors.fill here: x/y must remain free for Slide transitions.
         x: 0
         y: 0
         width: root.width
         height: root.height
+        z: root.activeIsA ? 2 : 1
+        visible: true
+        opacity: 1.0
 
-        layoutName: root.displayedLayoutName
-        slideText: root.displayedSlideText
-        nextSlideText: root.displayedNextSlideText
+        // GPU #2: Cache slide into a GPU FBO texture during two-phase Fade/Slide.
+        // During shader Dissolve, ShaderEffectSource owns the GPU FBO directly.
+        layer.enabled: root.twoPhaseRunning && root.activeIsA
+        layer.smooth: true
+
         showBackground: false
         globalBackgroundMedia: root.globalBackgroundMedia
-        foregroundMedia: root.displayedForegroundMedia
 
         renderBackground: false
         renderTimers: false
@@ -253,100 +392,216 @@ Rectangle {
         textRenderType: TextEdit.QtRendering
     }
 
-    // Two-phase transition:
-    //  1. Exit the currently-displayed text (fade out / slide off screen).
-    //  2. Swap the displayed text/layout to the new slide's values while invisible/off-screen.
-    //  3. Enter the new text (fade in / slide on screen).
-    SequentialAnimation {
-        id: transitionAnim
+    SlidePreview {
+        id: slideLayerB
+        objectName: "slideLayerB"
+        x: 0
+        y: 0
+        width: root.width
+        height: root.height
+        z: root.activeIsA ? 1 : 2
+        visible: false
+        opacity: 0.0
 
-        // ── Phase 1: exit ─────────────────────────────────────────────
-        ParallelAnimation {
-            NumberAnimation {
-                target: slideLayer
-                property: "opacity"
-                to: (root.transitionType === "Fade") ? 0.0 : 1.0
-                duration: (root.transitionType === "Fade") ? Math.max(1, root.transitionDurationMs / 2) : 0
-            }
-            NumberAnimation {
-                target: slideLayer
-                property: "x"
-                to: {
-                    if (root.transitionType === "Slide Left")  return -root.width;
-                    if (root.transitionType === "Slide Right") return  root.width;
-                    return 0;
-                }
-                duration: (root.transitionType === "Slide Left" || root.transitionType === "Slide Right")
-                    ? Math.max(1, root.transitionDurationMs / 2) : 0
-                easing.type: Easing.InCubic
-            }
-            NumberAnimation {
-                target: slideLayer
-                property: "y"
-                to: {
-                    if (root.transitionType === "Slide Up")   return -root.height;
-                    if (root.transitionType === "Slide Down") return  root.height;
-                    return 0;
-                }
-                duration: (root.transitionType === "Slide Up" || root.transitionType === "Slide Down")
-                    ? Math.max(1, root.transitionDurationMs / 2) : 0
-                easing.type: Easing.InCubic
+        layer.enabled: root.twoPhaseRunning && !root.activeIsA
+        layer.smooth: true
+
+        showBackground: false
+        globalBackgroundMedia: root.globalBackgroundMedia
+
+        renderBackground: false
+        renderTimers: false
+        renderText: true
+
+        quickEditEnabled: false
+        textRenderType: TextEdit.QtRendering
+    }
+
+    // GPU #2: Native physical-pixel GPU FBO texture captures for Dissolve.
+    // Attached only while a shader Dissolve is running (0 VRAM overhead at rest).
+    ShaderEffectSource {
+        id: sourceLayerA
+        objectName: "sourceLayerA"
+        anchors.fill: parent
+        sourceItem: (root.dissolving && root.useShaderDissolve) ? slideLayerA : null
+        live: root.dissolving && root.useShaderDissolve
+        hideSource: root.dissolving && root.useShaderDissolve
+        smooth: true
+        recursive: false
+        visible: false
+    }
+
+    ShaderEffectSource {
+        id: sourceLayerB
+        objectName: "sourceLayerB"
+        anchors.fill: parent
+        sourceItem: (root.dissolving && root.useShaderDissolve) ? slideLayerB : null
+        live: root.dissolving && root.useShaderDissolve
+        hideSource: root.dissolving && root.useShaderDissolve
+        smooth: true
+        recursive: false
+        visible: false
+    }
+
+    // GPU #3: Single-pass pixel-smooth RHI cross-dissolve fragment shader
+    // (0% midpoint dip to background, exact premultiplied alpha).
+    ShaderEffect {
+        id: dissolveEffect
+        objectName: "dissolveEffect"
+        anchors.fill: parent
+        z: 3
+        visible: root.dissolving && root.useShaderDissolve && status !== ShaderEffect.Error
+
+        property variant sourceOut: root.activeIsA ? sourceLayerB : sourceLayerA
+        property variant sourceIn:  root.activeIsA ? sourceLayerA : sourceLayerB
+        property real progress: 0.0
+
+        fragmentShader: "qrc:/fohmedia/shaders/cross_dissolve.frag.qsb"
+
+        onStatusChanged: {
+            if (status === ShaderEffect.Error && root.dissolving && root.useShaderDissolve) {
+                dissolveShaderAnim.stop();
+                root.useShaderDissolve = false;
+                let incoming = root.activeLayer;
+                let outgoing = root.inactiveLayer;
+                outgoing.opacity = 1.0;
+                incoming.opacity = 0.0;
+                fallbackAnimA.from = root.activeIsA ? 0.0 : 1.0;
+                fallbackAnimA.to   = root.activeIsA ? 1.0 : 0.0;
+                fallbackAnimB.from = root.activeIsA ? 1.0 : 0.0;
+                fallbackAnimB.to   = root.activeIsA ? 0.0 : 1.0;
+                dissolveFallbackAnim.start();
             }
         }
+    }
 
-        // ── Phase 2: swap content while the layer is off-screen / invisible ──
+    // GPU #1: Render-thread UniformAnimator for single-pass shader cross-dissolve
+    UniformAnimator {
+        id: dissolveShaderAnim
+        objectName: "dissolveShaderAnim"
+        target: dissolveEffect
+        uniform: "progress"
+        from: 0.0
+        to: 1.0
+        duration: Math.max(1, root.transitionDurationMs)
+        easing.type: Easing.InOutQuad
+        onFinished: root.finishDissolve()
+    }
+
+    // Graceful fallback: render-thread OpacityAnimator cross-dissolve
+    ParallelAnimation {
+        id: dissolveFallbackAnim
+        objectName: "dissolveFallbackAnim"
+
+        OpacityAnimator {
+            id: fallbackAnimA
+            target: slideLayerA
+            duration: Math.max(1, root.transitionDurationMs)
+            easing.type: Easing.InOutQuad
+        }
+        OpacityAnimator {
+            id: fallbackAnimB
+            target: slideLayerB
+            duration: Math.max(1, root.transitionDurationMs)
+            easing.type: Easing.InOutQuad
+        }
+        onFinished: root.finishDissolve()
+    }
+
+    // GPU #1: Two-phase Fade (dip to background) via render-thread OpacityAnimator
+    SequentialAnimation {
+        id: fadeAnim
+        objectName: "fadeAnim"
+
+        OpacityAnimator {
+            id: fadeOutAnim
+            target: slideLayerA
+            from: 1.0
+            to: 0.0
+            duration: Math.max(1, root.transitionDurationMs / 2)
+        }
         ScriptAction {
             script: {
-                root.displayedLayoutName    = root.layoutName;
-                root.displayedSlideText     = root.slideText;
-                root.displayedNextSlideText = root.nextSlideText;
-                root.displayedForegroundMedia = root.foregroundMedia;
-
-                // Reposition the (now hidden) layer to the entering start position.
-                if (root.transitionType === "Slide Left") {
-                    slideLayer.x = root.width;
-                    slideLayer.y = 0;
-                } else if (root.transitionType === "Slide Right") {
-                    slideLayer.x = -root.width;
-                    slideLayer.y = 0;
-                } else if (root.transitionType === "Slide Up") {
-                    slideLayer.x = 0;
-                    slideLayer.y = root.height;
-                } else if (root.transitionType === "Slide Down") {
-                    slideLayer.x = 0;
-                    slideLayer.y = -root.height;
-                } else {
-                    // Fade / anything else: stay in place, remain at opacity 0.
-                    slideLayer.x = 0;
-                    slideLayer.y = 0;
-                }
+                let layer = root.activeLayer;
+                root.syncDisplayedFromTarget();
+                root.setLayerContent(layer, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                layer.x = 0;
+                layer.y = 0;
+                layer.opacity = 0.0;
             }
         }
+        OpacityAnimator {
+            id: fadeInAnim
+            target: slideLayerA
+            from: 0.0
+            to: 1.0
+            duration: Math.max(1, root.transitionDurationMs / 2)
+        }
+    }
 
-        // ── Phase 3: enter ────────────────────────────────────────────
-        ParallelAnimation {
-            NumberAnimation {
-                target: slideLayer
-                property: "opacity"
-                to: 1.0
-                duration: (root.transitionType === "Fade") ? Math.max(1, root.transitionDurationMs / 2) : 0
+    // GPU #1: Two-phase Horizontal Slide via render-thread XAnimator
+    SequentialAnimation {
+        id: slideXAnim
+        objectName: "slideXAnim"
+
+        XAnimator {
+            id: slideOutXAnim
+            target: slideLayerA
+            from: 0
+            to: root.slideOutOffset
+            duration: Math.max(1, root.transitionDurationMs / 2)
+            easing.type: Easing.InCubic
+        }
+        ScriptAction {
+            script: {
+                let layer = root.activeLayer;
+                root.syncDisplayedFromTarget();
+                root.setLayerContent(layer, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                layer.x = root.slideInStartOffset;
+                layer.y = 0;
+                layer.opacity = 1.0;
             }
-            NumberAnimation {
-                target: slideLayer
-                property: "x"
-                to: 0
-                duration: (root.transitionType === "Slide Left" || root.transitionType === "Slide Right")
-                    ? Math.max(1, root.transitionDurationMs / 2) : 0
-                easing.type: Easing.OutCubic
+        }
+        XAnimator {
+            id: slideInXAnim
+            target: slideLayerA
+            from: root.slideInStartOffset
+            to: 0
+            duration: Math.max(1, root.transitionDurationMs / 2)
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    // GPU #1: Two-phase Vertical Slide via render-thread YAnimator
+    SequentialAnimation {
+        id: slideYAnim
+        objectName: "slideYAnim"
+
+        YAnimator {
+            id: slideOutYAnim
+            target: slideLayerA
+            from: 0
+            to: root.slideOutOffset
+            duration: Math.max(1, root.transitionDurationMs / 2)
+            easing.type: Easing.InCubic
+        }
+        ScriptAction {
+            script: {
+                let layer = root.activeLayer;
+                root.syncDisplayedFromTarget();
+                root.setLayerContent(layer, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                layer.x = 0;
+                layer.y = root.slideInStartOffset;
+                layer.opacity = 1.0;
             }
-            NumberAnimation {
-                target: slideLayer
-                property: "y"
-                to: 0
-                duration: (root.transitionType === "Slide Up" || root.transitionType === "Slide Down")
-                    ? Math.max(1, root.transitionDurationMs / 2) : 0
-                easing.type: Easing.OutCubic
-            }
+        }
+        YAnimator {
+            id: slideInYAnim
+            target: slideLayerA
+            from: root.slideInStartOffset
+            to: 0
+            duration: Math.max(1, root.transitionDurationMs / 2)
+            easing.type: Easing.OutCubic
         }
     }
 }

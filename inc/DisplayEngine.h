@@ -62,7 +62,7 @@ class DisplayEngine : public QObject {
     Q_PROPERTY(QString globalBackgroundMedia READ globalBackgroundMedia WRITE setGlobalBackgroundMedia NOTIFY globalBackgroundMediaChanged)
 
 public:
-    enum class TransitionType { Cut, Fade, SlideLeft, SlideRight, SlideUp, SlideDown };
+    enum class TransitionType { Cut, Dissolve, Fade, SlideLeft, SlideRight, SlideUp, SlideDown };
     Q_ENUM(TransitionType)
 
     explicit DisplayEngine(const DisplayOptions& opts, QObject* parent = nullptr);
