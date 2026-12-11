@@ -131,6 +131,8 @@ add_library(fohmedia_core STATIC
     src/ChromecastDiscovery.cpp
     inc/FontFileResolver.h
     src/FontFileResolver.cpp
+    inc/StageProtocol.h
+    src/StageProtocol.cpp
     inc/ChromecastDisplayOutput.h
     src/ChromecastDisplayOutput.cpp
     inc/ChromecastManager.h

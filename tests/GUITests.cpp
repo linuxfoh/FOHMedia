@@ -32,6 +32,7 @@
 #include "../inc/ChromecastDisplayOutput.h"
 #include "../inc/ChromecastManager.h"
 #include "../inc/WebStageServer.h"
+#include "../inc/StageProtocol.h"
 #include "../inc/TimerManager.h"
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
@@ -2313,6 +2314,101 @@ private slots:
         // Restore original user settings
         sm.setLyricsEditorFontFamily(originalFamily);
         sm.setLyricsEditorFontSize(originalSize);
+    }
+
+    void testStageProtocolSharedHelpersAndZeroCopyFraming() {
+        // 1. CastMessageCodec::frameUtf8Packet must match framePacket byte-for-byte
+        const QByteArray payloadUtf8 = QByteArrayLiteral("{\"type\":\"state\",\"slideText\":\"Hello \\u266a\"}");
+        CastMessage castMsg;
+        castMsg.sourceId = "sender-1";
+        castMsg.destinationId = "receiver-1";
+        castMsg.namespaceName = "urn:x-cast:org.linuxfoh.fohmedia.stage";
+        castMsg.payloadType = CastMessage::PayloadType::String;
+        castMsg.payloadUtf8 = QString::fromUtf8(payloadUtf8);
+        const QByteArray viaQString = CastMessageCodec::framePacket(castMsg);
+        const QByteArray viaUtf8 = CastMessageCodec::frameUtf8Packet(
+            QByteArrayLiteral("sender-1"),
+            QByteArrayLiteral("receiver-1"),
+            QByteArrayLiteral("urn:x-cast:org.linuxfoh.fohmedia.stage"),
+            payloadUtf8);
+        QCOMPARE(viaUtf8, viaQString);
+
+        // 2. StageProtocol::ClockSyncTracker 3-sample min-RTT selection
+        StageProtocol::ClockSyncTracker tracker;
+        tracker.reset();
+        // Sample 1: RTT = 100 ms (host 1000 -> 1100), receiver perfNow = 500
+        const QJsonObject p1 = tracker.beginNextPing(1000);
+        QCOMPARE(p1["seq"].toInt(), 1);
+        QCOMPARE(p1["t0"].toDouble(), 1000.0);
+        QVERIFY(tracker.inFlight);
+        bool accepted = false;
+        QJsonObject ack1;
+        ack1["seq"] = 1;
+        ack1["t0"] = p1["t0"];
+        ack1["castPerfMs"] = 500.0;
+        QVERIFY(!tracker.processAck(ack1, 1100, accepted));
+        QVERIFY(accepted);
+
+        // Stale seq must be rejected
+        QJsonObject staleAck;
+        staleAck["seq"] = 99;
+        staleAck["t0"] = 1000.0;
+        staleAck["castPerfMs"] = 510.0;
+        QVERIFY(!tracker.processAck(staleAck, 1110, accepted));
+        QVERIFY(!accepted);
+
+        // Sample 2: RTT = 10 ms (best! host 2000 -> 2010), receiver perfNow = 1500
+        // Estimated midpoint host time = 2005 => epochAtPerfZero = 2005 - 1500 = 505.0
+        const QJsonObject p2 = tracker.beginNextPing(2000);
+        QCOMPARE(p2["seq"].toInt(), 2);
+        QJsonObject ack2;
+        ack2["seq"] = 2;
+        ack2["t0"] = p2["t0"];
+        ack2["castPerfMs"] = 1500.0;
+        QVERIFY(!tracker.processAck(ack2, 2010, accepted));
+        QVERIFY(accepted);
+
+        // Sample 3: RTT = 80 ms (worse than sample 2), should complete 3 samples but keep sample 2's anchor
+        const QJsonObject p3 = tracker.beginNextPing(3000);
+        QCOMPARE(p3["seq"].toInt(), 3);
+        QJsonObject ack3;
+        ack3["seq"] = 3;
+        ack3["t0"] = p3["t0"];
+        ack3["castPerfMs"] = 2600.0;
+        QVERIFY(tracker.processAck(ack3, 3080, accepted));
+        QVERIFY(accepted);
+        QCOMPARE(tracker.bestRttMs, 10.0);
+        QCOMPARE(tracker.bestEpochAtPerfZero, 505.0);
+        const QJsonObject anchor = tracker.buildAnchorMessage();
+        QCOMPARE(anchor["type"].toString(), QString("clock_anchor"));
+        QCOMPARE(anchor["epochAtPerfZero"].toDouble(), 505.0);
+        QCOMPARE(anchor["rttMs"].toDouble(), 10.0);
+
+        // 3. StageProtocol::buildLayoutPayload pre-serializes once and deduplicates fonts
+        SlideLayout layout;
+        layout.width = 1920;
+        layout.height = 1080;
+        layout.backgroundColor = QColor(10, 20, 30, 255);
+        layout.fontFamily = "CustomTestFont";
+        layout.isBold = true;
+        SlideLayoutTimer timerEl;
+        timerEl.timerId = "clk";
+        timerEl.fontFamily = "CustomTestFont";
+        timerEl.isBold = true;
+        timerEl.isItalic = false;
+        layout.timers.append(timerEl);
+
+        const StageProtocol::LayoutPayload payload = StageProtocol::buildLayoutPayload(layout, "StageDefault", false);
+        QVERIFY(payload.isValid());
+        QCOMPARE(payload.layoutName, QString("StageDefault"));
+        QCOMPARE(payload.requiredFonts.size(), 1);
+        QCOMPARE(payload.requiredFonts.first().family, QString("CustomTestFont"));
+        const QJsonObject parsed = QJsonDocument::fromJson(payload.compactJsonUtf8).object();
+        QCOMPARE(parsed["type"].toString(), QString("layout"));
+        QCOMPARE(parsed["layoutName"].toString(), QString("StageDefault"));
+        QCOMPARE(StageProtocol::toCssColor(QColor(255, 0, 128, 255)), QString("rgba(255, 0, 128, 1.0000)"));
+        QVERIFY(StageProtocol::isBuiltinOrGenericFont("Arial"));
+        QVERIFY(!StageProtocol::isBuiltinOrGenericFont("CustomTestFont"));
     }
 };
 

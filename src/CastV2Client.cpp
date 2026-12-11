@@ -10,7 +10,6 @@
 namespace {
 constexpr int kHeartbeatIntervalMs = 5000;
 constexpr qint64 kHeartbeatTimeoutMs = 15000;
-constexpr int kClockSyncSamplesTarget = 3;
 constexpr int kClockSyncRetryIntervalMs = 450;
 constexpr int kClockSyncMaxRetries = 20;
 constexpr int kPeriodicResyncIntervalMs = 5 * 60 * 1000; // 5 minutes
@@ -24,6 +23,7 @@ CastV2Client::CastV2Client(const QString& host, quint16 port, const QString& app
     , m_port(port == 0 ? 8009 : port)
     , m_appId(appId.trimmed())
     , m_senderId(QStringLiteral("sender-fohmedia-") + QUuid::createUuid().toString(QUuid::Id128).left(8))
+    , m_senderIdUtf8(m_senderId.toUtf8())
 {
     m_receiverBundledFonts.insert(QStringLiteral("bebas neue"));
 
@@ -99,12 +99,14 @@ void CastV2Client::connectToDevice() {
 
     m_launchSent = false;
     m_transportId.clear();
+    m_transportIdUtf8.clear();
     m_sessionId.clear();
     m_readBuffer.clear();
     m_lastInboundMs = QDateTime::currentMSecsSinceEpoch();
 
     m_socket = new QSslSocket(this);
     m_socket->setPeerVerifyMode(QSslSocket::VerifyNone);
+    m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1); // TCP_NODELAY for instant slide delivery
 
     connect(m_socket, &QSslSocket::encrypted, this, &CastV2Client::onEncrypted);
     connect(m_socket, &QIODevice::readyRead, this, &CastV2Client::onReadyRead);
@@ -146,6 +148,7 @@ void CastV2Client::disconnectFromDevice(bool sendStopToReceiver) {
 
     cleanupSocket();
     m_transportId.clear();
+    m_transportIdUtf8.clear();
     m_sessionId.clear();
     m_uploadedFonts.clear();
     m_lastRttMs = -1.0;
@@ -167,32 +170,38 @@ void CastV2Client::cleanupSocket() {
 }
 
 bool CastV2Client::sendStageMessage(const QJsonObject& payload) {
-    if (!m_socket || !m_socket->isEncrypted() || m_transportId.isEmpty()) {
+    return sendStageRawJson(StageProtocol::serializeCompactJson(payload));
+}
+
+bool CastV2Client::sendStageRawJson(const QByteArray& compactJsonUtf8) {
+    if (!m_socket || !m_socket->isEncrypted() || m_transportIdUtf8.isEmpty()) {
         return false;
     }
-    sendJson(m_transportId, QString::fromLatin1(kStageNamespace), payload);
+    static const QByteArray kStageNsUtf8 = QByteArrayLiteral("urn:x-cast:org.fohmedia.stage");
+    sendRawUtf8(m_transportIdUtf8, kStageNsUtf8, compactJsonUtf8);
     return true;
 }
 
 void CastV2Client::sendJson(const QString& destinationId, const QString& namespaceName, const QJsonObject& obj) {
+    sendRawUtf8(destinationId.toUtf8(), namespaceName.toUtf8(), StageProtocol::serializeCompactJson(obj));
+}
+
+void CastV2Client::sendRawUtf8(const QByteArray& destinationIdUtf8,
+                               const QByteArray& namespaceUtf8,
+                               const QByteArray& payloadUtf8) {
     if (!m_socket || !m_socket->isEncrypted()) {
         return;
     }
-    CastMessage msg;
-    msg.protocolVersion = CastMessage::ProtocolVersion::CastV2_1_0;
-    msg.sourceId = m_senderId;
-    msg.destinationId = destinationId;
-    msg.namespaceName = namespaceName;
-    msg.payloadType = CastMessage::PayloadType::String;
-    msg.payloadUtf8 = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-
-    const QByteArray framed = CastMessageCodec::framePacket(msg);
+    const QByteArray framed = CastMessageCodec::frameUtf8Packet(
+        m_senderIdUtf8, destinationIdUtf8, namespaceUtf8, payloadUtf8);
     m_socket->write(framed);
+    m_socket->flush();
 }
 
 void CastV2Client::onEncrypted() {
     if (!m_active || !m_socket) return;
 
+    m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     m_reconnectBackoffMs = 2000;
     m_lastInboundMs = QDateTime::currentMSecsSinceEpoch();
 
@@ -267,6 +276,7 @@ void CastV2Client::handleCastMessage(const CastMessage& msg) {
         if (type == QLatin1String("CLOSE") && !m_transportId.isEmpty() && msg.sourceId == m_transportId) {
             // Receiver application closed; clear transport and re-launch if still active
             m_transportId.clear();
+            m_transportIdUtf8.clear();
             m_sessionId.clear();
             m_uploadedFonts.clear();
             m_launchSent = false;
@@ -325,6 +335,7 @@ void CastV2Client::handleReceiverStatus(const QJsonObject& obj) {
                 m_uploadedFonts.clear();
             }
             m_transportId = foundTransportId;
+            m_transportIdUtf8 = foundTransportId.toUtf8();
             m_sessionId = foundSessionId;
 
             setState(State::ConnectingApp);
@@ -341,6 +352,7 @@ void CastV2Client::handleReceiverStatus(const QJsonObject& obj) {
     // (e.g., TV entered Ambient Mode / screensaver), reset transport and immediately re-launch!
     if (!m_transportId.isEmpty() && m_active) {
         m_transportId.clear();
+        m_transportIdUtf8.clear();
         m_sessionId.clear();
         m_uploadedFonts.clear();
         m_launchSent = false;
@@ -362,11 +374,8 @@ void CastV2Client::handleReceiverStatus(const QJsonObject& obj) {
 }
 
 void CastV2Client::startClockSync() {
-    m_syncSamplesReceived = 0;
+    m_clockSync.reset();
     m_syncRetryAttempts = 0;
-    m_syncSampleInFlight = false;
-    m_bestRttMs = 1e9;
-    m_bestEpochAtPerfZero = 0.0;
 
     if (m_state != State::Ready) {
         setState(State::SyncingClock);
@@ -384,21 +393,14 @@ void CastV2Client::sendNextClockSyncPing() {
         return;
     }
 
-    m_syncSampleInFlight = true;
-    ++m_syncSeq;
-    QJsonObject ping;
-    ping[QStringLiteral("type")] = QStringLiteral("time_sync");
-    ping[QStringLiteral("seq")] = m_syncSeq;
-    ping[QStringLiteral("t0")] = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
-    sendStageMessage(ping);
-
+    sendStageMessage(m_clockSync.beginNextPing(QDateTime::currentMSecsSinceEpoch()));
     m_clockSyncRetryTimer->start(kClockSyncRetryIntervalMs);
 }
 
 void CastV2Client::onClockSyncRetryTimeout() {
     if (!m_active) return;
 
-    if (!m_syncSampleInFlight) {
+    if (!m_clockSync.inFlight) {
         // Initial hello grace timer elapsed without hello -> start pings now
         sendNextClockSyncPing();
         return;
@@ -407,7 +409,7 @@ void CastV2Client::onClockSyncRetryTimeout() {
     ++m_syncRetryAttempts;
     if (m_syncRetryAttempts >= kClockSyncMaxRetries) {
         // Fallback: receiver might be an older version or slow to reply; proceed with zero offset if not yet Ready
-        m_syncSampleInFlight = false;
+        m_clockSync.inFlight = false;
         if (m_state != State::Ready) {
             setState(State::Ready);
             m_periodicResyncTimer->start();
@@ -420,7 +422,7 @@ void CastV2Client::onClockSyncRetryTimeout() {
 }
 
 void CastV2Client::onPeriodicClockResync() {
-    if (m_active && m_state == State::Ready && !m_syncSampleInFlight) {
+    if (m_active && m_state == State::Ready && !m_clockSync.inFlight) {
         startClockSync();
     }
 }
@@ -446,7 +448,7 @@ void CastV2Client::handleStageMessage(const QJsonObject& obj) {
             }
         }
         // Receiver is definitely alive; kick off clock sync immediately if not already in flight
-        if (m_state == State::SyncingClock && m_syncSamplesReceived == 0 && !m_syncSampleInFlight) {
+        if (m_state == State::SyncingClock && m_clockSync.samplesReceived == 0 && !m_clockSync.inFlight) {
             m_clockSyncRetryTimer->stop();
             sendNextClockSyncPing();
         }
@@ -455,39 +457,22 @@ void CastV2Client::handleStageMessage(const QJsonObject& obj) {
     }
 
     if (type == QLatin1String("time_sync_ack")) {
-        const int seq = obj.value(QStringLiteral("seq")).toInt(-1);
-        if (!m_syncSampleInFlight || seq != m_syncSeq) {
+        bool accepted = false;
+        const bool complete = m_clockSync.processAck(obj, QDateTime::currentMSecsSinceEpoch(), accepted);
+        if (!accepted) {
             return;
         }
         m_clockSyncRetryTimer->stop();
-        m_syncSampleInFlight = false;
 
-        const double t0 = obj.value(QStringLiteral("t0")).toDouble();
-        const double castPerfMs = obj.value(QStringLiteral("castPerfMs")).toDouble();
-        const double t2 = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
-        const double rttMs = std::max(0.0, t2 - t0);
-        const double hostAtCastPerf = t0 + (rttMs * 0.5);
-        const double epochAtPerfZero = hostAtCastPerf - castPerfMs;
-
-        if (rttMs < m_bestRttMs) {
-            m_bestRttMs = rttMs;
-            m_bestEpochAtPerfZero = epochAtPerfZero;
-        }
-
-        ++m_syncSamplesReceived;
-        if (m_syncSamplesReceived < kClockSyncSamplesTarget) {
+        if (!complete) {
             QTimer::singleShot(40, this, [this]() {
                 if (m_active && !m_transportId.isEmpty()) {
                     sendNextClockSyncPing();
                 }
             });
         } else {
-            m_lastRttMs = m_bestRttMs;
-            QJsonObject anchor;
-            anchor[QStringLiteral("type")] = QStringLiteral("clock_anchor");
-            anchor[QStringLiteral("epochAtPerfZero")] = m_bestEpochAtPerfZero;
-            anchor[QStringLiteral("rttMs")] = m_bestRttMs;
-            sendStageMessage(anchor);
+            m_lastRttMs = m_clockSync.bestRttMs;
+            sendStageMessage(m_clockSync.buildAnchorMessage());
 
             const bool wasReady = (m_state == State::Ready);
             setState(State::Ready);

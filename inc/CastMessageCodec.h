@@ -36,6 +36,12 @@ bool decode(const QByteArray& data, CastMessage& outMsg, QString* error = nullpt
 /// Encode CastMessage and prepend 4-byte big-endian length header for CastV2 TLS framing.
 QByteArray framePacket(const CastMessage& msg);
 
+/// Fast-path: frame a pre-serialized UTF-8 JSON payload directly without QByteArray<->QString conversion.
+QByteArray frameUtf8Packet(const QByteArray& sourceIdUtf8,
+                           const QByteArray& destinationIdUtf8,
+                           const QByteArray& namespaceUtf8,
+                           const QByteArray& payloadUtf8);
+
 /// Try to extract one complete length-prefixed CastMessage from a streaming receive buffer.
 /// Returns true if a complete message was extracted and removed from `buffer`.
 /// Returns false if more bytes are needed OR on protocol error (sets `error` non-empty on error).

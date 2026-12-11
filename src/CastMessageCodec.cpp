@@ -1,6 +1,7 @@
 #include "../inc/CastMessageCodec.h"
 
 #include <QtEndian>
+#include <cstring>
 
 namespace CastMessageCodec {
 
@@ -207,6 +208,31 @@ QByteArray framePacket(const CastMessage& msg) {
     qToBigEndian<quint32>(static_cast<quint32>(payload.size()), reinterpret_cast<uchar*>(framed.data()));
     if (!payload.isEmpty()) {
         std::memcpy(framed.data() + 4, payload.constData(), static_cast<size_t>(payload.size()));
+    }
+    return framed;
+}
+
+QByteArray frameUtf8Packet(const QByteArray& sourceIdUtf8,
+                           const QByteArray& destinationIdUtf8,
+                           const QByteArray& namespaceUtf8,
+                           const QByteArray& payloadUtf8) {
+    QByteArray body;
+    body.reserve(32 + sourceIdUtf8.size() + destinationIdUtf8.size() + namespaceUtf8.size() + payloadUtf8.size());
+
+    appendKey(body, 1, 0);
+    appendVarint(body, static_cast<uint64_t>(CastMessage::ProtocolVersion::CastV2_1_0));
+    appendLengthDelimited(body, 2, sourceIdUtf8);
+    appendLengthDelimited(body, 3, destinationIdUtf8);
+    appendLengthDelimited(body, 4, namespaceUtf8);
+    appendKey(body, 5, 0);
+    appendVarint(body, static_cast<uint64_t>(CastMessage::PayloadType::String));
+    appendLengthDelimited(body, 6, payloadUtf8);
+
+    QByteArray framed;
+    framed.resize(4 + body.size());
+    qToBigEndian<quint32>(static_cast<quint32>(body.size()), reinterpret_cast<uchar*>(framed.data()));
+    if (!body.isEmpty()) {
+        std::memcpy(framed.data() + 4, body.constData(), static_cast<size_t>(body.size()));
     }
     return framed;
 }

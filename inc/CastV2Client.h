@@ -8,6 +8,7 @@
 #include <QTimer>
 
 #include "CastMessageCodec.h"
+#include "StageProtocol.h"
 
 class CastV2Client : public QObject {
     Q_OBJECT
@@ -54,6 +55,9 @@ public:
     /// Send a JSON message on our custom stage namespace to the running receiver app.
     bool sendStageMessage(const QJsonObject& payload);
 
+    /// Fast-path: send a pre-serialized compact UTF-8 JSON payload (zero re-serialization across N devices).
+    bool sendStageRawJson(const QByteArray& compactJsonUtf8);
+
     /// Override reconnect backoff (useful for tests).
     void setReconnectEnabled(bool enabled) { m_reconnectEnabled = enabled; }
 
@@ -77,6 +81,7 @@ private slots:
 private:
     void setState(State newState, const QString& error = QString());
     void sendJson(const QString& destinationId, const QString& namespaceName, const QJsonObject& obj);
+    void sendRawUtf8(const QByteArray& destinationIdUtf8, const QByteArray& namespaceUtf8, const QByteArray& payloadUtf8);
     void handleCastMessage(const CastMessage& msg);
     void handleReceiverStatus(const QJsonObject& obj);
     void handleStageMessage(const QJsonObject& obj);
@@ -89,6 +94,7 @@ private:
     quint16 m_port = 8009;
     QString m_appId;
     QString m_senderId;
+    QByteArray m_senderIdUtf8;
 
     QSslSocket* m_socket = nullptr;
     QByteArray m_readBuffer;
@@ -102,6 +108,7 @@ private:
     int m_requestId = 0;
     bool m_launchSent = false;
     QString m_transportId;
+    QByteArray m_transportIdUtf8;
     QString m_sessionId;
 
     QTimer* m_heartbeatTimer = nullptr;
@@ -111,13 +118,9 @@ private:
     QTimer* m_keepaliveTimer = nullptr;
     qint64 m_lastInboundMs = 0;
 
-    // NTP-lite 3-sample clock sync state
-    int m_syncSeq = 0;
-    int m_syncSamplesReceived = 0;
+    // Shared NTP-lite 3-sample clock sync state
+    StageProtocol::ClockSyncTracker m_clockSync;
     int m_syncRetryAttempts = 0;
-    bool m_syncSampleInFlight = false;
-    double m_bestRttMs = 1e9;
-    double m_bestEpochAtPerfZero = 0.0;
     double m_lastRttMs = -1.0;
 
     QSet<QString> m_uploadedFonts;

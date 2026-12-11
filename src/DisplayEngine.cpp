@@ -3,6 +3,7 @@
 #include "../inc/ScreenModel.h"
 #include "../inc/ChromecastManager.h"
 #include "../inc/WebStageServer.h"
+#include "../inc/StageProtocol.h"
 #include "../inc/TimerManager.h"
 #include "../inc/ShowViewModel.h"
 #include "../inc/Show.h"
@@ -414,19 +415,26 @@ void DisplayEngine::onLayoutSaved(const QString& layoutName) {
     QString normalized = layoutName;
     if (normalized.endsWith(QLatin1String(".fohl"))) normalized.chop(5);
 
+    StageProtocol::LayoutPayload builtPayload;
+    auto ensureBuilt = [&]() -> const StageProtocol::LayoutPayload& {
+        if (!builtPayload.isValid()) {
+            const bool isDisabled = (normalized.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+            builtPayload = StageProtocol::buildLayoutPayload(loadSlideLayout(normalized), normalized, isDisabled);
+        }
+        return builtPayload;
+    };
+
     for (const auto& item : m_screenViews) {
         if (!item.chromecastOutput) continue;
         if (item.chromecastOutput->currentLayoutName().compare(normalized, Qt::CaseInsensitive) == 0) {
-            const bool isDisabled = (normalized.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
-            item.chromecastOutput->updateLayout(loadSlideLayout(normalized), normalized, isDisabled);
+            item.chromecastOutput->updateLayout(ensureBuilt());
         }
     }
 
     if (m_webStageServer && !m_activeWebScreens.isEmpty()) {
-        const bool isDisabled = (normalized.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
         for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
             if (it.value().compare(normalized, Qt::CaseInsensitive) == 0) {
-                m_webStageServer->updateScreenLayout(it.key(), loadSlideLayout(normalized), normalized, isDisabled);
+                m_webStageServer->updateScreenLayout(it.key(), ensureBuilt());
             }
         }
     }
@@ -445,15 +453,16 @@ void DisplayEngine::pushChromecastState() {
     }
     if (!hasAny) return;
 
-    const QJsonObject stateJson = buildChromecastStateJson();
+    // Serialize the live state JSON EXACTLY ONCE and share bytes across all Chromecasts & Web viewers
+    const QByteArray stateUtf8 = StageProtocol::serializeCompactJson(buildChromecastStateJson());
     for (const auto& item : m_screenViews) {
         if (item.chromecastOutput) {
-            item.chromecastOutput->updateState(stateJson);
+            item.chromecastOutput->updateState(stateUtf8);
         }
     }
     if (m_webStageServer) {
         for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
-            m_webStageServer->updateScreenState(it.key(), stateJson);
+            m_webStageServer->updateScreenState(it.key(), stateUtf8);
         }
     }
 }
@@ -541,7 +550,7 @@ QJsonObject DisplayEngine::buildChromecastStateJson() const {
             segColor = m_componentColorResolver(compName, segColor);
         }
         QJsonObject seg;
-        seg[QStringLiteral("color")] = ChromecastDisplayOutput::toCssColor(segColor);
+        seg[QStringLiteral("color")] = StageProtocol::toCssColor(segColor);
         seg[QStringLiteral("isActive")] = (i == m_currentSlideIndex);
         minimapArr.append(seg);
     }
@@ -575,27 +584,38 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
     const bool hasAnyWeb = m_webStageServer != nullptr && !m_activeWebScreens.isEmpty();
     if (!hasAnyChromecast && !hasAnyWeb) return;
 
-    const QJsonObject stateJson = buildChromecastStateJson();
+    // Build & serialize live state JSON ONCE and deduplicate layout disk reads + JSON encoding
+    // across all Chromecasts and Web/Tablet viewers sharing the same layout.
+    const QByteArray stateUtf8 = StageProtocol::serializeCompactJson(buildChromecastStateJson());
+    QHash<QString, StageProtocol::LayoutPayload> builtLayouts;
+    auto getOrBuildLayout = [&](const QString& layoutName) -> const StageProtocol::LayoutPayload& {
+        const QString key = layoutName.toLower();
+        auto it = builtLayouts.find(key);
+        if (it == builtLayouts.end()) {
+            const bool isDisabled = (key == QLatin1String("disabled"));
+            it = builtLayouts.insert(key, StageProtocol::buildLayoutPayload(loadSlideLayout(layoutName), layoutName, isDisabled));
+        }
+        return it.value();
+    };
+
     for (const auto& item : m_screenViews) {
         if (!item.chromecastOutput) continue;
 
         const QString targetLayout = resolveLayoutForChromecastScreen(item.screenName, currentSlide);
         if (forceLayoutRefresh || item.chromecastOutput->currentLayoutName() != targetLayout) {
-            const bool isDisabled = (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
-            item.chromecastOutput->updateLayout(loadSlideLayout(targetLayout), targetLayout, isDisabled);
+            item.chromecastOutput->updateLayout(getOrBuildLayout(targetLayout));
         }
-        item.chromecastOutput->updateState(stateJson);
+        item.chromecastOutput->updateState(stateUtf8);
     }
 
     if (hasAnyWeb) {
         for (auto it = m_activeWebScreens.begin(); it != m_activeWebScreens.end(); ++it) {
             const QString targetLayout = resolveLayoutForChromecastScreen(it.key(), currentSlide);
             if (forceLayoutRefresh || it.value() != targetLayout) {
-                const bool isDisabled = (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
-                m_webStageServer->updateScreenLayout(it.key(), loadSlideLayout(targetLayout), targetLayout, isDisabled);
+                m_webStageServer->updateScreenLayout(it.key(), getOrBuildLayout(targetLayout));
                 it.value() = targetLayout;
             }
-            m_webStageServer->updateScreenState(it.key(), stateJson);
+            m_webStageServer->updateScreenState(it.key(), stateUtf8);
         }
     }
 }

@@ -434,25 +434,55 @@
       for (const record of this.widgetDomMap.values()) {
         const kind = record.spec.kind;
         switch (kind) {
-          case "mainText":
-            record.innerEl.textContent = stateMsg.slideText || "";
+          case "mainText": {
+            const txt = stateMsg.slideText || "";
+            if (record.lastRenderedText !== txt) {
+              record.lastRenderedText = txt;
+              record.innerEl.textContent = txt;
+            }
             break;
-          case "nextText":
-            record.innerEl.textContent = stateMsg.nextSlideText || "";
-            record.el.style.visibility = stateMsg.nextSlideText ? "visible" : "hidden";
+          }
+          case "nextText": {
+            const txt = stateMsg.nextSlideText || "";
+            if (record.lastRenderedText !== txt) {
+              record.lastRenderedText = txt;
+              record.innerEl.textContent = txt;
+              record.el.style.visibility = txt ? "visible" : "hidden";
+            }
             break;
-          case "SlideCount":
-            record.innerEl.textContent = stateMsg.slideCount || "";
+          }
+          case "SlideCount": {
+            const txt = stateMsg.slideCount || "";
+            if (record.lastRenderedText !== txt) {
+              record.lastRenderedText = txt;
+              record.innerEl.textContent = txt;
+            }
             break;
-          case "GroupSlideCount":
-            record.innerEl.textContent = stateMsg.groupSlideCount || "";
+          }
+          case "GroupSlideCount": {
+            const txt = stateMsg.groupSlideCount || "";
+            if (record.lastRenderedText !== txt) {
+              record.lastRenderedText = txt;
+              record.innerEl.textContent = txt;
+            }
             break;
-          case "ComponentName":
-            record.innerEl.textContent = stateMsg.componentName || "";
+          }
+          case "ComponentName": {
+            const txt = stateMsg.componentName || "";
+            if (record.lastRenderedText !== txt) {
+              record.lastRenderedText = txt;
+              record.innerEl.textContent = txt;
+            }
             break;
-          case "NextComponentName":
-            record.innerEl.textContent = stateMsg.nextComponentName || "";
+          }
+          case "NextComponentName": {
+            const txt = stateMsg.nextComponentName || "";
+            if (record.lastRenderedText !== txt) {
+              record.lastRenderedText = txt;
+              record.innerEl.textContent = txt;
+            }
             break;
+          }
           case "ShowProgress":
             this._renderShowProgress(record.innerEl, stateMsg.showProgress);
             break;
@@ -468,27 +498,82 @@
     }
 
     _renderShowProgress(container, showProgress) {
-      container.textContent = "";
       const items = showProgress && Array.isArray(showProgress.items) ? showProgress.items : [];
-      for (const item of items) {
+      const cached = container._cachedNames;
+      const children = container.children;
+
+      if (cached && cached.length === items.length && children.length === items.length) {
+        let same = true;
+        for (let i = 0; i < items.length; ++i) {
+          if (cached[i] !== (items[i].name || "")) {
+            same = false;
+            break;
+          }
+        }
+        if (same) {
+          for (let i = 0; i < items.length; ++i) {
+            children[i].classList.toggle("is-active", Boolean(items[i].isActive));
+          }
+          return;
+        }
+      }
+
+      container.textContent = "";
+      const names = new Array(items.length);
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < items.length; ++i) {
+        const item = items[i];
+        const name = item.name || "";
+        names[i] = name;
         const line = document.createElement("span");
         line.className = item.isActive ? "show-progress-line is-active" : "show-progress-line";
-        line.textContent = item.name || "";
-        container.appendChild(line);
+        line.textContent = name;
+        frag.appendChild(line);
       }
+      container._cachedNames = names;
+      container.appendChild(frag);
     }
 
     _renderMinimap(container, segments) {
-      container.textContent = "";
-      if (!Array.isArray(segments) || segments.length === 0) return;
+      if (!Array.isArray(segments) || segments.length === 0) {
+        if (container.childElementCount > 0) {
+          container.textContent = "";
+        }
+        container._cachedColors = [];
+        return;
+      }
 
+      const cached = container._cachedColors;
+      const children = container.children;
+      if (cached && cached.length === segments.length && children.length === segments.length) {
+        let same = true;
+        for (let i = 0; i < segments.length; ++i) {
+          if (cached[i] !== (segments[i].color || "#2d2d2d")) {
+            same = false;
+            break;
+          }
+        }
+        if (same) {
+          for (let i = 0; i < segments.length; ++i) {
+            children[i].classList.toggle("is-active", Boolean(segments[i].isActive));
+          }
+          return;
+        }
+      }
+
+      container.textContent = "";
+      const colors = new Array(segments.length);
       const frag = document.createDocumentFragment();
-      for (const seg of segments) {
+      for (let i = 0; i < segments.length; ++i) {
+        const seg = segments[i];
+        const color = seg.color || "#2d2d2d";
+        colors[i] = color;
         const div = document.createElement("div");
         div.className = seg.isActive ? "minimap-segment is-active" : "minimap-segment";
-        div.style.backgroundColor = seg.color || "#2d2d2d";
+        div.style.backgroundColor = color;
         frag.appendChild(div);
       }
+      container._cachedColors = colors;
       container.appendChild(frag);
     }
 

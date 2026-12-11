@@ -12,8 +12,7 @@
 #include <QTcpSocket>
 #include <QTimer>
 
-#include "ChromecastDisplayOutput.h"
-#include "SlideLayout.h"
+#include "StageProtocol.h"
 
 class FontFileResolver;
 
@@ -46,14 +45,11 @@ public:
     /// Update the set of screens that are currently web-enabled (for root screen-picker page).
     void setEnabledScreenNames(const QStringList& screenNames);
 
-    /// Update cached layout for a screen and push immediately to connected WebSocket viewers.
-    void updateScreenLayout(const QString& screenName,
-                            const SlideLayout& layout,
-                            const QString& layoutName,
-                            bool disabled = false);
+    /// Update cached layout for a screen (pre-serialized once) and broadcast 1 pre-encoded WS frame to all viewers.
+    void updateScreenLayout(const QString& screenName, const StageProtocol::LayoutPayload& payload);
 
-    /// Update cached live state for a screen and push immediately to connected WebSocket viewers.
-    void updateScreenState(const QString& screenName, const QJsonObject& stateJson);
+    /// Update cached live state for a screen (pre-serialized once) and broadcast 1 pre-encoded WS frame to all viewers.
+    void updateScreenState(const QString& screenName, const QByteArray& compactStateJsonUtf8);
 
     /// Clear active presentation state (tells connected browsers to return to waiting screen).
     void clearLiveScreens();
@@ -81,10 +77,9 @@ private slots:
 private:
     struct ScreenCache {
         QString screenName;
-        QString layoutName;
-        QJsonObject layoutJson;
-        QJsonObject stateJson;
-        QList<ChromecastDisplayOutput::FontSpec> requiredFonts;
+        StageProtocol::LayoutPayload layout;
+        QByteArray layoutWsFrame; // Pre-encoded RFC 6455 frame shared by all viewers of this screen
+        QByteArray stateWsFrame;  // Pre-encoded RFC 6455 frame shared by all viewers of this screen
         bool hasLiveContent = false;
     };
 
@@ -97,16 +92,12 @@ private:
         QByteArray fragBuffer;
         quint8 fragOpcode = 0;
 
-        // Clock sync state (3-sample NTP-lite)
-        int syncSeq = 0;
-        int syncSamples = 0;
-        bool syncInFlight = false;
-        double bestRttMs = 1e9;
-        double bestEpochAtPerfZero = 0.0;
+        // Shared 3-sample NTP-lite clock sync tracker
+        StageProtocol::ClockSyncTracker clockSync;
 
         QSet<QString> bundledFonts;
         QSet<QString> uploadedFonts;
-        QQueue<QJsonObject> pendingFontChunks;
+        QQueue<QByteArray> pendingFontWsFrames;
     };
 
     void handleClientReadyRead(ClientConn* conn);
@@ -120,13 +111,13 @@ private:
                           const QByteArray& statusText,
                           const QByteArray& contentType,
                           const QByteArray& body);
+    void sendWebSocketFrame(ClientConn* conn, const QByteArray& preEncodedFrame);
     void sendWebSocketJson(ClientConn* conn, const QJsonObject& obj);
     void startClockSync(ClientConn* conn);
     void sendNextClockSyncPing(ClientConn* conn);
     void pushCachedScreenToClient(ClientConn* conn);
-    void enqueueMissingFonts(ClientConn* conn, const QList<ChromecastDisplayOutput::FontSpec>& fonts);
+    void enqueueMissingFonts(ClientConn* conn, const QList<StageProtocol::FontSpec>& fonts);
 
-    static bool isBuiltinOrGenericFont(const QString& family);
     static QString normalizeScreenKey(const QString& screenName);
 
     QTcpServer* m_server = nullptr;

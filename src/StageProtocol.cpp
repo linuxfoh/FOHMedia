@@ -1,0 +1,261 @@
+#include "../inc/StageProtocol.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSet>
+#include <algorithm>
+
+namespace StageProtocol {
+
+QString toCssColor(const QColor& c) {
+    if (!c.isValid()) {
+        return QStringLiteral("rgba(255, 255, 255, 1)");
+    }
+    const double alpha = static_cast<double>(c.alpha()) / 255.0;
+    return QStringLiteral("rgba(%1, %2, %3, %4)")
+        .arg(c.red())
+        .arg(c.green())
+        .arg(c.blue())
+        .arg(alpha, 0, 'f', 4);
+}
+
+bool isBuiltinOrGenericFont(const QString& family) {
+    const QString lower = family.trimmed().toLower();
+    static const QSet<QString> kBuiltins = {
+        QStringLiteral("arial"),
+        QStringLiteral("helvetica"),
+        QStringLiteral("helvetica neue"),
+        QStringLiteral("roboto"),
+        QStringLiteral("noto sans"),
+        QStringLiteral("sans"),
+        QStringLiteral("sans-serif"),
+        QStringLiteral("serif"),
+        QStringLiteral("monospace"),
+        QStringLiteral("courier"),
+        QStringLiteral("courier new"),
+        QStringLiteral("times"),
+        QStringLiteral("times new roman"),
+        QStringLiteral("georgia"),
+        QStringLiteral("system-ui"),
+        QStringLiteral(".applesystemuifont")
+    };
+    return kBuiltins.contains(lower);
+}
+
+QByteArray serializeCompactJson(const QJsonObject& obj) {
+    return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+}
+
+QJsonObject buildLayoutObject(const SlideLayout& layout,
+                              const QString& layoutName,
+                              bool disabled,
+                              QList<FontSpec>& outFonts) {
+    outFonts.clear();
+    auto trackFont = [&](const QString& family, bool bold, bool italic) {
+        const QString trimmed = family.trimmed();
+        if (trimmed.isEmpty()) return;
+        FontSpec spec{trimmed, bold, italic};
+        if (!outFonts.contains(spec)) {
+            outFonts.append(spec);
+        }
+    };
+
+    QJsonObject msg;
+    msg[QStringLiteral("type")] = QStringLiteral("layout");
+    msg[QStringLiteral("layoutName")] = layoutName;
+    msg[QStringLiteral("disabled")] = disabled;
+
+    QJsonObject canvas;
+    canvas[QStringLiteral("width")] = layout.width > 0 ? layout.width : 1920;
+    canvas[QStringLiteral("height")] = layout.height > 0 ? layout.height : 1080;
+    canvas[QStringLiteral("backgroundColor")] = disabled
+        ? QStringLiteral("rgba(0, 0, 0, 1)")
+        : toCssColor(layout.backgroundColor);
+    msg[QStringLiteral("canvas")] = canvas;
+
+    QJsonArray widgets;
+    if (!disabled) {
+        // 1. Main Text widget
+        {
+            const QString fam = layout.fontFamily.isEmpty() ? QStringLiteral("Bebas Neue") : layout.fontFamily;
+            trackFont(fam, layout.isBold, layout.isItalic);
+
+            QJsonObject w;
+            w[QStringLiteral("id")] = QStringLiteral("mainText");
+            w[QStringLiteral("kind")] = QStringLiteral("mainText");
+            w[QStringLiteral("x")] = layout.textBounds.x();
+            w[QStringLiteral("y")] = layout.textBounds.y();
+            w[QStringLiteral("w")] = layout.textBounds.width();
+            w[QStringLiteral("h")] = layout.textBounds.height();
+            w[QStringLiteral("fontFamily")] = fam;
+            w[QStringLiteral("fontSize")] = layout.fontSize > 0 ? layout.fontSize : 90;
+            w[QStringLiteral("fontColor")] = toCssColor(layout.fontColor);
+            w[QStringLiteral("bold")] = layout.isBold;
+            w[QStringLiteral("italic")] = layout.isItalic;
+            w[QStringLiteral("allCaps")] = layout.allCaps;
+            w[QStringLiteral("alignment")] = static_cast<int>(layout.alignment);
+            widgets.append(w);
+        }
+
+        // 2. Next Text widget (optional)
+        if (layout.hasNextText) {
+            const QString fam = layout.nextFontFamily.isEmpty() ? QStringLiteral("Bebas Neue") : layout.nextFontFamily;
+            trackFont(fam, layout.nextIsBold, layout.nextIsItalic);
+
+            QJsonObject w;
+            w[QStringLiteral("id")] = QStringLiteral("nextText");
+            w[QStringLiteral("kind")] = QStringLiteral("nextText");
+            w[QStringLiteral("x")] = layout.nextTextBounds.x();
+            w[QStringLiteral("y")] = layout.nextTextBounds.y();
+            w[QStringLiteral("w")] = layout.nextTextBounds.width();
+            w[QStringLiteral("h")] = layout.nextTextBounds.height();
+            w[QStringLiteral("fontFamily")] = fam;
+            w[QStringLiteral("fontSize")] = layout.nextFontSize > 0 ? layout.nextFontSize : 60;
+            w[QStringLiteral("fontColor")] = toCssColor(layout.nextFontColor);
+            w[QStringLiteral("bold")] = layout.nextIsBold;
+            w[QStringLiteral("italic")] = layout.nextIsItalic;
+            w[QStringLiteral("allCaps")] = layout.nextAllCaps;
+            w[QStringLiteral("alignment")] = static_cast<int>(layout.nextAlignment);
+            widgets.append(w);
+        }
+
+        // 3. Timers & Clocks
+        for (int i = 0; i < layout.timers.size(); ++i) {
+            const auto& t = layout.timers.at(i);
+            const QString fam = t.fontFamily.isEmpty() ? QStringLiteral("Bebas Neue") : t.fontFamily;
+            trackFont(fam, t.isBold, t.isItalic);
+
+            QJsonObject w;
+            w[QStringLiteral("id")] = QStringLiteral("timer_%1_%2").arg(t.timerId).arg(i);
+            w[QStringLiteral("kind")] = QStringLiteral("timer");
+            w[QStringLiteral("timerId")] = t.timerId;
+            w[QStringLiteral("x")] = t.bounds.x();
+            w[QStringLiteral("y")] = t.bounds.y();
+            w[QStringLiteral("w")] = t.bounds.width();
+            w[QStringLiteral("h")] = t.bounds.height();
+            w[QStringLiteral("fontFamily")] = fam;
+            w[QStringLiteral("fontSize")] = t.fontSize > 0 ? t.fontSize : 60;
+            w[QStringLiteral("fontColor")] = toCssColor(t.fontColor);
+            w[QStringLiteral("bold")] = t.isBold;
+            w[QStringLiteral("italic")] = t.isItalic;
+            w[QStringLiteral("alignment")] = static_cast<int>(t.alignment);
+            widgets.append(w);
+        }
+
+        // 4. Custom Elements (SlideCount, GroupSlideCount, ComponentName, NextComponentName, ShowProgress, Minimap)
+        for (const auto& el : layout.customElements) {
+            const QString kind = el.elementId.section(QLatin1Char('_'), 0, 0);
+
+            QJsonObject w;
+            w[QStringLiteral("id")] = el.elementId;
+            w[QStringLiteral("kind")] = kind;
+            w[QStringLiteral("x")] = el.bounds.x();
+            w[QStringLiteral("y")] = el.bounds.y();
+            w[QStringLiteral("w")] = el.bounds.width();
+            w[QStringLiteral("h")] = el.bounds.height();
+
+            if (kind != QLatin1String("Minimap")) {
+                const QString fam = el.fontFamily.isEmpty() ? QStringLiteral("Bebas Neue") : el.fontFamily;
+                trackFont(fam, el.isBold, el.isItalic);
+
+                w[QStringLiteral("fontFamily")] = fam;
+                w[QStringLiteral("fontSize")] = el.fontSize > 0 ? el.fontSize : 60;
+                w[QStringLiteral("fontColor")] = toCssColor(el.fontColor);
+                w[QStringLiteral("bold")] = el.isBold;
+                w[QStringLiteral("italic")] = el.isItalic;
+                w[QStringLiteral("allCaps")] = el.allCaps;
+                w[QStringLiteral("alignment")] = static_cast<int>(el.alignment);
+            }
+            widgets.append(w);
+        }
+    }
+
+    msg[QStringLiteral("widgets")] = widgets;
+    return msg;
+}
+
+LayoutPayload buildLayoutPayload(const SlideLayout& layout,
+                                 const QString& layoutName,
+                                 bool disabled) {
+    LayoutPayload payload;
+    payload.layoutName = layoutName;
+    const QJsonObject obj = buildLayoutObject(layout, layoutName, disabled, payload.requiredFonts);
+    payload.compactJsonUtf8 = serializeCompactJson(obj);
+    return payload;
+}
+
+QList<QByteArray> buildFontChunkPayloads(const ResolvedFont& resolved) {
+    QList<QByteArray> out;
+    if (!resolved.valid || resolved.rawBytes.isEmpty()) {
+        return out;
+    }
+    const QStringList chunks = FontFileResolver::chunkFontBase64(resolved.rawBytes);
+    const int totalChunks = static_cast<int>(chunks.size());
+    out.reserve(totalChunks);
+
+    for (int idx = 0; idx < totalChunks; ++idx) {
+        QJsonObject chunkMsg;
+        chunkMsg[QStringLiteral("type")] = QStringLiteral("font_chunk");
+        chunkMsg[QStringLiteral("fontId")] = resolved.fontId;
+        chunkMsg[QStringLiteral("family")] = resolved.family;
+        chunkMsg[QStringLiteral("weight")] = resolved.weight;
+        chunkMsg[QStringLiteral("style")] = resolved.style;
+        chunkMsg[QStringLiteral("chunkIndex")] = idx;
+        chunkMsg[QStringLiteral("totalChunks")] = totalChunks;
+        chunkMsg[QStringLiteral("data")] = chunks.at(idx);
+        out.append(serializeCompactJson(chunkMsg));
+    }
+    return out;
+}
+
+void ClockSyncTracker::reset() {
+    samplesReceived = 0;
+    inFlight = false;
+    bestRttMs = 1e9;
+    bestEpochAtPerfZero = 0.0;
+}
+
+QJsonObject ClockSyncTracker::beginNextPing(qint64 hostNowEpochMs) {
+    inFlight = true;
+    ++seq;
+    QJsonObject ping;
+    ping[QStringLiteral("type")] = QStringLiteral("time_sync");
+    ping[QStringLiteral("seq")] = seq;
+    ping[QStringLiteral("t0")] = static_cast<double>(hostNowEpochMs);
+    return ping;
+}
+
+bool ClockSyncTracker::processAck(const QJsonObject& ackObj, qint64 hostNowEpochMs, bool& outAccepted) {
+    outAccepted = false;
+    const int ackSeq = ackObj.value(QStringLiteral("seq")).toInt(-1);
+    if (!inFlight || ackSeq != seq) {
+        return false;
+    }
+
+    inFlight = false;
+    outAccepted = true;
+
+    const double t0 = ackObj.value(QStringLiteral("t0")).toDouble();
+    const double castPerfMs = ackObj.value(QStringLiteral("castPerfMs")).toDouble();
+    const double t2 = static_cast<double>(hostNowEpochMs);
+    const double rttMs = std::max(0.0, t2 - t0);
+    const double epochAtPerfZero = (t0 + rttMs * 0.5) - castPerfMs;
+
+    if (rttMs < bestRttMs) {
+        bestRttMs = rttMs;
+        bestEpochAtPerfZero = epochAtPerfZero;
+    }
+
+    ++samplesReceived;
+    return samplesReceived >= kTargetSamples;
+}
+
+QJsonObject ClockSyncTracker::buildAnchorMessage() const {
+    QJsonObject anchor;
+    anchor[QStringLiteral("type")] = QStringLiteral("clock_anchor");
+    anchor[QStringLiteral("epochAtPerfZero")] = bestEpochAtPerfZero;
+    anchor[QStringLiteral("rttMs")] = bestRttMs;
+    return anchor;
+}
+
+} // namespace StageProtocol
