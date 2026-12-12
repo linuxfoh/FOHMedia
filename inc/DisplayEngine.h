@@ -158,7 +158,7 @@ signals:
     void started();
     void stopped();
     void isRunningChanged();
-    void slideIndexChanged(size_t index);
+    void slideIndexChanged(int index);
     void reachedEndOfDeck();
     void reachedBeginningOfDeck();
     void errorOccurred(const QString& errorMessage);
