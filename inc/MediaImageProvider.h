@@ -1,7 +1,7 @@
 #pragma once
 #include <QQuickImageProvider>
+#include <QCache>
 #include <QImage>
-#include <QHash>
 #include <QMutex>
 #include <QString>
 
@@ -18,7 +18,11 @@ public:
     void clearCache();
 
 private:
-    QHash<QString, QImage> m_cache;
+    static int imageCostKiB(const QImage &img);
+
+    // Byte-budgeted LRU cache (cost in KiB, capped at 256 MiB)
+    QCache<QString, QImage> m_cache;
     QMutex m_mutex;
+    static QMutex s_instanceMutex;
     static MediaImageProvider* s_instance;
 };

@@ -5,9 +5,11 @@
 #include <QFileInfo>
 #include <QTextStream>
 #include <QDebug>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QHash>
+#include <QSet>
 #include <QDateTime>
 #include "../inc/ShowSerializer.h"
 #include "../inc/SlideLayout.h"
@@ -173,17 +175,18 @@ void invalidateLayoutCache(const QString& layoutName) {
         return;
     }
     QString key = layoutName;
-    if (!key.endsWith(".fohl") && !key.endsWith(".json")) {
-        key += ".fohl";
+    if (!key.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive) &&
+        !key.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) {
+        key += QLatin1String(".fohl");
     }
     layoutPropsCache().remove(key.toLower());
 }
 
 QString ensureDefaultImageLayout() {
-    ensureDirectories();
     const QString filename = QStringLiteral("ImageDefault.fohl");
     const QString path = QDir(layoutsDir()).filePath(filename);
     if (!QFile::exists(path)) {
+        ensureDirectories();
         SlideLayout l;
         l.name = QStringLiteral("ImageDefault");
         l.targetScreen = QStringLiteral("Audience");
@@ -212,9 +215,15 @@ QString ensureDefaultImageLayout() {
 }
 
 QVariantMap getLayoutProperties(const QString& layoutName) {
+    if (layoutName.isEmpty() ||
+        layoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
+        layoutName.compare(QLatin1String("Disabled.fohl"), Qt::CaseInsensitive) == 0) {
+        return {};
+    }
     QString filename = layoutName;
-    if (!filename.endsWith(".fohl") && !filename.endsWith(".json")) {
-        filename += ".fohl";
+    if (!filename.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive) &&
+        !filename.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) {
+        filename += QLatin1String(".fohl");
     }
     const QString cacheKey = filename.toLower();
     const QString path = layoutsDir() + "/" + filename;
@@ -315,12 +324,90 @@ QList<QPair<QString, QString>> listShowsWithTitles() {
 
 QList<QPair<QString, QString>> listDecksWithTitles() {
     QList<QPair<QString, QString>> result;
-    QString dir = slidedecksDir();
-    for (const QString& f : listSlidedeckFiles()) {
-        result.append({getDeckTitle(f), dir + "/" + f});
+    const QList<DeckMetadata> meta = listDecksWithMetadata();
+    result.reserve(meta.size());
+    for (const DeckMetadata& m : meta) {
+        result.append({m.title, m.path});
     }
-    std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
-        return a.first.compare(b.first, Qt::CaseInsensitive) < 0;
+    return result;
+}
+
+QList<DeckMetadata> listDecksWithMetadata() {
+    struct CachedDeckMeta {
+        qint64 mtimeMs = -1;
+        qint64 size = -1;
+        QString title;
+        bool isImageDeck = false;
+    };
+    static QHash<QString, CachedDeckMeta> deckMetaCache;
+
+    const QString dir = slidedecksDir();
+    const QStringList files = listSlidedeckFiles();
+    QSet<QString> presentKeys;
+    presentKeys.reserve(files.size());
+
+    QList<DeckMetadata> result;
+    result.reserve(files.size());
+
+    for (const QString& f : files) {
+        const QString fullPath = dir + QLatin1Char('/') + f;
+        presentKeys.insert(fullPath);
+
+        const QFileInfo fi(fullPath);
+        const qint64 mtimeMs = fi.lastModified().toMSecsSinceEpoch();
+        const qint64 fileSize = fi.size();
+
+        auto it = deckMetaCache.constFind(fullPath);
+        if (it != deckMetaCache.constEnd() && it->mtimeMs == mtimeMs && it->size == fileSize) {
+            result.append({it->title, fullPath, it->isImageDeck});
+            continue;
+        }
+
+        QString title = f;
+        bool isImageDeck = false;
+        QFile file(fullPath);
+        if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+            if (doc.isObject()) {
+                const QJsonObject root = doc.object();
+                if (root.value(QLatin1String("metadata")).isObject()) {
+                    const QString metaTitle = root.value(QLatin1String("metadata")).toObject().value(QLatin1String("title")).toString();
+                    if (!metaTitle.isEmpty()) {
+                        title = metaTitle;
+                    }
+                }
+                const QJsonObject comps = root.value(QLatin1String("components")).toObject();
+                if (comps.contains(QLatin1String("Images"))) {
+                    isImageDeck = true;
+                } else {
+                    for (auto cit = comps.constBegin(); cit != comps.constEnd() && !isImageDeck; ++cit) {
+                        const QJsonArray slides = cit.value().toArray();
+                        for (const QJsonValue& sv : slides) {
+                            if (!sv.toObject().value(QLatin1String("foreground_image")).toString().isEmpty()) {
+                                isImageDeck = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        deckMetaCache.insert(fullPath, CachedDeckMeta{mtimeMs, fileSize, title, isImageDeck});
+        result.append({title, fullPath, isImageDeck});
+    }
+
+    // Prune deleted files from cache so it never grows unbounded
+    for (auto it = deckMetaCache.begin(); it != deckMetaCache.end(); ) {
+        if (!presentKeys.contains(it.key())) {
+            it = deckMetaCache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    std::sort(result.begin(), result.end(), [](const DeckMetadata& a, const DeckMetadata& b) {
+        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
     });
     return result;
 }

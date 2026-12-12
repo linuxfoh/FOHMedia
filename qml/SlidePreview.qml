@@ -1,6 +1,7 @@
 import QtQuick
 import fohmedia
 import QtQuick.Controls
+import QtQuick.Window
 import QtMultimedia
 import QtQuick.Effects
 
@@ -20,6 +21,7 @@ Rectangle {
     property bool renderTimers: true
 
     property bool _isDisabled: root.layoutName === "Disabled"
+    readonly property real dpr: (Screen.devicePixelRatio > 0) ? Screen.devicePixelRatio : 1.0
 
     // True when no foreground slide image is needed or the active slide image has finished decoding.
     readonly property bool foregroundImageReady:
@@ -128,8 +130,8 @@ Rectangle {
             anchors.fill: parent
             z: -100
             source: {
-                if (!root.showBackground) return "";
-                if (root.isTransparentLayout) return "";
+                if (!root.renderBackground || !root.showBackground || root.isTransparentLayout) return "";
+                if (root.width <= 0 || root.height <= 0) return "";
                 
                 var url = "";
                 if (root.globalBackgroundMedia !== "") {
@@ -137,10 +139,10 @@ Rectangle {
                     if (root.globalBackgroundMedia.startsWith("qrc:/")) {
                         url = root.globalBackgroundMedia;
                     } else {
-                        url = AppContext.getImageProviderUrl(root.globalBackgroundMedia);
+                        url = AppContext.getImageProviderUrl(root.globalBackgroundMedia, true);
                     }
                 } else if (layoutProps && layoutProps.backgroundUrl) {
-                    url = AppContext.getImageProviderUrl(layoutProps.backgroundUrl);
+                    url = AppContext.getImageProviderUrl(layoutProps.backgroundUrl, true);
                 }
                 
                 if (url !== "") {
@@ -154,6 +156,12 @@ Rectangle {
                 return "";
             }
             fillMode: Image.PreserveAspectCrop
+            sourceSize: Qt.size(
+                Math.max(128, Math.min(3840, Math.ceil((root.width * root.dpr) / 128) * 128)),
+                Math.max(128, Math.min(2160, Math.ceil((root.height * root.dpr) / 128) * 128))
+            )
+            asynchronous: true
+            smooth: true
             visible: root.renderBackground && source.toString() !== ""
         }
 
@@ -171,7 +179,7 @@ Rectangle {
             readonly property int cornerRadius: (layoutProps && layoutProps.slideImageCornerRadius > 0) ? layoutProps.slideImageCornerRadius : 0
             readonly property int borderWidth: (layoutProps && layoutProps.slideImageBorderWidth > 0) ? layoutProps.slideImageBorderWidth : 0
             readonly property string fitMode: (layoutProps && layoutProps.slideImageFitMode) ? layoutProps.slideImageFitMode : "fit"
-            readonly property real displayScale: Math.min(1.0, Math.max(0.1, layoutContainer.layoutScale))
+            readonly property real displayScale: Math.max(0.1, layoutContainer.layoutScale * root.dpr)
             readonly property int targetDecodeW: Math.max(64, Math.min(3840, Math.ceil((width * displayScale) / 64) * 64))
             readonly property int targetDecodeH: Math.max(64, Math.min(2160, Math.ceil((height * displayScale) / 64) * 64))
 
@@ -179,11 +187,11 @@ Rectangle {
                 id: slideImageItem
                 anchors.fill: parent
                 source: {
-                    if (!slideImageBox.visible) return "";
+                    if (!slideImageBox.visible || root.width <= 0 || root.height <= 0) return "";
                     if (root.foregroundMedia.startsWith("qrc:/")) {
                         return root.foregroundMedia;
                     }
-                    return AppContext.getImageProviderUrl(root.foregroundMedia);
+                    return AppContext.getImageProviderUrl(root.foregroundMedia, slideImageBox.fitMode === "fill");
                 }
                 fillMode: {
                     if (slideImageBox.fitMode === "fill") return Image.PreserveAspectCrop;
@@ -224,13 +232,17 @@ Rectangle {
                 layer.smooth: true
             }
 
-            MultiEffect {
+            Loader {
                 anchors.fill: parent
-                source: slideImageItem
-                maskEnabled: true
-                maskSource: slideImageMask
-                visible: slideImageBox.visible && slideImageBox.cornerRadius > 0 &&
-                         (slideImageItem.status === Image.Ready || (slideImageItem.status === Image.Loading && slideImageItem.hasLoadedFrame))
+                active: slideImageBox.visible && slideImageBox.cornerRadius > 0
+                sourceComponent: Component {
+                    MultiEffect {
+                        source: slideImageItem
+                        maskEnabled: true
+                        maskSource: slideImageMask
+                        visible: slideImageItem.status === Image.Ready || (slideImageItem.status === Image.Loading && slideImageItem.hasLoadedFrame)
+                    }
+                }
             }
 
             Rectangle {
@@ -251,14 +263,17 @@ Rectangle {
             z: -50
             visible: root.allowImageFallback && root.foregroundMedia !== "" && root.renderText && (!layoutProps || layoutProps.hasSlideImage !== true)
             source: {
-                if (!visible) return "";
+                if (!visible || root.width <= 0 || root.height <= 0) return "";
                 if (root.foregroundMedia.startsWith("qrc:/")) {
                     return root.foregroundMedia;
                 }
                 return AppContext.getImageProviderUrl(root.foregroundMedia);
             }
             fillMode: Image.PreserveAspectFit
-            sourceSize: Qt.size(Math.max(64, Math.ceil(root.width)), Math.max(64, Math.ceil(root.height)))
+            sourceSize: Qt.size(
+                Math.max(128, Math.min(1920, Math.ceil((root.width * root.dpr) / 128) * 128)),
+                Math.max(128, Math.min(1080, Math.ceil((root.height * root.dpr) / 128) * 128))
+            )
             asynchronous: true
             smooth: true
         }
@@ -299,7 +314,7 @@ Rectangle {
             cursorDelegate: Component {
                 Rectangle {
                     // Compensate for the massive scale-down so the cursor is always at least ~2 physical pixels wide
-                    width: Math.max(2, 2 * (layoutContainer.width / root.width))
+                    width: Math.max(2, 2 * (layoutContainer.width / Math.max(1, root.width)))
                     color: layoutProps.fontColor ? layoutProps.fontColor : "#ffffff"
                     visible: textEditItem.cursorVisible
                 }
@@ -374,11 +389,10 @@ Rectangle {
         
         // Render Timers directly in layoutContainer so zOrder interleaves with text/images
         Repeater {
-            model: layoutProps.timers ? layoutProps.timers : []
+            model: (root.renderTimers && layoutProps && layoutProps.timers) ? layoutProps.timers : []
             
             delegate: Text {
                 property var timerData: modelData
-                property var timerObj: AppContext.timerManager.getTimer(timerData.timerId)
                 
                 visible: root.renderTimers
                 z: (timerData.zOrder !== undefined) ? timerData.zOrder : 10
@@ -418,24 +432,22 @@ Rectangle {
         
         // Render Custom Elements directly in layoutContainer so zOrder interleaves with text/images
         Repeater {
-            model: layoutProps.customElements ? layoutProps.customElements : []
+            model: (root.renderText && layoutProps && layoutProps.customElements) ? layoutProps.customElements : []
             
             delegate: Item {
                 property var elementData: modelData
+                readonly property string elementType: (elementData && elementData.elementId) ? elementData.elementId.split("_")[0] : ""
                 
                 visible: root.renderText
-                z: (elementData.zOrder !== undefined) ? elementData.zOrder : 11
-                x: elementData.bounds ? elementData.bounds.x : 0
-                y: elementData.bounds ? elementData.bounds.y : 0
-                width: elementData.bounds ? elementData.bounds.width : 0
-                height: elementData.bounds ? elementData.bounds.height : 0
+                z: (elementData && elementData.zOrder !== undefined) ? elementData.zOrder : 11
+                x: (elementData && elementData.bounds) ? elementData.bounds.x : 0
+                y: (elementData && elementData.bounds) ? elementData.bounds.y : 0
+                width: (elementData && elementData.bounds) ? elementData.bounds.width : 0
+                height: (elementData && elementData.bounds) ? elementData.bounds.height : 0
                 
                 Loader {
                     anchors.fill: parent
-                    sourceComponent: {
-                        let type = elementData.elementId.split("_")[0];
-                        return type === "Minimap" ? minimapComponent : textComponent;
-                    }
+                    sourceComponent: elementType === "Minimap" ? minimapComponent : textComponent
                 }
                 
                 Component {
@@ -445,7 +457,7 @@ Rectangle {
                         text: {
                             let de = AppContext.displayEngine
                             if (!de) return ""
-                            let type = elementData.elementId.split("_")[0];
+                            let type = elementType
                             if (type === "SlideCount") return de.totalSlideCount === 0 ? "" : (de.currentSlideNumber + " / " + de.totalSlideCount)
                             if (type === "GroupSlideCount") return de.totalGroupSlideCount === 0 ? "" : (de.currentGroupSlideIndex + " / " + de.totalGroupSlideCount)
                             if (type === "ComponentName") return de.currentComponentGroupName
@@ -464,7 +476,7 @@ Rectangle {
                         horizontalAlignment: root.getHAlign(elementData.alignment)
                         verticalAlignment: root.getVAlign(elementData.alignment)
                         wrapMode: Text.WordWrap
-                        textFormat: (elementData.elementId.split("_")[0] === "ShowProgress") ? Text.RichText : Text.PlainText
+                        textFormat: (elementType === "ShowProgress") ? Text.RichText : Text.PlainText
                         lineHeight: 1.0
                         lineHeightMode: Text.ProportionalHeight
                         renderType: root.textRenderType

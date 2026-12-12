@@ -64,7 +64,7 @@ public:
     QStringList monospaceFontFamilies() const;
 
     Q_INVOKABLE QUrl getLocalFileUrl(const QString& path) const;
-    Q_INVOKABLE QUrl getImageProviderUrl(const QString& path) const;
+    Q_INVOKABLE QUrl getImageProviderUrl(const QString& path, bool expandToFill = false) const;
 
     Q_INVOKABLE QColor getComponentColor(const QString& name, const QColor& fallbackColor) const;
     Q_INVOKABLE QString formatShortcut(const QString& sequence) const;

@@ -146,7 +146,7 @@
       this.useHttpMedia = false;
       this.bgImageEl = null;
       this.pendingMediaChunks = new Map();
-      this.mediaBlobUrls = new Map(); // LRU-capped at 20 Blob URLs (revoked on eviction)
+      this.mediaBlobUrls = new Map(); // LRU-capped at 24 Blob URLs (revoked on eviction)
 
       // Monotonic clock sync anchor: syncedHostNow = epochAtPerfZero + performance.now()
       this.epochAtPerfZero = Date.now() - performance.now();
@@ -243,6 +243,7 @@
 
     showWaiting(statusText) {
       this.layout = null;
+      this.pendingMediaChunks.clear();
       this.canvasEl.style.display = "none";
       this.waitingEl.style.display = "flex";
       if (this.waitingStatusEl && statusText) {
@@ -366,7 +367,8 @@
 
     _encodeMediaUrl(mediaId) {
       if (!mediaId) return "";
-      const encoded = mediaId.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+      const normalized = String(mediaId).replace(/\\/g, "/").replace(/^\/+/, "");
+      const encoded = normalized.split("/").map((seg) => encodeURIComponent(seg)).join("/");
       return `/media/${encoded}`;
     }
 
@@ -389,30 +391,49 @@
       const mediaId = msg.mediaId;
       if (!mediaId) return;
 
-      const total = msg.totalChunks || 1;
-      const idx = msg.chunkIndex || 0;
+      const total = msg.totalChunks === undefined ? 1 : msg.totalChunks;
+      const idx = msg.chunkIndex === undefined ? 0 : msg.chunkIndex;
+      if (!Number.isInteger(total) || total <= 0 || total > 512 ||
+          !Number.isInteger(idx) || idx < 0 || idx >= total) {
+        return;
+      }
+
       let entry = this.pendingMediaChunks.get(mediaId);
       if (!entry || entry.total !== total) {
         entry = {
           mimeType: msg.mimeType || "image/jpeg",
           total,
-          chunks: new Array(total),
+          byteChunks: new Array(total),
           received: 0
         };
+        this.pendingMediaChunks.delete(mediaId);
+        this.pendingMediaChunks.set(mediaId, entry);
+        // Cap partial/preempted chunk assemblies so low-RAM Chromecasts never leak
+        while (this.pendingMediaChunks.size > 4) {
+          const staleKey = this.pendingMediaChunks.keys().next().value;
+          this.pendingMediaChunks.delete(staleKey);
+        }
+      } else {
+        // Touch pending LRU
+        this.pendingMediaChunks.delete(mediaId);
         this.pendingMediaChunks.set(mediaId, entry);
       }
 
-      if (entry.chunks[idx] === undefined) {
-        entry.chunks[idx] = msg.data || "";
-        entry.received++;
+      if (entry.byteChunks[idx] === undefined) {
+        try {
+          entry.byteChunks[idx] = base64ToUint8Array(msg.data || "");
+          entry.received++;
+        } catch (err) {
+          console.warn("FOHMedia Receiver: Invalid base64 media chunk", mediaId, idx, err);
+          this.pendingMediaChunks.delete(mediaId);
+          return;
+        }
       }
 
       if (entry.received >= entry.total) {
         this.pendingMediaChunks.delete(mediaId);
         try {
-          const fullB64 = entry.chunks.join("");
-          const bytes = base64ToUint8Array(fullB64);
-          const blob = new Blob([bytes], { type: entry.mimeType });
+          const blob = new Blob(entry.byteChunks, { type: entry.mimeType });
           const blobUrl = URL.createObjectURL(blob);
 
           if (this.mediaBlobUrls.has(mediaId)) {
@@ -420,25 +441,31 @@
             this.mediaBlobUrls.delete(mediaId);
           }
           this.mediaBlobUrls.set(mediaId, blobUrl);
-          while (this.mediaBlobUrls.size > 20) {
-            const oldestKey = this.mediaBlobUrls.keys().next().value;
-            URL.revokeObjectURL(this.mediaBlobUrls.get(oldestKey));
-            this.mediaBlobUrls.delete(oldestKey);
+
+          const activeBgId = (this.layout && this.layout.canvas && this.layout.canvas.backgroundImage) || "";
+          const activeFgId = (this.state && this.state.foregroundImage) || "";
+          if (this.mediaBlobUrls.size > 24) {
+            for (const key of this.mediaBlobUrls.keys()) {
+              if (this.mediaBlobUrls.size <= 24) break;
+              if (key === mediaId || key === activeBgId || key === activeFgId) continue;
+              URL.revokeObjectURL(this.mediaBlobUrls.get(key));
+              this.mediaBlobUrls.delete(key);
+            }
           }
 
           // Refresh any active background or slideImage elements referencing this mediaId
           if (this.layout && !this.layout.disabled) {
-            const bgId = (this.layout.canvas && this.layout.canvas.backgroundImage) || "";
-            if (bgId === mediaId && this.bgImageEl) {
+            if (activeBgId === mediaId && this.bgImageEl) {
               this.bgImageEl.src = blobUrl;
               this.bgImageEl.style.display = "block";
             }
           }
-          if (this.state && this.state.foregroundImage === mediaId) {
+          if (activeFgId === mediaId) {
             for (const record of this.widgetDomMap.values()) {
               if (record.spec.kind === "slideImage" && record.imgEl) {
                 record.imgEl.src = blobUrl;
                 record.imgEl.style.display = "block";
+                record.el.style.display = "block";
                 record.lastMediaSrc = blobUrl;
               }
             }
@@ -456,6 +483,7 @@
       this.canvasHeight = canvas.height > 0 ? canvas.height : 1080;
 
       this.canvasEl.style.backgroundColor = canvas.backgroundColor || "#000000";
+      this.canvasEl.style.isolation = "isolate";
       this.canvasEl.style.display = "block";
       this.waitingEl.style.display = "none";
       this.updateScale();
@@ -475,7 +503,8 @@
       if (bgMediaId) {
         const bgImg = document.createElement("img");
         bgImg.className = "layout-bg-image";
-        bgImg.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;";
+        bgImg.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:-1;pointer-events:none;";
+        bgImg.onerror = () => { bgImg.style.display = "none"; };
         const bgSrc = this._resolveMediaSrc(bgMediaId);
         if (bgSrc) {
           bgImg.src = bgSrc;
@@ -502,6 +531,7 @@
           el.style.zIndex = zIdx;
           el.style.overflow = "hidden";
           el.style.boxSizing = "border-box";
+          el.style.display = "none";
           if (w.cornerRadius > 0) {
             el.style.borderRadius = `${w.cornerRadius}px`;
           }
@@ -513,6 +543,10 @@
           img.style.width = "100%";
           img.style.height = "100%";
           img.style.display = "none";
+          img.onerror = () => {
+            img.style.display = "none";
+            el.style.display = "none";
+          };
           if (w.fitMode === "fill") img.style.objectFit = "cover";
           else if (w.fitMode === "stretch") img.style.objectFit = "fill";
           else img.style.objectFit = "contain";
@@ -544,7 +578,8 @@
         el.style.height = `${w.h || 0}px`;
         el.style.zIndex = zIdx;
         el.style.color = w.fontColor || "#ffffff";
-        el.style.fontFamily = w.fontFamily ? `"${w.fontFamily}", "Bebas Neue", sans-serif` : `"Bebas Neue", sans-serif`;
+        const safeFont = w.fontFamily ? String(w.fontFamily).replace(/[\\"]/g, "") : "";
+        el.style.fontFamily = safeFont ? `"${safeFont}", "Bebas Neue", sans-serif` : `"Bebas Neue", sans-serif`;
         el.style.fontSize = `${w.fontSize || 60}px`;
         el.style.fontWeight = w.bold ? "700" : "400";
         el.style.fontStyle = w.italic ? "italic" : "normal";
@@ -594,8 +629,11 @@
                   record.lastMediaSrc = src;
                 }
                 record.imgEl.style.display = "block";
+                record.el.style.display = "block";
               } else {
                 record.imgEl.style.display = "none";
+                record.el.style.display = "none";
+                record.imgEl.removeAttribute("src");
                 record.lastMediaSrc = "";
               }
             }

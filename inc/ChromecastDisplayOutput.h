@@ -9,6 +9,8 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <atomic>
+#include <memory>
 
 #include "CastV2Client.h"
 #include "ScreenModel.h"
@@ -58,7 +60,7 @@ private:
         ChromecastTarget target;
         CastV2Client* client = nullptr;
         QQueue<PendingChunk> pendingPayloads;
-        QStringList uploadedMediaOrder; // LRU-capped at 20 entries per Cast client
+        QStringList uploadedMediaOrder; // LRU-capped at 16 entries (strictly below receiver's 24-entry cap)
     };
 
     void syncClientFontsAndPush(CastV2Client* client);
@@ -78,8 +80,11 @@ private:
     QByteArray m_lastStateUtf8;
     QString m_lastForegroundImage;
 
-    // In-process LRU cache of encoded media chunks (keyed by mediaId + mtime + size)
+    // In-process byte-budgeted LRU cache of encoded media chunks (keyed by mediaId + mtime + size)
     QHash<QString, QList<QByteArray>> m_encodedMediaCache;
+    QHash<QString, qsizetype> m_encodedMediaChunkBytes;
     QStringList m_encodedMediaCacheOrder;
+    qsizetype m_encodedMediaCacheBytes = 0;
     QSet<QString> m_encodingInFlight;
+    std::shared_ptr<std::atomic<quint64>> m_slideEncodeGen = std::make_shared<std::atomic<quint64>>(0);
 };

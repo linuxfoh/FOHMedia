@@ -1750,6 +1750,7 @@ SplitView {
                 anchors.fill: parent
                 cellWidth: 320 * zoomSlider.value
                 cellHeight: 180 * zoomSlider.value + 20
+                cacheBuffer: Math.max(200, cellHeight)
                 clip: true
                 focus: true
                 keyNavigationEnabled: false
@@ -2050,6 +2051,7 @@ SplitView {
                             globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
                             foregroundMedia: model.foregroundMedia ? model.foregroundMedia : ""
                             allowImageFallback: true
+                            renderTimers: false
                             topRightRadius: 11
                             bottomRightRadius: 11
                             quickEditEnabled: servicesView.isEditingArrangement
@@ -2143,15 +2145,43 @@ SplitView {
                     text: "Zoom:" 
                     font.bold: true
                 }
+                Timer {
+                    id: zoomPersistTimer
+                    interval: 250
+                    repeat: false
+                    onTriggered: AppContext.settingsManager.servicesZoom = zoomSlider.value
+                }
                 Slider {
                     id: zoomSlider
                     focusPolicy: Qt.NoFocus
                     Layout.preferredWidth: 200
                     from: 0.5
                     to: 2.5
-                    value: AppContext.settingsManager.servicesZoom // Base size multiplier
+                    Component.onCompleted: value = AppContext.settingsManager.servicesZoom
+                    Connections {
+                        target: AppContext.settingsManager
+                        function onServicesZoomChanged() {
+                            if (!zoomSlider.pressed && !zoomPersistTimer.running) {
+                                zoomSlider.value = AppContext.settingsManager.servicesZoom
+                            }
+                        }
+                    }
                     onMoved: {
-                        AppContext.settingsManager.servicesZoom = value
+                        if (!pressed) {
+                            zoomPersistTimer.restart()
+                        }
+                    }
+                    onPressedChanged: {
+                        if (!pressed) {
+                            zoomPersistTimer.stop()
+                            AppContext.settingsManager.servicesZoom = value
+                        }
+                    }
+                    Component.onDestruction: {
+                        if (zoomPersistTimer.running) {
+                            zoomPersistTimer.stop()
+                            AppContext.settingsManager.servicesZoom = value
+                        }
                     }
                 }
                 Label {

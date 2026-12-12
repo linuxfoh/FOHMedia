@@ -127,6 +127,7 @@ signals:
 
 private:
     void updateRawTextFromDeck();
+    void refreshAvailableLayoutsCache();
     QString importMediaFileForDeck(const QString& filePathOrUrl) const;
     void ensureImagesComponentReady();
 
@@ -136,6 +137,7 @@ private:
     QString m_rawLyricsText;
     QMap<QString, QString> m_screenLayouts;
     QVariantList m_libraryFiles;
+    QStringList m_availableLayouts;
     LyricsSyntaxHighlighter::ColorResolver m_componentColorResolver;
     QPointer<LyricsSyntaxHighlighter> m_highlighter;
 };

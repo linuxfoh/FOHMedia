@@ -85,7 +85,9 @@ Dialog {
                     Image {
                         source: fileUrl
                         fillMode: Image.PreserveAspectFit
+                        sourceSize: Qt.size(400, 400)
                         asynchronous: true
+                        smooth: true
                     }
                 }
                 

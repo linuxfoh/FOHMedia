@@ -191,6 +191,7 @@ private:
     QString getSettingsFilePath() const;
     void applyDefaults();
 
+    bool m_isLoading = false;
     int m_globalTransition = 0; // Legacy transition index
     QString m_transitionType = QStringLiteral("Cut");
     int m_transitionDurationMs = 0;

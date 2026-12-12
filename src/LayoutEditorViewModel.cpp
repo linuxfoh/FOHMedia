@@ -402,7 +402,16 @@ void LayoutEditorViewModel::selectBackgroundImage(const QString& fileUrl) {
     const QString localPath = url.isLocalFile() ? url.toLocalFile() : fileUrl;
 
     const QFileInfo fileInfo(localPath);
-    if (!fileInfo.exists()) return;
+    if (!fileInfo.exists() || !fileInfo.isFile()) return;
+
+    // Avoid duplicating images that already live inside Library::mediaDir()
+    const QString canonicalMedia = QDir(Library::mediaDir()).canonicalPath();
+    const QString canonicalSrc = fileInfo.canonicalFilePath();
+    if (!canonicalMedia.isEmpty() && !canonicalSrc.isEmpty() &&
+        canonicalSrc.startsWith(canonicalMedia + QLatin1Char('/'))) {
+        setBackgroundImage(QDir(canonicalMedia).relativeFilePath(canonicalSrc));
+        return;
+    }
 
     const QString destPath = Library::uniqueDestPath(Library::mediaDir(), fileInfo.fileName());
     if (QFile::copy(localPath, destPath)) {

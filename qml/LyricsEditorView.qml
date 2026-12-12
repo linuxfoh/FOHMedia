@@ -24,14 +24,17 @@ Item {
         }
     }
 
+    property bool _completedInit: false
+
     Component.onCompleted: {
         AppContext.lyricsModel.refreshLibrary()
         AppContext.lyricsModel.notifyAvailableLayoutsChanged()
         AppContext.lyricsModel.reloadCurrentDeck()
         root.editorMode = AppContext.lyricsModel.isCurrentDeckImageDeck ? "images" : "lyrics"
+        _completedInit = true
     }
     onVisibleChanged: {
-        if (visible) {
+        if (visible && _completedInit) {
             AppContext.lyricsModel.refreshLibrary()
             AppContext.lyricsModel.notifyAvailableLayoutsChanged()
         }
@@ -830,7 +833,7 @@ Item {
                                 anchors.margins: 8
                                 spacing: 8
                                 clip: true
-                                model: AppContext.lyricsModel.imageSlides
+                                model: root.editorMode === "images" ? AppContext.lyricsModel.imageSlides : []
 
                         delegate: Rectangle {
                             id: imgSlideCard
@@ -1628,6 +1631,7 @@ Item {
                     Layout.fillHeight: true
                     cellWidth: 320 * zoomSlider.value
                     cellHeight: 180 * zoomSlider.value + 20
+                    cacheBuffer: Math.max(200, cellHeight)
                     clip: true
                     model: AppContext.lyricsModel.previewDeckModel
 
@@ -1689,6 +1693,7 @@ Item {
                                 globalBackgroundMedia: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
                                 allowImageFallback: root.previewScreen !== "Stage"
                                 showBackground: true
+                                renderTimers: false
                                 topRightRadius: 11
                                 bottomRightRadius: 11
                             }
@@ -1747,15 +1752,43 @@ Item {
                         text: "Zoom:" 
                         font.bold: true
                     }
+                    Timer {
+                        id: zoomPersistTimer
+                        interval: 250
+                        repeat: false
+                        onTriggered: AppContext.settingsManager.slideDecksZoom = zoomSlider.value
+                    }
                     Slider {
                         id: zoomSlider
                         focusPolicy: Qt.NoFocus
                         Layout.preferredWidth: 200
                         from: 0.5
                         to: 2.5
-                        value: AppContext.settingsManager.slideDecksZoom
+                        Component.onCompleted: value = AppContext.settingsManager.slideDecksZoom
+                        Connections {
+                            target: AppContext.settingsManager
+                            function onSlideDecksZoomChanged() {
+                                if (!zoomSlider.pressed && !zoomPersistTimer.running) {
+                                    zoomSlider.value = AppContext.settingsManager.slideDecksZoom
+                                }
+                            }
+                        }
                         onMoved: {
-                            AppContext.settingsManager.slideDecksZoom = value
+                            if (!pressed) {
+                                zoomPersistTimer.restart()
+                            }
+                        }
+                        onPressedChanged: {
+                            if (!pressed) {
+                                zoomPersistTimer.stop()
+                                AppContext.settingsManager.slideDecksZoom = value
+                            }
+                        }
+                        Component.onDestruction: {
+                            if (zoomPersistTimer.running) {
+                                zoomPersistTimer.stop()
+                                AppContext.settingsManager.slideDecksZoom = value
+                            }
                         }
                     }
                     Label {

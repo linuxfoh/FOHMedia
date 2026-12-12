@@ -2,6 +2,7 @@
 
 #include <QBuffer>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
@@ -235,6 +236,28 @@ QList<QByteArray> buildFontChunkPayloads(const ResolvedFont& resolved) {
     return out;
 }
 
+namespace {
+bool imageHasEffectiveTransparency(const QImage& src) {
+    if (!src.hasAlphaChannel()) {
+        return false;
+    }
+    const QImage argb = (src.format() == QImage::Format_ARGB32 || src.format() == QImage::Format_ARGB32_Premultiplied)
+        ? src
+        : src.convertToFormat(QImage::Format_ARGB32);
+    const int h = argb.height();
+    const int w = argb.width();
+    for (int y = 0; y < h; ++y) {
+        const QRgb* line = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
+        for (int x = 0; x < w; ++x) {
+            if (qAlpha(line[x]) < 255) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+} // namespace
+
 QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
                                           const QString& filePath,
                                           int maxDim) {
@@ -243,7 +266,23 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
         return out;
     }
 
-    QImage img(filePath);
+    QImageReader reader(filePath);
+    reader.setAutoTransform(true);
+    if (!reader.canRead()) {
+        return out;
+    }
+
+    const QSize rawSize = reader.size();
+    if (maxDim > 0 && rawSize.isValid()) {
+        const bool rot90 = (reader.transformation() & QImageIOHandler::TransformationRotate90) != 0;
+        const QSize displayOrig = rot90 ? rawSize.transposed() : rawSize;
+        if (displayOrig.width() > maxDim || displayOrig.height() > maxDim) {
+            const QSize scaled = displayOrig.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
+            reader.setScaledSize(rot90 ? scaled.transposed() : scaled);
+        }
+    }
+
+    QImage img = reader.read();
     if (img.isNull()) {
         return out;
     }
@@ -252,26 +291,29 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
         img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
 
-    const bool hasAlpha = img.hasAlphaChannel();
+    // Only pay PNG size/latency when the image actually contains translucent pixels
+    const bool hasAlpha = imageHasEffectiveTransparency(img);
     QByteArray encoded;
     QBuffer buffer(&encoded);
     buffer.open(QIODevice::WriteOnly);
     QString mimeType;
+    bool saved = false;
     if (hasAlpha) {
-        img.save(&buffer, "PNG");
+        saved = img.save(&buffer, "PNG");
         mimeType = QStringLiteral("image/png");
     } else {
-        img.save(&buffer, "JPEG", 82);
+        saved = img.save(&buffer, "JPEG", 82);
         mimeType = QStringLiteral("image/jpeg");
     }
     buffer.close();
 
-    if (encoded.isEmpty()) {
+    if (!saved || encoded.isEmpty()) {
         return out;
     }
 
     // Cast V2 max message payload is 64 KB; ~33 KB raw -> ~44 KB base64 + JSON envelope stays well under limit.
     constexpr qsizetype kRawChunkBytes = 33 * 1024;
+    static_assert(kRawChunkBytes % 3 == 0, "Raw chunk size must be divisible by 3 to avoid mid-stream base64 padding");
     const int totalChunks = static_cast<int>((encoded.size() + kRawChunkBytes - 1) / kRawChunkBytes);
     out.reserve(totalChunks);
 

@@ -17,8 +17,15 @@ namespace Library {
     QString getShowTitle(const QString& filename);
     QString getDeckTitle(const QString& filename);
 
+    struct DeckMetadata {
+        QString title;
+        QString path;
+        bool isImageDeck = false;
+    };
+
     QList<QPair<QString, QString>> listShowsWithTitles();
     QList<QPair<QString, QString>> listDecksWithTitles();
+    QList<DeckMetadata> listDecksWithMetadata();
 
     QString importShowFile(const QString& srcPath);
     QString importSlidedeckFile(const QString& srcPath);

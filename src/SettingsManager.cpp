@@ -2,6 +2,8 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
+#include <QScopeGuard>
 #include <QJsonDocument>
 #include <QDebug>
 
@@ -65,6 +67,8 @@ void SettingsManager::loadSettings() {
     }
 
     if (doc.isObject()) {
+        m_isLoading = true;
+        const auto resetLoading = qScopeGuard([this]() { m_isLoading = false; });
         QJsonObject root = doc.object();
         
         // Read timers first so any intermediate saveSettings calls don't overwrite them with empty array
@@ -169,8 +173,11 @@ void SettingsManager::loadSettings() {
 }
 
 void SettingsManager::saveSettings() {
-    QString filePath = getSettingsFilePath();
-    QFile file(filePath);
+    if (m_isLoading) {
+        return;
+    }
+    const QString filePath = getSettingsFilePath();
+    QSaveFile file(filePath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         qWarning() << "Could not open settings file for writing:" << filePath;
         return;
@@ -222,9 +229,15 @@ void SettingsManager::saveSettings() {
     
     root["timers"] = m_timersJson;
 
-    QJsonDocument doc(root);
-    file.write(doc.toJson(QJsonDocument::Indented));
-    file.close();
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        qWarning() << "Failed writing settings file:" << filePath;
+        return;
+    }
+    if (!file.commit()) {
+        qWarning() << "Failed committing settings file:" << filePath;
+    }
 }
 
 void SettingsManager::setGlobalTransition(int transition) {

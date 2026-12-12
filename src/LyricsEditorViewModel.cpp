@@ -13,6 +13,7 @@
 LyricsEditorViewModel::LyricsEditorViewModel(QObject* parent)
     : QObject(parent), m_arrangementModel(new ArrangementViewModel(nullptr, this)),
       m_previewDeckModel(new SlideDeckViewModel(nullptr, this)) {
+    refreshAvailableLayoutsCache();
     newDeck();
     refreshLibrary();
 }
@@ -161,18 +162,23 @@ void LyricsEditorViewModel::addScreenLayoutMapping(const QString& screenName, co
     }
 }
 
-QStringList LyricsEditorViewModel::availableLayouts() const {
-    QStringList files = Library::listLayoutFiles();
+void LyricsEditorViewModel::refreshAvailableLayoutsCache() {
+    const QStringList files = Library::listLayoutFiles();
     QStringList names;
-    names.append("Disabled");
+    names.reserve(files.size() + 1);
+    names.append(QStringLiteral("Disabled"));
     for (const QString& file : files) {
-        QFileInfo info(file);
-        names.append(info.completeBaseName());
+        names.append(QFileInfo(file).completeBaseName());
     }
-    return names;
+    m_availableLayouts = std::move(names);
+}
+
+QStringList LyricsEditorViewModel::availableLayouts() const {
+    return m_availableLayouts;
 }
 
 void LyricsEditorViewModel::notifyAvailableLayoutsChanged() {
+    refreshAvailableLayoutsCache();
     emit availableLayoutsChanged();
 }
 
@@ -214,18 +220,13 @@ QStringList LyricsEditorViewModel::availableComponents() const {
 
 void LyricsEditorViewModel::refreshLibrary() {
     m_libraryFiles.clear();
-    auto list = Library::listDecksWithTitles();
-    for (const auto& pair : list) {
+    const auto list = Library::listDecksWithMetadata();
+    m_libraryFiles.reserve(list.size());
+    for (const auto& meta : list) {
         QVariantMap map;
-        map["title"] = pair.first;
-        map["filename"] = pair.second;
-        bool isImg = false;
-        QFile f(pair.second);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QByteArray bytes = f.readAll();
-            isImg = bytes.contains("\"foreground_image\"") || bytes.contains("\"Images\":");
-        }
-        map["isImageDeck"] = isImg;
+        map[QStringLiteral("title")] = meta.title;
+        map[QStringLiteral("filename")] = meta.path;
+        map[QStringLiteral("isImageDeck")] = meta.isImageDeck;
         m_libraryFiles.append(map);
     }
     emit libraryFilesChanged();

@@ -646,17 +646,13 @@ void ShowViewModel::importShow(const QString& filePath) {
 
 QVariantList ShowViewModel::getAvailableDecks() const {
     QVariantList list;
-    for (const auto& pair : Library::listDecksWithTitles()) {
+    const auto decks = Library::listDecksWithMetadata();
+    list.reserve(decks.size());
+    for (const auto& meta : decks) {
         QVariantMap map;
-        map["title"] = pair.first;
-        map["path"] = pair.second;
-        bool isImg = false;
-        QFile f(pair.second);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QByteArray bytes = f.readAll();
-            isImg = bytes.contains("\"foreground_image\"") || bytes.contains("\"Images\":");
-        }
-        map["isImageDeck"] = isImg;
+        map[QStringLiteral("title")] = meta.title;
+        map[QStringLiteral("path")] = meta.path;
+        map[QStringLiteral("isImageDeck")] = meta.isImageDeck;
         list.append(map);
     }
     return list;

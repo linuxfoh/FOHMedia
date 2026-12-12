@@ -372,8 +372,12 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
     }
 
     const QByteArray method = reqLine.at(0);
-    const QUrl url(QString::fromUtf8(reqLine.at(1)));
-    const QString path = url.path();
+    const QUrl url = QUrl::fromEncoded(reqLine.at(1), QUrl::StrictMode);
+    if (!url.isValid()) {
+        sendHttpResponse(conn->socket, 400, "Bad Request", "text/plain", "Bad Request");
+        return;
+    }
+    const QString path = url.path(QUrl::FullyDecoded);
 
     QHash<QByteArray, QByteArray> headers;
     for (qsizetype i = 1; i < lines.size(); ++i) {
@@ -433,11 +437,23 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         return;
     }
 
-    // 2b. Media endpoint for layout fixed background images & slide images (cached via ETag)
+    // 2b. Media endpoint for layout fixed background images & slide images (cached via ETag, streamed asynchronously)
     if (path.startsWith(QLatin1String("/media/"))) {
-        const QString relEncoded = path.mid(7);
-        const QString relPath = QUrl::fromPercentEncoding(relEncoded.toUtf8());
-        if (relPath.isEmpty() || relPath.contains(QLatin1String(".."))) {
+        const QString relPath = path.mid(7);
+        bool invalidPath = relPath.isEmpty() ||
+                           relPath.startsWith(QLatin1Char('/')) ||
+                           relPath.contains(QChar(0)) ||
+                           relPath.contains(QLatin1Char('\\'));
+        if (!invalidPath) {
+            const QStringList segments = relPath.split(QLatin1Char('/'));
+            for (const QString& seg : segments) {
+                if (seg == QLatin1String("..") || seg == QLatin1String(".")) {
+                    invalidPath = true;
+                    break;
+                }
+            }
+        }
+        if (invalidPath) {
             sendHttpResponse(conn->socket, 403, "Forbidden", "text/plain", "Forbidden");
             return;
         }
@@ -446,7 +462,7 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         const QString canonicalBase = mediaBase.canonicalPath();
         const QFileInfo fi(mediaBase.filePath(relPath));
         const QString canonicalFile = fi.canonicalFilePath();
-        if (canonicalBase.isEmpty() || canonicalFile.isEmpty() ||
+        if (canonicalBase.isEmpty() || canonicalFile.isEmpty() || !fi.exists() || !fi.isFile() ||
             !canonicalFile.startsWith(canonicalBase + QLatin1Char('/'))) {
             sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
             return;
@@ -465,43 +481,108 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         }
 
         constexpr qint64 kMaxMediaBytes = 50LL * 1024 * 1024;
-        if (fi.size() <= 0 || fi.size() > kMaxMediaBytes) {
+        if (fi.size() <= 0) {
+            sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
+            return;
+        }
+        if (fi.size() > kMaxMediaBytes) {
             sendHttpResponse(conn->socket, 413, "Payload Too Large", "text/plain", "Payload Too Large");
             return;
         }
 
         const QByteArray etag = "\"" + QByteArray::number(fi.size()) + "-" +
                                 QByteArray::number(fi.lastModified().toMSecsSinceEpoch()) + "\"";
-        if (headers.value("if-none-match") == etag) {
+        const QByteArray ifNoneMatch = headers.value("if-none-match").trimmed();
+        bool etagMatched = false;
+        if (!ifNoneMatch.isEmpty()) {
+            if (ifNoneMatch == "*") {
+                etagMatched = true;
+            } else {
+                const QList<QByteArray> candidates = ifNoneMatch.split(',');
+                for (QByteArray cand : candidates) {
+                    cand = cand.trimmed();
+                    if (cand.startsWith("W/")) {
+                        cand = cand.mid(2).trimmed();
+                    }
+                    if (cand == etag) {
+                        etagMatched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (etagMatched) {
             QByteArray resp;
             resp.append("HTTP/1.1 304 Not Modified\r\nETag: ");
             resp.append(etag);
-            resp.append("\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n");
+            resp.append("\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
             conn->socket->write(resp);
-            conn->socket->flush();
             conn->socket->disconnectFromHost();
             return;
         }
 
-        QFile mediaFile(canonicalFile);
-        if (!mediaFile.open(QIODevice::ReadOnly)) {
+        auto* mediaFile = new QFile(canonicalFile, conn->socket);
+        if (!mediaFile->open(QIODevice::ReadOnly)) {
+            mediaFile->deleteLater();
             sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
             return;
         }
-        const QByteArray body = (method == "HEAD") ? QByteArray() : mediaFile.readAll();
-        QByteArray resp;
-        resp.reserve(256 + body.size());
-        resp.append("HTTP/1.1 200 OK\r\nContent-Type: ");
-        resp.append(mime);
-        resp.append("\r\nContent-Length: ");
-        resp.append(QByteArray::number(fi.size()));
-        resp.append("\r\nETag: ");
-        resp.append(etag);
-        resp.append("\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n");
-        resp.append(body);
-        conn->socket->write(resp);
-        conn->socket->flush();
-        conn->socket->disconnectFromHost();
+        const qint64 actualSize = mediaFile->size();
+        if (actualSize <= 0 || actualSize > kMaxMediaBytes) {
+            mediaFile->close();
+            mediaFile->deleteLater();
+            sendHttpResponse(conn->socket, actualSize <= 0 ? 404 : 413,
+                             actualSize <= 0 ? "Not Found" : "Payload Too Large",
+                             "text/plain",
+                             actualSize <= 0 ? "Not Found" : "Payload Too Large");
+            return;
+        }
+
+        QByteArray hdr;
+        hdr.reserve(256);
+        hdr.append("HTTP/1.1 200 OK\r\nContent-Type: ");
+        hdr.append(mime);
+        hdr.append("\r\nContent-Length: ");
+        hdr.append(QByteArray::number(actualSize));
+        hdr.append("\r\nETag: ");
+        hdr.append(etag);
+        hdr.append("\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+        conn->socket->write(hdr);
+
+        if (method == "HEAD") {
+            mediaFile->close();
+            mediaFile->deleteLater();
+            conn->socket->disconnectFromHost();
+            return;
+        }
+
+        // Stream file in 64 KB chunks driven by bytesWritten to avoid multi-copy RAM spikes & UI stalls
+        QTcpSocket* sock = conn->socket;
+        auto pumpChunks = [sock, mediaFile]() {
+            if (!mediaFile->isOpen()) return;
+            constexpr qint64 kChunkSize = 64 * 1024;
+            constexpr qint64 kMaxBuffered = 256 * 1024;
+            while (sock->bytesToWrite() < kMaxBuffered && !mediaFile->atEnd()) {
+                const QByteArray chunk = mediaFile->read(kChunkSize);
+                if (chunk.isEmpty()) break;
+                if (sock->write(chunk) < 0) {
+                    mediaFile->close();
+                    mediaFile->deleteLater();
+                    sock->abort();
+                    return;
+                }
+            }
+            if (mediaFile->atEnd()) {
+                mediaFile->close();
+                mediaFile->deleteLater();
+                sock->disconnectFromHost();
+            }
+        };
+
+        connect(sock, &QTcpSocket::bytesWritten, mediaFile, [pumpChunks](qint64) {
+            pumpChunks();
+        });
+        pumpChunks();
         return;
     }
 

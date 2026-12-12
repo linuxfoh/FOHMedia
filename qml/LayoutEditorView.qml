@@ -711,12 +711,15 @@ Item {
                                 if (!AppContext.layoutEditorModel.hasActiveLayout || AppContext.layoutEditorModel.backgroundImage === "") {
                                     return ""
                                 }
-                                if (AppContext.layoutEditorModel.backgroundImage.indexOf("/") !== -1) {
-                                    return "file://" + AppContext.layoutEditorModel.backgroundImage
-                                }
-                                return "file://" + AppContext.layoutEditorModel.mediaDir + "/" + AppContext.layoutEditorModel.backgroundImage
+                                return AppContext.getImageProviderUrl(AppContext.layoutEditorModel.backgroundImage, true)
                             }
                             fillMode: Image.PreserveAspectCrop
+                            sourceSize: Qt.size(
+                                Math.max(64, Math.min(3840, canvasContainer.targetWidth)),
+                                Math.max(64, Math.min(2160, canvasContainer.targetHeight))
+                            )
+                            asynchronous: true
+                            smooth: true
                             visible: AppContext.layoutEditorModel.hasActiveLayout && AppContext.layoutEditorModel.backgroundImage !== ""
                         }
 
@@ -1564,11 +1567,12 @@ Item {
                                     Image {
                                         anchors.fill: parent
                                         fillMode: Image.PreserveAspectCrop
+                                        sourceSize: Qt.size(384, 192)
+                                        asynchronous: true
+                                        smooth: true
                                         source: {
                                             if (AppContext.layoutEditorModel.backgroundImage === "") return ""
-                                            if (AppContext.layoutEditorModel.backgroundImage.indexOf("/") !== -1)
-                                                return "file://" + AppContext.layoutEditorModel.backgroundImage
-                                            return "file://" + AppContext.layoutEditorModel.mediaDir + "/" + AppContext.layoutEditorModel.backgroundImage
+                                            return AppContext.getImageProviderUrl(AppContext.layoutEditorModel.backgroundImage, true)
                                         }
                                     }
                                 }

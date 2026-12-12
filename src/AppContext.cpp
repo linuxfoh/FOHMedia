@@ -253,7 +253,7 @@ QUrl AppContext::getLocalFileUrl(const QString& path) const {
     }
 }
 
-QUrl AppContext::getImageProviderUrl(const QString& path) const {
+QUrl AppContext::getImageProviderUrl(const QString& path, bool expandToFill) const {
     QUrl localUrl = getLocalFileUrl(path);
     if (localUrl.isEmpty()) return localUrl;
     
@@ -269,7 +269,8 @@ QUrl AppContext::getImageProviderUrl(const QString& path) const {
     
     // If it's a local file, route it to our MediaImageProvider
     if (localUrl.isLocalFile()) {
-        return QUrl("image://media/" + QUrl::toPercentEncoding(localUrl.toLocalFile()));
+        const QString prefix = expandToFill ? QStringLiteral("image://media/fill/") : QStringLiteral("image://media/");
+        return QUrl(prefix + QString::fromLatin1(QUrl::toPercentEncoding(localUrl.toLocalFile())));
     }
     
     return localUrl;

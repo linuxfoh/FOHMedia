@@ -96,10 +96,37 @@ void ChromecastDisplayOutput::stop(bool sendStopToReceiver) {
         }
     }
     m_clients.clear();
+    m_slideEncodeGen->fetch_add(1, std::memory_order_relaxed);
+    m_encodedMediaCache.clear();
+    m_encodedMediaChunkBytes.clear();
+    m_encodedMediaCacheOrder.clear();
+    m_encodedMediaCacheBytes = 0;
+    m_encodingInFlight.clear();
 }
 
 void ChromecastDisplayOutput::updateLayout(const StageProtocol::LayoutPayload& payload) {
+    const bool bgChanged = (m_lastLayout.backgroundImage != payload.backgroundImage);
     m_lastLayout = payload;
+
+    if (bgChanged) {
+        // Preempt any queued chunks for the superseded background image
+        for (auto& entry : m_clients) {
+            QQueue<PendingChunk> kept;
+            QSet<QString> droppedBgMedia;
+            while (!entry.pendingPayloads.isEmpty()) {
+                PendingChunk c = entry.pendingPayloads.dequeue();
+                if (c.isSlideImage || c.mediaId.isEmpty() || c.mediaId == m_lastLayout.backgroundImage) {
+                    kept.enqueue(std::move(c));
+                } else {
+                    droppedBgMedia.insert(c.mediaId);
+                }
+            }
+            entry.pendingPayloads = std::move(kept);
+            for (const QString& droppedId : droppedBgMedia) {
+                entry.uploadedMediaOrder.removeAll(droppedId);
+            }
+        }
+    }
 
     for (auto& entry : m_clients) {
         if (entry.client && entry.client->isReady()) {
@@ -121,6 +148,9 @@ void ChromecastDisplayOutput::updateState(const QByteArray& compactStateJsonUtf8
     m_lastStateUtf8 = compactStateJsonUtf8;
     const bool fgChanged = (m_lastForegroundImage != foregroundImage);
     m_lastForegroundImage = foregroundImage;
+    if (fgChanged) {
+        m_slideEncodeGen->fetch_add(1, std::memory_order_relaxed);
+    }
 
     for (auto& entry : m_clients) {
         if (entry.client && entry.client->isReady()) {
@@ -253,7 +283,7 @@ void ChromecastDisplayOutput::enqueueMediaChunksForClient(ClientEntry& entry,
         entry.pendingPayloads.enqueue(PendingChunk{isSlideImage, mediaId, chunk});
     }
     entry.uploadedMediaOrder.append(mediaId);
-    while (entry.uploadedMediaOrder.size() > 20) {
+    while (entry.uploadedMediaOrder.size() > 16) {
         entry.uploadedMediaOrder.removeFirst();
     }
     if (m_fontPaceTimer && !m_fontPaceTimer->isActive()) {
@@ -308,7 +338,19 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
     m_encodingInFlight.insert(cacheKey);
 
     QPointer<ChromecastDisplayOutput> guard(this);
-    QThreadPool::globalInstance()->start([guard, cacheKey, mediaId, fullPath, isSlideImage]() {
+    const auto genCounter = m_slideEncodeGen;
+    const quint64 expectedGen = genCounter->load(std::memory_order_relaxed);
+    QThreadPool::globalInstance()->start([guard, genCounter, expectedGen, cacheKey, mediaId, fullPath, isSlideImage]() {
+        // Abort obsolete slide image encodes BEFORE hitting disk/decoder during rapid scrubbing
+        if (isSlideImage && genCounter->load(std::memory_order_relaxed) != expectedGen) {
+            if (QCoreApplication* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [guard, cacheKey]() {
+                    if (guard) guard->m_encodingInFlight.remove(cacheKey);
+                }, Qt::QueuedConnection);
+            }
+            return;
+        }
+
         const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads(mediaId, fullPath, 1280);
         QCoreApplication* app = QCoreApplication::instance();
         if (!app) return;
@@ -317,12 +359,27 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
             guard->m_encodingInFlight.remove(cacheKey);
             if (chunks.isEmpty() || !guard->m_running) return;
 
+            qsizetype entryBytes = 0;
+            for (const QByteArray& c : chunks) {
+                entryBytes += c.size();
+            }
+
+            if (guard->m_encodedMediaChunkBytes.contains(cacheKey)) {
+                guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.value(cacheKey);
+            }
             guard->m_encodedMediaCache.insert(cacheKey, chunks);
+            guard->m_encodedMediaChunkBytes.insert(cacheKey, entryBytes);
+            guard->m_encodedMediaCacheBytes += entryBytes;
             guard->m_encodedMediaCacheOrder.removeAll(cacheKey);
             guard->m_encodedMediaCacheOrder.append(cacheKey);
-            while (guard->m_encodedMediaCacheOrder.size() > 24) {
+
+            constexpr qsizetype kMaxMediaCacheBytes = 24 * 1024 * 1024;
+            while ((guard->m_encodedMediaCacheOrder.size() > 24 ||
+                    guard->m_encodedMediaCacheBytes > kMaxMediaCacheBytes) &&
+                   guard->m_encodedMediaCacheOrder.size() > 1) {
                 const QString evicted = guard->m_encodedMediaCacheOrder.takeFirst();
                 guard->m_encodedMediaCache.remove(evicted);
+                guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(evicted);
             }
 
             const bool matchesSlide = guard->m_lastLayout.hasSlideImageWidget && guard->m_lastForegroundImage == mediaId;
@@ -345,7 +402,11 @@ void ChromecastDisplayOutput::drainNextFontChunk() {
             entry.pendingPayloads.clear();
             continue;
         }
-        entry.client->sendStageRawJson(entry.pendingPayloads.dequeue().payload);
+        const PendingChunk chunk = entry.pendingPayloads.dequeue();
+        if (!entry.client->sendStageRawJson(chunk.payload) && !chunk.mediaId.isEmpty()) {
+            // Send failed: allow retry on next state/layout push rather than assuming uploaded
+            entry.uploadedMediaOrder.removeAll(chunk.mediaId);
+        }
         if (!entry.pendingPayloads.isEmpty()) {
             anyRemaining = true;
         }
