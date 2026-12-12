@@ -28,6 +28,8 @@ struct LayoutPayload {
     QString layoutName;
     QByteArray compactJsonUtf8;
     QList<FontSpec> requiredFonts;
+    bool hasSlideImageWidget = false;
+    QString backgroundImage;
 
     bool isValid() const { return !compactJsonUtf8.isEmpty(); }
 };
@@ -67,5 +69,11 @@ LayoutPayload buildLayoutPayload(const SlideLayout& layout,
 
 /// Pre-serialize all `font_chunk` UTF-8 JSON payloads for a resolved font once.
 QList<QByteArray> buildFontChunkPayloads(const ResolvedFont& resolved);
+
+/// Thread-safe: load, optionally downscale, encode (JPEG q82 opaque / PNG alpha), and base64-chunk
+/// an image file into `media_chunk` UTF-8 JSON payloads for Cast V2 delivery.
+QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
+                                          const QString& filePath,
+                                          int maxDim = 1280);
 
 } // namespace StageProtocol

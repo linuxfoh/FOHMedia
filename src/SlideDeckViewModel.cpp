@@ -1115,7 +1115,7 @@ void SlideDeckViewModel::addImagesToDeck(const QVariantList& urls) {
     if (!compSlides.isEmpty()) {
         defaultLayouts = compSlides.last().layouts;
     } else {
-        defaultLayouts["Audience"] = "Default.fohl";
+        defaultLayouts["Audience"] = Library::ensureDefaultImageLayout();
         defaultLayouts["Stage"] = "StageDefault.fohl";
     }
 

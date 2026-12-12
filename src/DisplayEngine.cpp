@@ -520,6 +520,10 @@ QJsonObject DisplayEngine::buildChromecastStateJson() const {
 
     state[QStringLiteral("componentName")] = currentComponentGroupName();
     state[QStringLiteral("nextComponentName")] = nextComponentGroupName();
+    state[QStringLiteral("foregroundImage")] =
+        (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size())
+            ? m_deck[m_currentSlideIndex].foregroundImage
+            : QString();
 
     // ShowProgress (structured setlist matching ShowViewModel::showProgressText)
     QJsonObject showProgressObj;
@@ -605,7 +609,7 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
         if (forceLayoutRefresh || item.chromecastOutput->currentLayoutName() != targetLayout) {
             item.chromecastOutput->updateLayout(getOrBuildLayout(targetLayout));
         }
-        item.chromecastOutput->updateState(stateUtf8);
+        item.chromecastOutput->updateState(stateUtf8, currentSlide.foregroundImage);
     }
 
     if (hasAnyWeb) {

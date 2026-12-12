@@ -13,6 +13,7 @@
 #include "../inc/Show.h"
 #include "../inc/ShowViewModel.h"
 #include "../inc/ShowSerializer.h"
+#include "../inc/Library.h"
 #include "../inc/LyricsEditorViewModel.h"
 #include "../inc/LyricsSyntaxHighlighter.h"
 #include <QTextDocument>
@@ -2738,6 +2739,272 @@ private slots:
             QCOMPARE(slideXAnim->property("running").toBool(), false);
             QCOMPARE(rootItem->property("displayedSlideText").toString(), QString("After Slide"));
         }
+    }
+
+    void testSlideLayoutImageAndZOrderRoundTrip() {
+        // 1. Full round-trip with Slide Image box, Z-order, locking, and optional Main Text
+        SlideLayout src;
+        src.name = "StageWithImage";
+        src.targetScreen = "Stage";
+        src.backgroundImage = "stage_bg.png";
+        src.hasMainText = false;
+        src.mainTextZOrder = 4;
+        src.mainTextLocked = true;
+        src.hasSlideImage = true;
+        src.slideImageBounds = QRect(120, 80, 800, 450);
+        src.slideImageFitMode = "fill";
+        src.slideImageCornerRadius = 18;
+        src.slideImageBorderWidth = 4;
+        src.slideImageBorderColor = QColor("#ff22c55e");
+        src.slideImageZOrder = 2;
+        src.slideImageLocked = true;
+
+        SlideLayoutTimer timer;
+        timer.timerId = "clock1";
+        timer.bounds = QRect(1400, 40, 460, 120);
+        timer.zOrder = 9;
+        timer.locked = true;
+        src.timers.append(timer);
+
+        const QJsonObject json = src.toJson();
+        const SlideLayout loaded = SlideLayout::fromJson(json);
+
+        QCOMPARE(loaded.hasMainText, false);
+        QCOMPARE(loaded.mainTextZOrder, 4);
+        QCOMPARE(loaded.mainTextLocked, true);
+        QCOMPARE(loaded.hasSlideImage, true);
+        QCOMPARE(loaded.slideImageBounds, QRect(120, 80, 800, 450));
+        QCOMPARE(loaded.slideImageFitMode, QString("fill"));
+        QCOMPARE(loaded.slideImageCornerRadius, 18);
+        QCOMPARE(loaded.slideImageBorderWidth, 4);
+        QCOMPARE(loaded.slideImageBorderColor, QColor("#ff22c55e"));
+        QCOMPARE(loaded.slideImageZOrder, 2);
+        QCOMPARE(loaded.slideImageLocked, true);
+        QCOMPARE(loaded.timers.size(), 1);
+        QCOMPARE(loaded.timers[0].zOrder, 9);
+        QCOMPARE(loaded.timers[0].locked, true);
+
+        // 2. Legacy .fohl JSON backwards compatibility (no new keys)
+        QJsonObject legacy;
+        legacy["name"] = "Legacy";
+        legacy["targetScreen"] = "Audience";
+        legacy["width"] = 1920;
+        legacy["height"] = 1080;
+        const SlideLayout legacyLoaded = SlideLayout::fromJson(legacy);
+        QCOMPARE(legacyLoaded.hasMainText, true);
+        QCOMPARE(legacyLoaded.hasSlideImage, false);
+        QCOMPARE(legacyLoaded.slideImageFitMode, QString("fit"));
+    }
+
+    void testStageProtocolSlideImageAndMediaChunks() {
+        SlideLayout layout;
+        layout.name = "StageImgTest";
+        layout.targetScreen = "Stage";
+        layout.backgroundImage = "fixed_bg.jpg";
+        layout.hasMainText = false;
+        layout.hasSlideImage = true;
+        layout.slideImageBounds = QRect(50, 60, 640, 360);
+        layout.slideImageFitMode = "fill";
+        layout.slideImageCornerRadius = 12;
+        layout.slideImageBorderWidth = 3;
+        layout.slideImageBorderColor = QColor(Qt::white);
+        layout.slideImageZOrder = 5;
+
+        const StageProtocol::LayoutPayload payload = StageProtocol::buildLayoutPayload(layout, "StageImgTest", false);
+        QVERIFY(payload.isValid());
+        QCOMPARE(payload.hasSlideImageWidget, true);
+        QCOMPARE(payload.backgroundImage, QString("fixed_bg.jpg"));
+
+        const QJsonObject obj = QJsonDocument::fromJson(payload.compactJsonUtf8).object();
+        QCOMPARE(obj["canvas"].toObject()["backgroundImage"].toString(), QString("fixed_bg.jpg"));
+
+        const QJsonArray widgets = obj["widgets"].toArray();
+        bool foundSlideImg = false;
+        bool foundMainText = false;
+        for (const QJsonValue& v : widgets) {
+            const QJsonObject w = v.toObject();
+            if (w["kind"].toString() == "slideImage") {
+                foundSlideImg = true;
+                QCOMPARE(w["x"].toInt(), 50);
+                QCOMPARE(w["y"].toInt(), 60);
+                QCOMPARE(w["w"].toInt(), 640);
+                QCOMPARE(w["h"].toInt(), 360);
+                QCOMPARE(w["z"].toInt(), 5);
+                QCOMPARE(w["fitMode"].toString(), QString("fill"));
+                QCOMPARE(w["cornerRadius"].toInt(), 12);
+                QCOMPARE(w["borderWidth"].toInt(), 3);
+            } else if (w["kind"].toString() == "mainText") {
+                foundMainText = true;
+            }
+        }
+        QVERIFY(foundSlideImg);
+        QVERIFY(!foundMainText);
+
+        // Verify buildMediaChunkPayloads encodes and chunks an image cleanly
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString imgPath = tempDir.filePath("sample.png");
+        QImage img(160, 90, QImage::Format_RGB32);
+        img.fill(QColor(30, 144, 255));
+        QVERIFY(img.save(imgPath, "PNG"));
+
+        const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads("sample.png", imgPath, 1280);
+        QVERIFY(!chunks.isEmpty());
+        QByteArray reassembledB64;
+        for (int i = 0; i < chunks.size(); ++i) {
+            const QJsonObject c = QJsonDocument::fromJson(chunks[i]).object();
+            QCOMPARE(c["type"].toString(), QString("media_chunk"));
+            QCOMPARE(c["mediaId"].toString(), QString("sample.png"));
+            QCOMPARE(c["chunkIndex"].toInt(), i);
+            QCOMPARE(c["totalChunks"].toInt(), static_cast<int>(chunks.size()));
+            reassembledB64.append(c["data"].toString().toLatin1());
+        }
+        QImage decoded;
+        QVERIFY(decoded.loadFromData(QByteArray::fromBase64(reassembledB64)));
+        QCOMPARE(decoded.size(), QSize(160, 90));
+    }
+
+    void testLayoutEditorViewModelUndoZOrderAndImageBox() {
+        LayoutEditorViewModel vm;
+        const QString testName = QStringLiteral("__TestImageLayout_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        vm.createNewLayout(testName, QStringLiteral("Stage"));
+        QVERIFY(vm.hasActiveLayout());
+        QCOMPARE(vm.targetScreen(), QString("Stage"));
+
+        // Add Slide Image box & verify properties + undo/redo
+        QCOMPARE(vm.hasSlideImage(), false);
+        vm.setHasSlideImage(true);
+        QCOMPARE(vm.hasSlideImage(), true);
+        QCOMPARE(vm.canUndo(), true);
+
+        vm.setSelectedElementId("slideImage");
+        vm.setSlideImageBounds(QRect(100, 100, 640, 360));
+        vm.setSlideImageFitMode("fill");
+        vm.setSlideImageCornerRadius(16);
+        QCOMPARE(vm.slideImageBounds(), QRect(100, 100, 640, 360));
+        QCOMPARE(vm.slideImageFitMode(), QString("fill"));
+        QCOMPARE(vm.slideImageCornerRadius(), 16);
+
+        // Nudge & Lock enforcement
+        vm.nudgeSelected(10, 20);
+        QCOMPARE(vm.slideImageBounds(), QRect(110, 120, 640, 360));
+        vm.setElementLocked("slideImage", true);
+        vm.nudgeSelected(50, 50);
+        QCOMPARE(vm.slideImageBounds(), QRect(110, 120, 640, 360)); // Locked: unchanged
+        vm.setElementLocked("slideImage", false);
+
+        // Z-order bringToFront puts slideImage at top of layers list
+        vm.bringToFront("slideImage");
+        const QVariantList layers = vm.layers();
+        QVERIFY(!layers.isEmpty());
+        QCOMPARE(layers.first().toMap()["id"].toString(), QString("slideImage"));
+
+        // Undo & Redo
+        vm.undo();
+        QCOMPARE(vm.canRedo(), true);
+        vm.redo();
+        QCOMPARE(vm.layers().first().toMap()["id"].toString(), QString("slideImage"));
+
+        // Clean up temporary layout file
+        vm.removeActiveLayout();
+    }
+
+    void testLyricsEditorPreservesImageDeckOnSave() {
+        // Create a temporary image deck with 2 image slides on disk
+        const QString deckTitle = QStringLiteral("__TestImageDeck_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        SlideDeck tempDeck(deckTitle);
+        SlideData s1;
+        s1.lines = {""};
+        s1.foregroundImage = "testdir/img1.jpg";
+        s1.layouts["Audience"] = "ImageDefault";
+        s1.layouts["Stage"] = "StageDefault";
+
+        SlideData s2;
+        s2.lines = {""};
+        s2.foregroundImage = "testdir/img2.jpg";
+        s2.layouts["Audience"] = "ImageDefault";
+        s2.layouts["Stage"] = "StageDefault";
+
+        tempDeck.addComponent("Images", {s1, s2});
+        tempDeck.setComponentOrder({"Images"});
+        Arrangement* arr = tempDeck.appendArrangement("Master");
+        arr->appendComponent("Images");
+        tempDeck.setDefaultArrangement("Master");
+        tempDeck.setActiveArrangement("Master");
+
+        ShowSerializer::saveDeckToFile(&tempDeck);
+        const QString savedFileName = tempDeck.sourceFile();
+        QVERIFY(!savedFileName.isEmpty());
+
+        LyricsEditorViewModel lyricsVm;
+        lyricsVm.loadFromLibrary(savedFileName);
+        lyricsVm.setScreenLayoutMapping("Stage", "Stage Image");
+        lyricsVm.saveDeck(true);
+
+        // Reload from disk and verify both image slides and the updated Stage layout are preserved
+        const QString fullPath = QDir(Library::slidedecksDir()).filePath(savedFileName);
+        std::unique_ptr<SlideDeck> reloaded(ShowSerializer::loadFohdFile(fullPath, static_cast<QObject*>(nullptr)));
+        QVERIFY(reloaded != nullptr);
+        const auto slides = reloaded->components().value("Images");
+        QCOMPARE(slides.size(), 2);
+        QCOMPARE(slides[0].foregroundImage, QString("testdir/img1.jpg"));
+        QCOMPARE(slides[1].foregroundImage, QString("testdir/img2.jpg"));
+        QCOMPARE(slides[0].layouts.value("Stage"), QString("Stage Image"));
+        QCOMPARE(slides[1].layouts.value("Stage"), QString("Stage Image"));
+        QCOMPARE(slides[0].layouts.value("Audience"), QString("ImageDefault"));
+
+        QFile::remove(fullPath);
+    }
+
+    void testSlideDecksImageCrudAndOverlayText() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString img1Path = tempDir.filePath("one.png");
+        const QString img2Path = tempDir.filePath("two.png");
+        QImage img(64, 36, QImage::Format_RGB32);
+        img.fill(Qt::darkGreen);
+        QVERIFY(img.save(img1Path, "PNG"));
+        img.fill(Qt::darkBlue);
+        QVERIFY(img.save(img2Path, "PNG"));
+
+        LyricsEditorViewModel vm;
+        const QString deckName = QStringLiteral("__TestImgCrud_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        vm.newImageDeck(deckName);
+        QCOMPARE(vm.isCurrentDeckImageDeck(), true);
+        QCOMPARE(vm.imageSlides().size(), 0);
+
+        // Add two image slides
+        vm.addImageSlidesFromUrls({QUrl::fromLocalFile(img1Path), QUrl::fromLocalFile(img2Path)});
+        QCOMPARE(vm.imageSlides().size(), 2);
+
+        // Set overlay text on slide 0
+        vm.setImageSlideText(0, QStringLiteral("Welcome Home"));
+        QCOMPARE(vm.imageSlides().at(0).toMap()["text"].toString(), QString("Welcome Home"));
+
+        // Reorder slide 0 -> 1
+        vm.moveImageSlide(0, 1);
+        QCOMPARE(vm.imageSlides().at(1).toMap()["text"].toString(), QString("Welcome Home"));
+        QCOMPARE(vm.imageSlides().at(0).toMap()["text"].toString(), QString(""));
+
+        // Remove slide 0
+        vm.removeImageSlide(0);
+        QCOMPARE(vm.imageSlides().size(), 1);
+        QCOMPARE(vm.imageSlides().at(0).toMap()["text"].toString(), QString("Welcome Home"));
+
+        // Save, verify library flags it as image deck, then clean up
+        vm.saveDeck(false);
+        const QString savedFile = vm.currentDeck()->sourceFile();
+        QVERIFY(!savedFile.isEmpty());
+        bool foundAsImageDeck = false;
+        for (const QVariant& item : vm.libraryFiles()) {
+            const QVariantMap m = item.toMap();
+            if (m["title"].toString() == deckName) {
+                foundAsImageDeck = m["isImageDeck"].toBool();
+            }
+        }
+        QVERIFY(foundAsImageDeck);
+
+        vm.removeLibraryItem(QDir(Library::slidedecksDir()).filePath(savedFile));
     }
 };
 

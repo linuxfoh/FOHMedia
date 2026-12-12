@@ -29,7 +29,10 @@ class LyricsEditorViewModel : public QObject {
     Q_PROPERTY(QObject* arrangementModel READ arrangementModel CONSTANT)
     Q_PROPERTY(QStringList availableComponents READ availableComponents NOTIFY availableComponentsChanged)
     Q_PROPERTY(QVariantList screenLayoutMappings READ screenLayoutMappings NOTIFY screenLayoutMappingsChanged)
+    Q_PROPERTY(QStringList availableLayouts READ availableLayouts NOTIFY availableLayoutsChanged)
     Q_PROPERTY(QObject* previewDeckModel READ previewDeckModel CONSTANT)
+    Q_PROPERTY(bool isCurrentDeckImageDeck READ isCurrentDeckImageDeck NOTIFY imageSlidesChanged)
+    Q_PROPERTY(QVariantList imageSlides READ imageSlides NOTIFY imageSlidesChanged)
 
 public:
     explicit LyricsEditorViewModel(QObject* parent = nullptr);
@@ -75,14 +78,25 @@ public:
 
     Q_INVOKABLE void refreshLibrary();
     Q_INVOKABLE void newDeck();
+    Q_INVOKABLE void newImageDeck(const QString& title = QStringLiteral("Untitled Images"));
     Q_INVOKABLE void loadFromLibrary(const QString& filename);
     Q_INVOKABLE void reloadCurrentDeck();
     Q_INVOKABLE void importFile(const QString& filePath);
     Q_INVOKABLE void importProFiles(const QVariantList& fileUrls);
     Q_INVOKABLE void removeLibraryItem(const QString& filename);
     Q_INVOKABLE void saveDeck(bool updateFromText = true);
+
+    bool isCurrentDeckImageDeck() const;
+    QVariantList imageSlides() const;
+    Q_INVOKABLE void addImageSlidesFromUrls(const QVariantList& fileUrls);
+    Q_INVOKABLE void addImageSlideFromMedia(const QString& filePathOrUrl);
+    Q_INVOKABLE void replaceImageSlide(int index, const QString& filePathOrUrl);
+    Q_INVOKABLE void setImageSlideText(int index, const QString& text);
+    Q_INVOKABLE void moveImageSlide(int fromIndex, int toIndex);
+    Q_INVOKABLE void removeImageSlide(int index);
     
-    Q_INVOKABLE QStringList availableLayouts() const;
+    QStringList availableLayouts() const;
+    Q_INVOKABLE void notifyAvailableLayoutsChanged();
     
     Q_INVOKABLE void updateDeckFromRawText();
     
@@ -107,10 +121,14 @@ signals:
     void currentDeckChanged();
     void availableComponentsChanged();
     void screenLayoutMappingsChanged();
+    void availableLayoutsChanged();
+    void imageSlidesChanged();
     void deckSaved(const QString& sourceFile);
 
 private:
     void updateRawTextFromDeck();
+    QString importMediaFileForDeck(const QString& filePathOrUrl) const;
+    void ensureImagesComponentReady();
 
     SlideDeck* m_currentDeck = nullptr;
     QObject* m_arrangementModel = nullptr;

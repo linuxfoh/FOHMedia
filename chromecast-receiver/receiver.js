@@ -143,6 +143,11 @@
       this.pendingFontChunks = new Map();
       this.loadedFonts = new Set();
 
+      this.useHttpMedia = false;
+      this.bgImageEl = null;
+      this.pendingMediaChunks = new Map();
+      this.mediaBlobUrls = new Map(); // LRU-capped at 20 Blob URLs (revoked on eviction)
+
       // Monotonic clock sync anchor: syncedHostNow = epochAtPerfZero + performance.now()
       this.epochAtPerfZero = Date.now() - performance.now();
       this.hasClockAnchor = false;
@@ -202,6 +207,10 @@
         }
         case "font_chunk": {
           this._handleFontChunk(msg);
+          break;
+        }
+        case "media_chunk": {
+          this._handleMediaChunk(msg);
           break;
         }
         case "layout": {
@@ -353,6 +362,91 @@
       }
     }
 
+    _encodeMediaUrl(mediaId) {
+      if (!mediaId) return "";
+      const encoded = mediaId.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+      return `/media/${encoded}`;
+    }
+
+    _resolveMediaSrc(mediaId) {
+      if (!mediaId) return "";
+      if (this.useHttpMedia) {
+        return this._encodeMediaUrl(mediaId);
+      }
+      if (this.mediaBlobUrls.has(mediaId)) {
+        const url = this.mediaBlobUrls.get(mediaId);
+        // Touch LRU
+        this.mediaBlobUrls.delete(mediaId);
+        this.mediaBlobUrls.set(mediaId, url);
+        return url;
+      }
+      return "";
+    }
+
+    _handleMediaChunk(msg) {
+      const mediaId = msg.mediaId;
+      if (!mediaId) return;
+
+      const total = msg.totalChunks || 1;
+      const idx = msg.chunkIndex || 0;
+      let entry = this.pendingMediaChunks.get(mediaId);
+      if (!entry || entry.total !== total) {
+        entry = {
+          mimeType: msg.mimeType || "image/jpeg",
+          total,
+          chunks: new Array(total),
+          received: 0
+        };
+        this.pendingMediaChunks.set(mediaId, entry);
+      }
+
+      if (entry.chunks[idx] === undefined) {
+        entry.chunks[idx] = msg.data || "";
+        entry.received++;
+      }
+
+      if (entry.received >= entry.total) {
+        this.pendingMediaChunks.delete(mediaId);
+        try {
+          const fullB64 = entry.chunks.join("");
+          const bytes = base64ToUint8Array(fullB64);
+          const blob = new Blob([bytes], { type: entry.mimeType });
+          const blobUrl = URL.createObjectURL(blob);
+
+          if (this.mediaBlobUrls.has(mediaId)) {
+            URL.revokeObjectURL(this.mediaBlobUrls.get(mediaId));
+            this.mediaBlobUrls.delete(mediaId);
+          }
+          this.mediaBlobUrls.set(mediaId, blobUrl);
+          while (this.mediaBlobUrls.size > 20) {
+            const oldestKey = this.mediaBlobUrls.keys().next().value;
+            URL.revokeObjectURL(this.mediaBlobUrls.get(oldestKey));
+            this.mediaBlobUrls.delete(oldestKey);
+          }
+
+          // Refresh any active background or slideImage elements referencing this mediaId
+          if (this.layout && !this.layout.disabled) {
+            const bgId = (this.layout.canvas && this.layout.canvas.backgroundImage) || "";
+            if (bgId === mediaId && this.bgImageEl) {
+              this.bgImageEl.src = blobUrl;
+              this.bgImageEl.style.display = "block";
+            }
+          }
+          if (this.state && this.state.foregroundImage === mediaId) {
+            for (const record of this.widgetDomMap.values()) {
+              if (record.spec.kind === "slideImage" && record.imgEl) {
+                record.imgEl.src = blobUrl;
+                record.imgEl.style.display = "block";
+                record.lastMediaSrc = blobUrl;
+              }
+            }
+          }
+        } catch (err) {
+          console.warn("FOHMedia Receiver: Failed to decode media", mediaId, err);
+        }
+      }
+    }
+
     _applyLayout(layoutMsg) {
       this.layout = layoutMsg;
       const canvas = layoutMsg.canvas || {};
@@ -368,13 +462,65 @@
       this.canvasEl.textContent = "";
       this.widgetDomMap.clear();
       this.timerDomEntries = [];
+      this.bgImageEl = null;
 
       if (layoutMsg.disabled) {
         return;
       }
 
+      // Dedicated layout fixed background image layer behind all widgets
+      const bgMediaId = canvas.backgroundImage || "";
+      if (bgMediaId) {
+        const bgImg = document.createElement("img");
+        bgImg.className = "layout-bg-image";
+        bgImg.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;";
+        const bgSrc = this._resolveMediaSrc(bgMediaId);
+        if (bgSrc) {
+          bgImg.src = bgSrc;
+          bgImg.style.display = "block";
+        } else {
+          bgImg.style.display = "none";
+        }
+        this.canvasEl.appendChild(bgImg);
+        this.bgImageEl = bgImg;
+      }
+
       const widgets = Array.isArray(layoutMsg.widgets) ? layoutMsg.widgets : [];
       for (const w of widgets) {
+        const zIdx = String((typeof w.z === "number" ? w.z : 0) + 1);
+
+        if (w.kind === "slideImage") {
+          const el = document.createElement("div");
+          el.className = "stage-slide-image";
+          el.style.position = "absolute";
+          el.style.left = `${w.x || 0}px`;
+          el.style.top = `${w.y || 0}px`;
+          el.style.width = `${w.w || 0}px`;
+          el.style.height = `${w.h || 0}px`;
+          el.style.zIndex = zIdx;
+          el.style.overflow = "hidden";
+          el.style.boxSizing = "border-box";
+          if (w.cornerRadius > 0) {
+            el.style.borderRadius = `${w.cornerRadius}px`;
+          }
+          if (w.borderWidth > 0) {
+            el.style.border = `${w.borderWidth}px solid ${w.borderColor || "#ffffff"}`;
+          }
+
+          const img = document.createElement("img");
+          img.style.width = "100%";
+          img.style.height = "100%";
+          img.style.display = "none";
+          if (w.fitMode === "fill") img.style.objectFit = "cover";
+          else if (w.fitMode === "stretch") img.style.objectFit = "fill";
+          else img.style.objectFit = "contain";
+
+          el.appendChild(img);
+          this.canvasEl.appendChild(el);
+          this.widgetDomMap.set(w.id, { spec: w, el, innerEl: el, imgEl: img, lastMediaSrc: "" });
+          continue;
+        }
+
         if (w.kind === "Minimap") {
           const el = document.createElement("div");
           el.className = "stage-minimap";
@@ -382,6 +528,7 @@
           el.style.top = `${w.y || 0}px`;
           el.style.width = `${w.w || 0}px`;
           el.style.height = `${w.h || 0}px`;
+          el.style.zIndex = zIdx;
           this.canvasEl.appendChild(el);
           this.widgetDomMap.set(w.id, { spec: w, el, innerEl: el });
           continue;
@@ -393,6 +540,7 @@
         el.style.top = `${w.y || 0}px`;
         el.style.width = `${w.w || 0}px`;
         el.style.height = `${w.h || 0}px`;
+        el.style.zIndex = zIdx;
         el.style.color = w.fontColor || "#ffffff";
         el.style.fontFamily = w.fontFamily ? `"${w.fontFamily}", "Bebas Neue", sans-serif` : `"Bebas Neue", sans-serif`;
         el.style.fontSize = `${w.fontSize || 60}px`;
@@ -434,6 +582,23 @@
       for (const record of this.widgetDomMap.values()) {
         const kind = record.spec.kind;
         switch (kind) {
+          case "slideImage": {
+            const mediaId = stateMsg.foregroundImage || "";
+            const src = mediaId ? this._resolveMediaSrc(mediaId) : "";
+            if (record.imgEl) {
+              if (src) {
+                if (record.lastMediaSrc !== src) {
+                  record.imgEl.src = src;
+                  record.lastMediaSrc = src;
+                }
+                record.imgEl.style.display = "block";
+              } else {
+                record.imgEl.style.display = "none";
+                record.lastMediaSrc = "";
+              }
+            }
+            break;
+          }
           case "mainText": {
             const txt = stateMsg.slideText || "";
             if (record.lastRenderedText !== txt) {
@@ -689,6 +854,7 @@
     options.customNamespaces[STAGE_NAMESPACE] = window.cast.framework.system.MessageType.JSON;
 
     context.start(options);
+    renderer.useHttpMedia = true;
     renderer._initKeepAwake();
   }
 
@@ -729,7 +895,8 @@
 
     if (fsBtn) {
       fsBtn.addEventListener("click", () => {
-        renderer._initKeepAwake();
+        renderer.useHttpMedia = true;
+    renderer._initKeepAwake();
         const el = document.documentElement;
         if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
         else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
@@ -744,6 +911,7 @@
       updateFullscreenBtn();
     }
 
+    renderer.useHttpMedia = true;
     renderer._initKeepAwake();
 
     let backoffMs = 1000;

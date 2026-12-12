@@ -1954,6 +1954,7 @@ SplitView {
                             showBackground: showBackgroundsSwitch.checked
                             globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
                             foregroundMedia: model.foregroundMedia ? model.foregroundMedia : ""
+                            allowImageFallback: true
                             topRightRadius: 11
                             bottomRightRadius: 11
                             quickEditEnabled: servicesView.isEditingArrangement

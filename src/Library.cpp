@@ -7,11 +7,25 @@
 #include <QDebug>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QHash>
+#include <QDateTime>
 #include "../inc/ShowSerializer.h"
 #include "../inc/SlideLayout.h"
 #include <algorithm>
 
 namespace Library {
+
+namespace {
+struct CachedLayoutProps {
+    qint64 mtimeMs = 0;
+    qint64 size = 0;
+    QVariantMap props;
+};
+QHash<QString, CachedLayoutProps>& layoutPropsCache() {
+    static QHash<QString, CachedLayoutProps> cache;
+    return cache;
+}
+} // namespace
 
 QString rootDir() {
     return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/FOHMedia/library";
@@ -153,64 +167,137 @@ QString getDeckTitle(const QString& filename) {
     return filename;
 }
 
+void invalidateLayoutCache(const QString& layoutName) {
+    if (layoutName.isEmpty()) {
+        layoutPropsCache().clear();
+        return;
+    }
+    QString key = layoutName;
+    if (!key.endsWith(".fohl") && !key.endsWith(".json")) {
+        key += ".fohl";
+    }
+    layoutPropsCache().remove(key.toLower());
+}
+
+QString ensureDefaultImageLayout() {
+    ensureDirectories();
+    const QString filename = QStringLiteral("ImageDefault.fohl");
+    const QString path = QDir(layoutsDir()).filePath(filename);
+    if (!QFile::exists(path)) {
+        SlideLayout l;
+        l.name = QStringLiteral("ImageDefault");
+        l.targetScreen = QStringLiteral("Audience");
+        l.width = 1920;
+        l.height = 1080;
+        l.backgroundColor = Qt::black;
+        l.hasMainText = true;
+        l.textBounds = QRect(100, 100, 1720, 880);
+        l.fontFamily = QStringLiteral("Bebas Neue");
+        l.fontSize = 90;
+        l.fontColor = Qt::white;
+        l.alignment = Qt::AlignCenter;
+        l.mainTextZOrder = 1;
+        l.hasNextText = false;
+        l.hasSlideImage = true;
+        l.slideImageBounds = QRect(0, 0, 1920, 1080);
+        l.slideImageFitMode = QStringLiteral("fit");
+        l.slideImageCornerRadius = 0;
+        l.slideImageBorderWidth = 0;
+        l.slideImageBorderColor = Qt::white;
+        l.slideImageZOrder = 0;
+        ShowSerializer::saveLayoutToFile(l, path);
+        invalidateLayoutCache(filename);
+    }
+    return filename;
+}
+
 QVariantMap getLayoutProperties(const QString& layoutName) {
-    QVariantMap map;
     QString filename = layoutName;
     if (!filename.endsWith(".fohl") && !filename.endsWith(".json")) {
         filename += ".fohl";
     }
-    QString path = layoutsDir() + "/" + filename;
-    if (QFile::exists(path)) {
-        SlideLayout layout = ShowSerializer::loadLayoutFile(path);
-        map["name"] = layout.name;
-        map["width"] = layout.width;
-        map["height"] = layout.height;
-        map["fontFamily"] = layout.fontFamily;
-        map["fontSize"] = layout.fontSize;
-        map["fontColor"] = layout.fontColor.name(QColor::HexArgb);
-        map["isBold"] = layout.isBold;
-        map["isItalic"] = layout.isItalic;
-        map["allCaps"] = layout.allCaps;
-        map["backgroundColor"] = layout.backgroundColor.name(QColor::HexArgb);
-        map["alignment"] = static_cast<int>(layout.alignment);
-        map["hasNextText"] = layout.hasNextText;
-        map["textBoundsX"] = layout.textBounds.x();
-        map["textBoundsY"] = layout.textBounds.y();
-        map["textBoundsWidth"] = layout.textBounds.width();
-        map["textBoundsHeight"] = layout.textBounds.height();
-        map["nextTextBoundsX"] = layout.nextTextBounds.x();
-        map["nextTextBoundsY"] = layout.nextTextBounds.y();
-        map["nextTextBoundsWidth"] = layout.nextTextBounds.width();
-        map["nextTextBoundsHeight"] = layout.nextTextBounds.height();
-        map["nextFontFamily"] = layout.nextFontFamily;
-        map["nextFontSize"] = layout.nextFontSize;
-        map["nextFontColor"] = layout.nextFontColor.name(QColor::HexArgb);
-        map["nextIsBold"] = layout.nextIsBold;
-        map["nextIsItalic"] = layout.nextIsItalic;
-        map["nextAllCaps"] = layout.nextAllCaps;
-        map["nextAlignment"] = static_cast<int>(layout.nextAlignment);
-        map["targetScreen"] = layout.targetScreen;
-        map["backgroundImage"] = layout.backgroundImage;
-        
-        QVariantList timersList;
-        for (const auto& timer : layout.timers) {
-            timersList.append(timer.toJson().toVariantMap());
-        }
-        map["timers"] = timersList;
-        
-        QVariantList customElementsList;
-        for (const auto& element : layout.customElements) {
-            customElementsList.append(element.toJson().toVariantMap());
-        }
-        map["customElements"] = customElementsList;
-        
-        if (layout.targetScreen != "Stage" && !layout.backgroundImage.isEmpty()) {
-            QString bgPath = mediaDir() + "/" + layout.backgroundImage;
-            if (QFile::exists(bgPath)) {
-                map["backgroundUrl"] = QUrl::fromLocalFile(bgPath).toString();
-            }
+    const QString cacheKey = filename.toLower();
+    const QString path = layoutsDir() + "/" + filename;
+    QFileInfo info(path);
+    if (!info.exists()) {
+        layoutPropsCache().remove(cacheKey);
+        return {};
+    }
+
+    const qint64 mtimeMs = info.lastModified().toMSecsSinceEpoch();
+    const qint64 fileSize = info.size();
+    auto& cache = layoutPropsCache();
+    auto it = cache.constFind(cacheKey);
+    if (it != cache.constEnd() && it->mtimeMs == mtimeMs && it->size == fileSize) {
+        return it->props;
+    }
+
+    QVariantMap map;
+    SlideLayout layout = ShowSerializer::loadLayoutFile(path);
+    map["name"] = layout.name;
+    map["width"] = layout.width;
+    map["height"] = layout.height;
+    map["hasMainText"] = layout.hasMainText;
+    map["mainTextZOrder"] = layout.mainTextZOrder;
+    map["fontFamily"] = layout.fontFamily;
+    map["fontSize"] = layout.fontSize;
+    map["fontColor"] = layout.fontColor.name(QColor::HexArgb);
+    map["isBold"] = layout.isBold;
+    map["isItalic"] = layout.isItalic;
+    map["allCaps"] = layout.allCaps;
+    map["backgroundColor"] = layout.backgroundColor.name(QColor::HexArgb);
+    map["alignment"] = static_cast<int>(layout.alignment);
+    map["hasNextText"] = layout.hasNextText;
+    map["nextTextZOrder"] = layout.nextTextZOrder;
+    map["textBoundsX"] = layout.textBounds.x();
+    map["textBoundsY"] = layout.textBounds.y();
+    map["textBoundsWidth"] = layout.textBounds.width();
+    map["textBoundsHeight"] = layout.textBounds.height();
+    map["nextTextBoundsX"] = layout.nextTextBounds.x();
+    map["nextTextBoundsY"] = layout.nextTextBounds.y();
+    map["nextTextBoundsWidth"] = layout.nextTextBounds.width();
+    map["nextTextBoundsHeight"] = layout.nextTextBounds.height();
+    map["nextFontFamily"] = layout.nextFontFamily;
+    map["nextFontSize"] = layout.nextFontSize;
+    map["nextFontColor"] = layout.nextFontColor.name(QColor::HexArgb);
+    map["nextIsBold"] = layout.nextIsBold;
+    map["nextIsItalic"] = layout.nextIsItalic;
+    map["nextAllCaps"] = layout.nextAllCaps;
+    map["nextAlignment"] = static_cast<int>(layout.nextAlignment);
+    map["targetScreen"] = layout.targetScreen;
+    map["backgroundImage"] = layout.backgroundImage;
+
+    map["hasSlideImage"] = layout.hasSlideImage;
+    map["slideImageBoundsX"] = layout.slideImageBounds.x();
+    map["slideImageBoundsY"] = layout.slideImageBounds.y();
+    map["slideImageBoundsWidth"] = layout.slideImageBounds.width();
+    map["slideImageBoundsHeight"] = layout.slideImageBounds.height();
+    map["slideImageFitMode"] = layout.slideImageFitMode;
+    map["slideImageCornerRadius"] = layout.slideImageCornerRadius;
+    map["slideImageBorderWidth"] = layout.slideImageBorderWidth;
+    map["slideImageBorderColor"] = layout.slideImageBorderColor.name(QColor::HexArgb);
+    map["slideImageZOrder"] = layout.slideImageZOrder;
+    
+    QVariantList timersList;
+    for (const auto& timer : layout.timers) {
+        timersList.append(timer.toJson().toVariantMap());
+    }
+    map["timers"] = timersList;
+    
+    QVariantList customElementsList;
+    for (const auto& element : layout.customElements) {
+        customElementsList.append(element.toJson().toVariantMap());
+    }
+    map["customElements"] = customElementsList;
+    
+    if (!layout.backgroundImage.isEmpty()) {
+        QString bgPath = mediaDir() + "/" + layout.backgroundImage;
+        if (QFile::exists(bgPath)) {
+            map["backgroundUrl"] = QUrl::fromLocalFile(bgPath).toString();
         }
     }
+
+    cache.insert(cacheKey, CachedLayoutProps{mtimeMs, fileSize, map});
     return map;
 }
 

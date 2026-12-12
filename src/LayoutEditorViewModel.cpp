@@ -1,28 +1,83 @@
 #include "../inc/LayoutEditorViewModel.h"
 #include "../inc/Library.h"
 #include "../inc/ShowSerializer.h"
+
+#include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QDebug>
 #include <QUrl>
-#include <QFileInfo>
+#include <algorithm>
 
-LayoutEditorViewModel::LayoutEditorViewModel(QObject* parent) 
-    : QAbstractListModel(parent) {
+namespace {
+constexpr int kMaxUndoSteps = 50;
+constexpr int kSaveDebounceMs = 250;
+constexpr qint64 kUndoCoalesceMs = 400;
+} // namespace
+
+LayoutEditorViewModel::LayoutEditorViewModel(QObject* parent)
+    : QAbstractListModel(parent)
+{
+    m_saveDebounceTimer = new QTimer(this);
+    m_saveDebounceTimer->setSingleShot(true);
+    m_saveDebounceTimer->setInterval(kSaveDebounceMs);
+    connect(m_saveDebounceTimer, &QTimer::timeout, this, &LayoutEditorViewModel::saveActiveLayout);
+
+    m_lastEditTimer.start();
+
     Library::ensureDirectories();
     loadLayouts();
 }
 
+LayoutEditorViewModel::~LayoutEditorViewModel() {
+    flushPendingSave();
+}
+
 void LayoutEditorViewModel::loadLayouts() {
+    flushPendingSave();
     beginResetModel();
     m_layoutFiles.clear();
+    m_layoutTargetScreens.clear();
     QDir dir(Library::layoutsDir());
-    m_layoutFiles = dir.entryList({"*.fohl"}, QDir::Files, QDir::Name);
+    m_layoutFiles = dir.entryList({QStringLiteral("*.fohl")}, QDir::Files, QDir::Name);
+    for (const QString& fn : m_layoutFiles) {
+        const QVariantMap props = Library::getLayoutProperties(fn);
+        m_layoutTargetScreens.insert(fn, props.value(QStringLiteral("targetScreen"), QStringLiteral("Audience")).toString());
+    }
     m_activeIndex = -1;
+    clearUndoHistory();
     endResetModel();
-    emit activeLayoutChanged();
+    emitAllLayoutSignals();
+}
+
+void LayoutEditorViewModel::refreshLayouts() {
+    QDir dir(Library::layoutsDir());
+    const QStringList files = dir.entryList({QStringLiteral("*.fohl")}, QDir::Files, QDir::Name);
+    if (files == m_layoutFiles) {
+        return;
+    }
+
+    flushPendingSave();
+    const QString prevActiveFile = (m_activeIndex >= 0 && m_activeIndex < m_layoutFiles.size())
+                                       ? m_layoutFiles.at(m_activeIndex)
+                                       : QString();
+
+    beginResetModel();
+    m_layoutFiles = files;
+    m_layoutTargetScreens.clear();
+    for (const QString& fn : m_layoutFiles) {
+        const QVariantMap props = Library::getLayoutProperties(fn);
+        m_layoutTargetScreens.insert(fn, props.value(QStringLiteral("targetScreen"), QStringLiteral("Audience")).toString());
+    }
+    m_activeIndex = prevActiveFile.isEmpty() ? -1 : static_cast<int>(m_layoutFiles.indexOf(prevActiveFile));
+    endResetModel();
+
+    if (m_activeIndex < 0 && !prevActiveFile.isEmpty()) {
+        clearUndoHistory();
+        emitAllLayoutSignals();
+    }
 }
 
 int LayoutEditorViewModel::rowCount(const QModelIndex& parent) const {
@@ -31,109 +86,148 @@ int LayoutEditorViewModel::rowCount(const QModelIndex& parent) const {
 }
 
 QVariant LayoutEditorViewModel::data(const QModelIndex& index, int role) const {
-    if (!index.isValid() || index.row() >= m_layoutFiles.size()) return QVariant();
+    if (!index.isValid() || index.row() >= m_layoutFiles.size()) return {};
 
-    QString fileName = m_layoutFiles.at(index.row());
-    
+    const QString& fileName = m_layoutFiles.at(index.row());
+
     if (role == NameRole) {
-        // Strip .fohl
-        if (fileName.endsWith(".fohl")) {
+        if (fileName.endsWith(QLatin1String(".fohl"))) {
             return fileName.left(fileName.length() - 5);
         }
         return fileName;
-    } else if (role == IsActiveRole) {
+    }
+    if (role == IsActiveRole) {
         return index.row() == m_activeIndex;
     }
-    
-    return QVariant();
+    if (role == TargetScreenRole) {
+        return m_layoutTargetScreens.value(fileName, QStringLiteral("Audience"));
+    }
+
+    return {};
 }
 
 QHash<int, QByteArray> LayoutEditorViewModel::roleNames() const {
     QHash<int, QByteArray> roles;
     roles[NameRole] = "layoutName";
     roles[IsActiveRole] = "isActive";
+    roles[TargetScreenRole] = "targetScreen";
     return roles;
 }
 
 void LayoutEditorViewModel::setActiveLayoutIndex(int index) {
-    if (index >= 0 && index < m_layoutFiles.size()) {
-        int oldIndex = m_activeIndex;
-        m_activeIndex = index;
-        
-        if (oldIndex != -1) {
-            emit dataChanged(this->index(oldIndex, 0), this->index(oldIndex, 0), {IsActiveRole});
-        }
-        emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {IsActiveRole});
-        
-        loadLayoutFromFile(m_layoutFiles.at(m_activeIndex));
+    if (index < 0 || index >= m_layoutFiles.size()) return;
+    flushPendingSave();
+
+    const int oldIndex = m_activeIndex;
+    m_activeIndex = index;
+
+    if (oldIndex != -1 && oldIndex < m_layoutFiles.size()) {
+        emit dataChanged(this->index(oldIndex, 0), this->index(oldIndex, 0), {IsActiveRole});
     }
+    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {IsActiveRole});
+
+    loadLayoutFromFile(m_layoutFiles.at(m_activeIndex));
 }
 
 void LayoutEditorViewModel::loadLayoutFromFile(const QString& fileName) {
-    QString path = QDir(Library::layoutsDir()).filePath(fileName);
+    const QString path = QDir(Library::layoutsDir()).filePath(fileName);
     QFile file(path);
     if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        QByteArray data = file.readAll();
-        QJsonDocument doc = QJsonDocument::fromJson(data);
+        const QByteArray data = file.readAll();
+        const QJsonDocument doc = QJsonDocument::fromJson(data);
         if (doc.isObject()) {
             m_activeLayout = SlideLayout::fromJson(doc.object());
-            if (fileName.endsWith(".fohl")) {
+            if (fileName.endsWith(QLatin1String(".fohl"))) {
                 m_activeLayout.name = fileName.left(fileName.length() - 5);
             }
-            emit activeLayoutChanged();
+            clearUndoHistory();
+            m_selectedElementId.clear();
+            emitAllLayoutSignals();
             emit targetScreenChanged();
             emit layoutNameChanged();
         }
     }
 }
 
-void LayoutEditorViewModel::saveActiveLayout() {
+void LayoutEditorViewModel::scheduleSave() {
     if (m_activeIndex < 0) return;
-    
-    QString fileName = m_layoutFiles.at(m_activeIndex);
-    if (fileName.endsWith(".fohl")) {
+    m_dirty = true;
+    if (m_saveDebounceTimer) {
+        m_saveDebounceTimer->start();
+    }
+}
+
+void LayoutEditorViewModel::flushPendingSave() {
+    if (m_saveDebounceTimer && m_saveDebounceTimer->isActive()) {
+        m_saveDebounceTimer->stop();
+    }
+    if (m_dirty && m_activeIndex >= 0) {
+        saveActiveLayout();
+    }
+}
+
+void LayoutEditorViewModel::saveActiveLayout() {
+    if (m_activeIndex < 0 || m_activeIndex >= m_layoutFiles.size()) return;
+    m_dirty = false;
+    if (m_saveDebounceTimer && m_saveDebounceTimer->isActive()) {
+        m_saveDebounceTimer->stop();
+    }
+
+    const QString fileName = m_layoutFiles.at(m_activeIndex);
+    if (fileName.endsWith(QLatin1String(".fohl"))) {
         m_activeLayout.name = fileName.left(fileName.length() - 5);
     }
-    
-    QJsonObject layoutObj = m_activeLayout.toJson();
-    QJsonDocument doc(layoutObj);
-    
-    QString layoutPath = QDir(Library::layoutsDir()).filePath(fileName);
-    
+
+    const QJsonObject layoutObj = m_activeLayout.toJson();
+    const QJsonDocument doc(layoutObj);
+    const QString layoutPath = QDir(Library::layoutsDir()).filePath(fileName);
+
     QFile file(layoutPath);
     if (file.open(QIODevice::WriteOnly)) {
         file.write(doc.toJson());
         file.close();
+        Library::invalidateLayoutCache(fileName);
+        m_layoutTargetScreens.insert(fileName, m_activeLayout.targetScreen);
+        emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {TargetScreenRole});
         emit layoutSaved(m_activeLayout.name);
     }
 }
 
 void LayoutEditorViewModel::createNewLayout(const QString& name, const QString& targetScreen) {
-    QString fileName = name + ".fohl";
-    QString destPath = Library::uniqueDestPath(Library::layoutsDir(), fileName);
-    
+    flushPendingSave();
+    const QString trimmedName = name.trimmed();
+    if (trimmedName.isEmpty()) return;
+
+    const QString screen = targetScreen.trimmed().isEmpty() ? QStringLiteral("Audience") : targetScreen.trimmed();
+    const QString fileName = trimmedName + QStringLiteral(".fohl");
+    const QString destPath = Library::uniqueDestPath(Library::layoutsDir(), fileName);
+
     SlideLayout newLayout;
-    newLayout.name = name;
-    newLayout.targetScreen = targetScreen;
+    newLayout.name = trimmedName;
+    newLayout.targetScreen = screen;
     newLayout.width = 1920;
     newLayout.height = 1080;
-    newLayout.fontFamily = "Bebas Neue";
+    newLayout.fontFamily = QStringLiteral("Bebas Neue");
     newLayout.fontSize = 90;
     newLayout.fontColor = Qt::white;
     newLayout.backgroundColor = Qt::black;
     newLayout.alignment = Qt::AlignCenter;
-    if (newLayout.targetScreen == "Stage") {
+    newLayout.hasMainText = true;
+    newLayout.mainTextZOrder = 1;
+    if (newLayout.targetScreen.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0) {
         newLayout.textBounds = QRect(0, 0, 1920, 540);
+        newLayout.hasNextText = true;
         newLayout.nextTextBounds = QRect(0, 540, 1920, 540);
+        newLayout.nextTextZOrder = 2;
     } else {
-        newLayout.textBounds = QRect(0, 0, 1920, 1080);
+        newLayout.textBounds = QRect(100, 100, 1720, 880);
     }
-    
+
     ShowSerializer::saveLayoutToFile(newLayout, destPath);
-    
+    Library::invalidateLayoutCache(QFileInfo(destPath).fileName());
+
     loadLayouts();
-    
-    // Auto-select the newly created layout
+
     for (int i = 0; i < m_layoutFiles.size(); ++i) {
         if (QDir(Library::layoutsDir()).filePath(m_layoutFiles.at(i)) == destPath) {
             setActiveLayoutIndex(i);
@@ -143,25 +237,32 @@ void LayoutEditorViewModel::createNewLayout(const QString& name, const QString& 
 }
 
 void LayoutEditorViewModel::removeActiveLayout() {
-    if (m_activeIndex == -1) return;
-    QString path = QDir(Library::layoutsDir()).filePath(m_layoutFiles.at(m_activeIndex));
+    if (m_activeIndex < 0 || m_activeIndex >= m_layoutFiles.size()) return;
+    m_dirty = false;
+    if (m_saveDebounceTimer) m_saveDebounceTimer->stop();
+    const QString fn = m_layoutFiles.at(m_activeIndex);
+    const QString path = QDir(Library::layoutsDir()).filePath(fn);
     QFile::remove(path);
+    Library::invalidateLayoutCache(fn);
     loadLayouts();
 }
 
 void LayoutEditorViewModel::cloneActiveLayout(const QString& newName) {
-    if (m_activeIndex == -1) return;
-    
-    QString fileName = newName + ".fohl";
-    QString destPath = Library::uniqueDestPath(Library::layoutsDir(), fileName);
-    
+    if (m_activeIndex < 0) return;
+    flushPendingSave();
+    const QString trimmed = newName.trimmed();
+    if (trimmed.isEmpty()) return;
+
+    const QString fileName = trimmed + QStringLiteral(".fohl");
+    const QString destPath = Library::uniqueDestPath(Library::layoutsDir(), fileName);
+
     SlideLayout clonedLayout = m_activeLayout;
-    clonedLayout.name = newName;
+    clonedLayout.name = trimmed;
     ShowSerializer::saveLayoutToFile(clonedLayout, destPath);
-    
+    Library::invalidateLayoutCache(QFileInfo(destPath).fileName());
+
     loadLayouts();
-    
-    // Auto-select the cloned layout
+
     for (int i = 0; i < m_layoutFiles.size(); ++i) {
         if (QDir(Library::layoutsDir()).filePath(m_layoutFiles.at(i)) == destPath) {
             setActiveLayoutIndex(i);
@@ -171,21 +272,23 @@ void LayoutEditorViewModel::cloneActiveLayout(const QString& newName) {
 }
 
 void LayoutEditorViewModel::renameActiveLayout(const QString& newName) {
-    if (m_activeIndex == -1) return;
-    
-    QString oldPath = QDir(Library::layoutsDir()).filePath(m_layoutFiles.at(m_activeIndex));
-    
-    QString fileName = newName + ".fohl";
-    QString newPath = Library::uniqueDestPath(Library::layoutsDir(), fileName);
-    
-    m_activeLayout.name = newName;
+    if (m_activeIndex < 0 || m_activeIndex >= m_layoutFiles.size()) return;
+    flushPendingSave();
+    const QString trimmed = newName.trimmed();
+    if (trimmed.isEmpty() || trimmed == m_activeLayout.name) return;
+
+    const QString oldFn = m_layoutFiles.at(m_activeIndex);
+    const QString oldPath = QDir(Library::layoutsDir()).filePath(oldFn);
+    const QString newPath = Library::uniqueDestPath(Library::layoutsDir(), trimmed + QStringLiteral(".fohl"));
+
+    m_activeLayout.name = trimmed;
     ShowSerializer::saveLayoutToFile(m_activeLayout, newPath);
-    
     QFile::remove(oldPath);
-    
+    Library::invalidateLayoutCache(oldFn);
+    Library::invalidateLayoutCache(QFileInfo(newPath).fileName());
+
     loadLayouts();
-    
-    // Auto-select the renamed layout
+
     for (int i = 0; i < m_layoutFiles.size(); ++i) {
         if (QDir(Library::layoutsDir()).filePath(m_layoutFiles.at(i)) == newPath) {
             setActiveLayoutIndex(i);
@@ -195,37 +298,95 @@ void LayoutEditorViewModel::renameActiveLayout(const QString& newName) {
 }
 
 bool LayoutEditorViewModel::hasActiveLayout() const {
-    return m_activeIndex != -1;
+    return m_activeIndex >= 0 && m_activeIndex < m_layoutFiles.size();
 }
 
 void LayoutEditorViewModel::selectBackgroundImage(const QString& fileUrl) {
-    if (m_activeIndex == -1) return;
-    
-    QUrl url(fileUrl);
-    QString localPath = url.isLocalFile() ? url.toLocalFile() : fileUrl;
-    
-    QFileInfo fileInfo(localPath);
+    if (m_activeIndex < 0) return;
+
+    const QUrl url(fileUrl);
+    const QString localPath = url.isLocalFile() ? url.toLocalFile() : fileUrl;
+
+    const QFileInfo fileInfo(localPath);
     if (!fileInfo.exists()) return;
-    
-    QString destPath = Library::uniqueDestPath(Library::mediaDir(), fileInfo.fileName());
+
+    const QString destPath = Library::uniqueDestPath(Library::mediaDir(), fileInfo.fileName());
     if (QFile::copy(localPath, destPath)) {
         setBackgroundImage(QFileInfo(destPath).fileName());
     }
 }
 
-// --- Getters ---
-QString LayoutEditorViewModel::layoutName() const {
-    return m_activeLayout.name;
+// --- Undo / Redo ---
+
+void LayoutEditorViewModel::clearUndoHistory() {
+    const bool hadAny = !m_undoStack.isEmpty() || !m_redoStack.isEmpty();
+    m_undoStack.clear();
+    m_redoStack.clear();
+    m_lastCoalesceKey.clear();
+    if (hadAny) emit undoRedoChanged();
 }
 
-QString LayoutEditorViewModel::targetScreen() const {
-    return m_activeLayout.targetScreen;
+void LayoutEditorViewModel::pushUndoState(const QString& coalesceKey) {
+    if (m_activeIndex < 0) return;
+
+    if (!coalesceKey.isEmpty() &&
+        coalesceKey == m_lastCoalesceKey &&
+        !m_undoStack.isEmpty() &&
+        m_lastEditTimer.elapsed() < kUndoCoalesceMs) {
+        m_lastEditTimer.restart();
+        return;
+    }
+
+    m_undoStack.append(m_activeLayout);
+    while (m_undoStack.size() > kMaxUndoSteps) {
+        m_undoStack.removeFirst();
+    }
+    m_redoStack.clear();
+    m_lastCoalesceKey = coalesceKey;
+    m_lastEditTimer.restart();
+    emit undoRedoChanged();
 }
+
+void LayoutEditorViewModel::undo() {
+    if (m_undoStack.isEmpty() || m_activeIndex < 0) return;
+    m_redoStack.append(m_activeLayout);
+    m_activeLayout = m_undoStack.takeLast();
+    m_lastCoalesceKey.clear();
+    saveActiveLayout();
+    emitAllLayoutSignals();
+    emit targetScreenChanged();
+    emit undoRedoChanged();
+}
+
+void LayoutEditorViewModel::redo() {
+    if (m_redoStack.isEmpty() || m_activeIndex < 0) return;
+    m_undoStack.append(m_activeLayout);
+    m_activeLayout = m_redoStack.takeLast();
+    m_lastCoalesceKey.clear();
+    saveActiveLayout();
+    emitAllLayoutSignals();
+    emit targetScreenChanged();
+    emit undoRedoChanged();
+}
+
+void LayoutEditorViewModel::emitAllLayoutSignals() {
+    emit activeLayoutChanged();
+    emit timersChanged();
+    emit customElementsChanged();
+    emit layersChanged();
+    emit selectedElementIdChanged();
+}
+
+// --- Getters ---
+QString LayoutEditorViewModel::layoutName() const { return m_activeLayout.name; }
+QString LayoutEditorViewModel::targetScreen() const { return m_activeLayout.targetScreen; }
 int LayoutEditorViewModel::canvasWidth() const { return m_activeLayout.width; }
 int LayoutEditorViewModel::canvasHeight() const { return m_activeLayout.height; }
 QColor LayoutEditorViewModel::backgroundColor() const { return m_activeLayout.backgroundColor; }
 QString LayoutEditorViewModel::backgroundImage() const { return m_activeLayout.backgroundImage; }
 QString LayoutEditorViewModel::mediaDir() const { return Library::mediaDir(); }
+
+bool LayoutEditorViewModel::hasMainText() const { return m_activeLayout.hasMainText; }
 QRect LayoutEditorViewModel::textBounds() const { return m_activeLayout.textBounds; }
 QString LayoutEditorViewModel::fontFamily() const { return m_activeLayout.fontFamily; }
 int LayoutEditorViewModel::fontSize() const { return m_activeLayout.fontSize; }
@@ -234,6 +395,8 @@ bool LayoutEditorViewModel::isBold() const { return m_activeLayout.isBold; }
 bool LayoutEditorViewModel::isItalic() const { return m_activeLayout.isItalic; }
 bool LayoutEditorViewModel::allCaps() const { return m_activeLayout.allCaps; }
 int LayoutEditorViewModel::alignment() const { return static_cast<int>(m_activeLayout.alignment); }
+int LayoutEditorViewModel::mainTextZOrder() const { return m_activeLayout.mainTextZOrder; }
+bool LayoutEditorViewModel::mainTextLocked() const { return m_activeLayout.mainTextLocked; }
 
 bool LayoutEditorViewModel::hasNextText() const { return m_activeLayout.hasNextText; }
 QRect LayoutEditorViewModel::nextTextBounds() const { return m_activeLayout.nextTextBounds; }
@@ -244,6 +407,17 @@ bool LayoutEditorViewModel::nextIsBold() const { return m_activeLayout.nextIsBol
 bool LayoutEditorViewModel::nextIsItalic() const { return m_activeLayout.nextIsItalic; }
 bool LayoutEditorViewModel::nextAllCaps() const { return m_activeLayout.nextAllCaps; }
 int LayoutEditorViewModel::nextAlignment() const { return static_cast<int>(m_activeLayout.nextAlignment); }
+int LayoutEditorViewModel::nextTextZOrder() const { return m_activeLayout.nextTextZOrder; }
+bool LayoutEditorViewModel::nextTextLocked() const { return m_activeLayout.nextTextLocked; }
+
+bool LayoutEditorViewModel::hasSlideImage() const { return m_activeLayout.hasSlideImage; }
+QRect LayoutEditorViewModel::slideImageBounds() const { return m_activeLayout.slideImageBounds; }
+QString LayoutEditorViewModel::slideImageFitMode() const { return m_activeLayout.slideImageFitMode; }
+int LayoutEditorViewModel::slideImageCornerRadius() const { return m_activeLayout.slideImageCornerRadius; }
+int LayoutEditorViewModel::slideImageBorderWidth() const { return m_activeLayout.slideImageBorderWidth; }
+QColor LayoutEditorViewModel::slideImageBorderColor() const { return m_activeLayout.slideImageBorderColor; }
+int LayoutEditorViewModel::slideImageZOrder() const { return m_activeLayout.slideImageZOrder; }
+bool LayoutEditorViewModel::slideImageLocked() const { return m_activeLayout.slideImageLocked; }
 
 // --- Setters ---
 void LayoutEditorViewModel::setSelectedElementId(const QString& id) {
@@ -253,91 +427,292 @@ void LayoutEditorViewModel::setSelectedElementId(const QString& id) {
     }
 }
 
-// Setters removed or moved down
 void LayoutEditorViewModel::setCanvasWidth(int width) {
-    if (m_activeLayout.width != width) { m_activeLayout.width = width; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.width != width) {
+        pushUndoState(QStringLiteral("canvasW"));
+        m_activeLayout.width = width;
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
 }
 void LayoutEditorViewModel::setCanvasHeight(int height) {
-    if (m_activeLayout.height != height) { m_activeLayout.height = height; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.height != height) {
+        pushUndoState(QStringLiteral("canvasH"));
+        m_activeLayout.height = height;
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
 }
 void LayoutEditorViewModel::setBackgroundColor(const QColor& color) {
-    if (m_activeLayout.backgroundColor != color) { m_activeLayout.backgroundColor = color; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.backgroundColor != color) {
+        pushUndoState();
+        m_activeLayout.backgroundColor = color;
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
 }
 void LayoutEditorViewModel::setBackgroundImage(const QString& image) {
-    if (m_activeLayout.backgroundImage != image) { m_activeLayout.backgroundImage = image; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.backgroundImage != image) {
+        pushUndoState();
+        m_activeLayout.backgroundImage = image;
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
+}
+
+void LayoutEditorViewModel::setHasMainText(bool hasMain) {
+    if (m_activeLayout.hasMainText != hasMain) {
+        pushUndoState();
+        m_activeLayout.hasMainText = hasMain;
+        if (!hasMain && m_selectedElementId == QLatin1String("mainText")) {
+            m_selectedElementId.clear();
+            emit selectedElementIdChanged();
+        }
+        scheduleSave();
+        emit activeLayoutChanged();
+        emit layersChanged();
+    }
 }
 void LayoutEditorViewModel::setTextBounds(const QRect& bounds) {
-    if (m_activeLayout.textBounds != bounds) { m_activeLayout.textBounds = bounds; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.textBounds != bounds) {
+        pushUndoState(QStringLiteral("bounds_mainText"));
+        m_activeLayout.textBounds = bounds;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setFontFamily(const QString& font) {
-    if (m_activeLayout.fontFamily != font) { m_activeLayout.fontFamily = font; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.fontFamily != font) {
+        pushUndoState();
+        m_activeLayout.fontFamily = font;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setFontSize(int size) {
-    if (m_activeLayout.fontSize != size) { m_activeLayout.fontSize = size; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.fontSize != size) {
+        pushUndoState(QStringLiteral("fontSize_mainText"));
+        m_activeLayout.fontSize = size;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setFontColor(const QColor& color) {
-    if (m_activeLayout.fontColor != color) { m_activeLayout.fontColor = color; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.fontColor != color) {
+        pushUndoState();
+        m_activeLayout.fontColor = color;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setIsBold(bool bold) {
-    if (m_activeLayout.isBold != bold) { m_activeLayout.isBold = bold; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.isBold != bold) {
+        pushUndoState();
+        m_activeLayout.isBold = bold;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setIsItalic(bool italic) {
-    if (m_activeLayout.isItalic != italic) { m_activeLayout.isItalic = italic; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.isItalic != italic) {
+        pushUndoState();
+        m_activeLayout.isItalic = italic;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setAllCaps(bool caps) {
-    if (m_activeLayout.allCaps != caps) { m_activeLayout.allCaps = caps; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.allCaps != caps) {
+        pushUndoState();
+        m_activeLayout.allCaps = caps;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setLayoutName(const QString& name) {
     if (m_activeIndex >= 0 && m_activeLayout.name != name) {
         m_activeLayout.name = name;
         emit layoutNameChanged();
-        saveActiveLayout();
+        scheduleSave();
     }
 }
-
 void LayoutEditorViewModel::setTargetScreen(const QString& targetScreen) {
     if (m_activeIndex >= 0 && m_activeLayout.targetScreen != targetScreen) {
+        pushUndoState();
         m_activeLayout.targetScreen = targetScreen;
         emit targetScreenChanged();
-        saveActiveLayout();
+        scheduleSave();
     }
 }
 void LayoutEditorViewModel::setAlignment(int align) {
-    if (m_activeIndex >= 0) m_activeLayout.alignment = static_cast<Qt::Alignment>(align);
-    emit activeLayoutChanged();
-    saveActiveLayout();
+    if (m_activeIndex >= 0 && static_cast<int>(m_activeLayout.alignment) != align) {
+        pushUndoState();
+        m_activeLayout.alignment = static_cast<Qt::Alignment>(align);
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedElementIdChanged();
+        scheduleSave();
+    }
 }
+
 void LayoutEditorViewModel::setHasNextText(bool hasNext) {
-    if (m_activeLayout.hasNextText != hasNext) { m_activeLayout.hasNextText = hasNext; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.hasNextText != hasNext) {
+        pushUndoState();
+        m_activeLayout.hasNextText = hasNext;
+        if (!hasNext && m_selectedElementId == QLatin1String("nextText")) {
+            m_selectedElementId.clear();
+            emit selectedElementIdChanged();
+        }
+        scheduleSave();
+        emit activeLayoutChanged();
+        emit layersChanged();
+    }
 }
 void LayoutEditorViewModel::setNextTextBounds(const QRect& bounds) {
-    if (m_activeLayout.nextTextBounds != bounds) { m_activeLayout.nextTextBounds = bounds; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.nextTextBounds != bounds) {
+        pushUndoState(QStringLiteral("bounds_nextText"));
+        m_activeLayout.nextTextBounds = bounds;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setNextFontFamily(const QString& font) {
-    if (m_activeLayout.nextFontFamily != font) { m_activeLayout.nextFontFamily = font; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.nextFontFamily != font) {
+        pushUndoState();
+        m_activeLayout.nextFontFamily = font;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setNextFontSize(int size) {
-    if (m_activeLayout.nextFontSize != size) { m_activeLayout.nextFontSize = size; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.nextFontSize != size) {
+        pushUndoState(QStringLiteral("fontSize_nextText"));
+        m_activeLayout.nextFontSize = size;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setNextFontColor(const QColor& color) {
-    if (m_activeLayout.nextFontColor != color) { m_activeLayout.nextFontColor = color; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.nextFontColor != color) {
+        pushUndoState();
+        m_activeLayout.nextFontColor = color;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setNextIsBold(bool bold) {
-    if (m_activeLayout.nextIsBold != bold) { m_activeLayout.nextIsBold = bold; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.nextIsBold != bold) {
+        pushUndoState();
+        m_activeLayout.nextIsBold = bold;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setNextIsItalic(bool italic) {
-    if (m_activeLayout.nextIsItalic != italic) { m_activeLayout.nextIsItalic = italic; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.nextIsItalic != italic) {
+        pushUndoState();
+        m_activeLayout.nextIsItalic = italic;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setNextAllCaps(bool caps) {
-    if (m_activeLayout.nextAllCaps != caps) { m_activeLayout.nextAllCaps = caps; saveActiveLayout(); emit activeLayoutChanged(); }
+    if (m_activeLayout.nextAllCaps != caps) {
+        pushUndoState();
+        m_activeLayout.nextAllCaps = caps;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedElementIdChanged();
+    }
 }
 void LayoutEditorViewModel::setNextAlignment(int align) {
-    if (m_activeLayout.nextAlignment != static_cast<Qt::Alignment>(align)) { m_activeLayout.nextAlignment = static_cast<Qt::Alignment>(align); saveActiveLayout(); emit activeLayoutChanged(); }
+    if (static_cast<int>(m_activeLayout.nextAlignment) != align) {
+        pushUndoState();
+        m_activeLayout.nextAlignment = static_cast<Qt::Alignment>(align);
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedElementIdChanged();
+    }
 }
+
+void LayoutEditorViewModel::setHasSlideImage(bool hasImg) {
+    if (m_activeLayout.hasSlideImage != hasImg) {
+        pushUndoState();
+        m_activeLayout.hasSlideImage = hasImg;
+        if (hasImg && m_activeLayout.slideImageBounds.isEmpty()) {
+            m_activeLayout.slideImageBounds = QRect(0, 0, m_activeLayout.width, m_activeLayout.height);
+        }
+        if (!hasImg && m_selectedElementId == QLatin1String("slideImage")) {
+            m_selectedElementId.clear();
+            emit selectedElementIdChanged();
+        }
+        scheduleSave();
+        emit activeLayoutChanged();
+        emit layersChanged();
+    }
+}
+void LayoutEditorViewModel::setSlideImageBounds(const QRect& bounds) {
+    if (m_activeLayout.slideImageBounds != bounds) {
+        pushUndoState(QStringLiteral("bounds_slideImage"));
+        m_activeLayout.slideImageBounds = bounds;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("slideImage")) emit selectedElementIdChanged();
+    }
+}
+void LayoutEditorViewModel::setSlideImageFitMode(const QString& mode) {
+    if ((mode == QLatin1String("fit") || mode == QLatin1String("fill") || mode == QLatin1String("stretch")) &&
+        m_activeLayout.slideImageFitMode != mode) {
+        pushUndoState();
+        m_activeLayout.slideImageFitMode = mode;
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
+}
+void LayoutEditorViewModel::setSlideImageCornerRadius(int radius) {
+    const int clamped = qMax(0, radius);
+    if (m_activeLayout.slideImageCornerRadius != clamped) {
+        pushUndoState(QStringLiteral("imgRadius"));
+        m_activeLayout.slideImageCornerRadius = clamped;
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
+}
+void LayoutEditorViewModel::setSlideImageBorderWidth(int width) {
+    const int clamped = qMax(0, width);
+    if (m_activeLayout.slideImageBorderWidth != clamped) {
+        pushUndoState(QStringLiteral("imgBorderW"));
+        m_activeLayout.slideImageBorderWidth = clamped;
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
+}
+void LayoutEditorViewModel::setSlideImageBorderColor(const QColor& color) {
+    if (m_activeLayout.slideImageBorderColor != color) {
+        pushUndoState();
+        m_activeLayout.slideImageBorderColor = color;
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
+}
+
+// --- Timers ---
 
 QJsonArray LayoutEditorViewModel::activeLayoutTimers() const {
     QJsonArray arr;
-    if (m_activeIndex >= 0) {
+    if (hasActiveLayout()) {
         for (const auto& timer : m_activeLayout.timers) {
             arr.append(timer.toJson());
         }
@@ -347,35 +722,44 @@ QJsonArray LayoutEditorViewModel::activeLayoutTimers() const {
 
 void LayoutEditorViewModel::addTimerToLayout(const QString& timerId) {
     if (m_activeIndex < 0) return;
-    
-    // Check if it already exists
+
     for (const auto& t : m_activeLayout.timers) {
         if (t.timerId == timerId) return;
     }
-    
+
+    pushUndoState();
     SlideLayoutTimer timer;
     timer.timerId = timerId;
     timer.bounds = QRect(100, 100, 400, 150);
-    timer.fontFamily = "Arial";
+    timer.fontFamily = QStringLiteral("Bebas Neue");
     timer.fontSize = 72;
     timer.fontColor = QColor(Qt::white);
     timer.isBold = false;
     timer.isItalic = false;
     timer.alignment = Qt::AlignCenter;
-    
+    timer.zOrder = maxZOrder() + 1;
+    timer.locked = false;
+
     m_activeLayout.timers.append(timer);
-    saveActiveLayout();
-    emit activeLayoutChanged();
+    scheduleSave();
+    emit timersChanged();
+    emit layersChanged();
 }
 
 void LayoutEditorViewModel::removeTimerFromLayout(const QString& timerId) {
     if (m_activeIndex < 0) return;
-    
+
     for (int i = 0; i < m_activeLayout.timers.size(); ++i) {
         if (m_activeLayout.timers[i].timerId == timerId) {
+            pushUndoState();
             m_activeLayout.timers.removeAt(i);
-            saveActiveLayout();
-            emit activeLayoutChanged();
+            if (m_selectedElementId == QStringLiteral("timer_") + timerId) {
+                m_selectedElementId.clear();
+                emit selectedElementIdChanged();
+            }
+            scheduleSave();
+            emit timersChanged();
+            emit layersChanged();
             return;
         }
     }
@@ -383,13 +767,16 @@ void LayoutEditorViewModel::removeTimerFromLayout(const QString& timerId) {
 
 void LayoutEditorViewModel::updateTimerBounds(const QString& timerId, int x, int y, int w, int h) {
     if (m_activeIndex < 0) return;
-    
+
     for (int i = 0; i < m_activeLayout.timers.size(); ++i) {
         if (m_activeLayout.timers[i].timerId == timerId) {
-            if (m_activeLayout.timers[i].bounds == QRect(x, y, w, h)) return;
-            m_activeLayout.timers[i].bounds = QRect(x, y, w, h);
-            saveActiveLayout();
-            emit activeLayoutChanged();
+            const QRect newRect(x, y, w, h);
+            if (m_activeLayout.timers[i].bounds == newRect) return;
+            pushUndoState(QStringLiteral("bounds_timer_") + timerId);
+            m_activeLayout.timers[i].bounds = newRect;
+            scheduleSave();
+            emit timersChanged();
+            if (m_selectedElementId == QStringLiteral("timer_") + timerId) emit selectedElementIdChanged();
             return;
         }
     }
@@ -397,25 +784,29 @@ void LayoutEditorViewModel::updateTimerBounds(const QString& timerId, int x, int
 
 void LayoutEditorViewModel::updateTimerFont(const QString& timerId, const QString& family, int size, const QColor& color, bool isBold, bool isItalic, int alignment) {
     if (m_activeIndex < 0) return;
-    
+
     for (int i = 0; i < m_activeLayout.timers.size(); ++i) {
         if (m_activeLayout.timers[i].timerId == timerId) {
+            pushUndoState();
             m_activeLayout.timers[i].fontFamily = family;
             m_activeLayout.timers[i].fontSize = size;
             m_activeLayout.timers[i].fontColor = color;
             m_activeLayout.timers[i].isBold = isBold;
             m_activeLayout.timers[i].isItalic = isItalic;
             m_activeLayout.timers[i].alignment = static_cast<Qt::Alignment>(alignment);
-            saveActiveLayout();
-            emit activeLayoutChanged();
+            scheduleSave();
+            emit timersChanged();
+            if (m_selectedElementId == QStringLiteral("timer_") + timerId) emit selectedElementIdChanged();
             return;
         }
     }
 }
 
+// --- Custom Elements ---
+
 QJsonArray LayoutEditorViewModel::activeLayoutCustomElements() const {
     QJsonArray arr;
-    if (m_activeIndex >= 0) {
+    if (hasActiveLayout()) {
         for (const auto& element : m_activeLayout.customElements) {
             arr.append(element.toJson());
         }
@@ -425,35 +816,45 @@ QJsonArray LayoutEditorViewModel::activeLayoutCustomElements() const {
 
 void LayoutEditorViewModel::addCustomElementToLayout(const QString& elementId) {
     if (m_activeIndex < 0) return;
-    
+
     for (const auto& el : m_activeLayout.customElements) {
         if (el.elementId == elementId) return;
     }
-    
+
+    pushUndoState();
     SlideLayoutElement element;
     element.elementId = elementId;
     element.bounds = QRect(100, 100, 400, 150);
-    element.fontFamily = "Bebas Neue";
+    element.fontFamily = QStringLiteral("Bebas Neue");
     element.fontSize = 72;
     element.fontColor = QColor(Qt::white);
     element.isBold = false;
     element.isItalic = false;
     element.allCaps = false;
     element.alignment = Qt::AlignCenter;
-    
+    element.zOrder = maxZOrder() + 1;
+    element.locked = false;
+
     m_activeLayout.customElements.append(element);
-    saveActiveLayout();
-    emit activeLayoutChanged();
+    scheduleSave();
+    emit customElementsChanged();
+    emit layersChanged();
 }
 
 void LayoutEditorViewModel::removeCustomElementFromLayout(const QString& elementId) {
     if (m_activeIndex < 0) return;
-    
+
     for (int i = 0; i < m_activeLayout.customElements.size(); ++i) {
         if (m_activeLayout.customElements[i].elementId == elementId) {
+            pushUndoState();
             m_activeLayout.customElements.removeAt(i);
-            saveActiveLayout();
-            emit activeLayoutChanged();
+            if (m_selectedElementId == elementId) {
+                m_selectedElementId.clear();
+                emit selectedElementIdChanged();
+            }
+            scheduleSave();
+            emit customElementsChanged();
+            emit layersChanged();
             return;
         }
     }
@@ -461,13 +862,16 @@ void LayoutEditorViewModel::removeCustomElementFromLayout(const QString& element
 
 void LayoutEditorViewModel::updateCustomElementBounds(const QString& elementId, int x, int y, int w, int h) {
     if (m_activeIndex < 0) return;
-    
+
     for (int i = 0; i < m_activeLayout.customElements.size(); ++i) {
         if (m_activeLayout.customElements[i].elementId == elementId) {
-            if (m_activeLayout.customElements[i].bounds == QRect(x, y, w, h)) return;
-            m_activeLayout.customElements[i].bounds = QRect(x, y, w, h);
-            saveActiveLayout();
-            emit activeLayoutChanged();
+            const QRect newRect(x, y, w, h);
+            if (m_activeLayout.customElements[i].bounds == newRect) return;
+            pushUndoState(QStringLiteral("bounds_") + elementId);
+            m_activeLayout.customElements[i].bounds = newRect;
+            scheduleSave();
+            emit customElementsChanged();
+            if (m_selectedElementId == elementId) emit selectedElementIdChanged();
             return;
         }
     }
@@ -475,9 +879,10 @@ void LayoutEditorViewModel::updateCustomElementBounds(const QString& elementId, 
 
 void LayoutEditorViewModel::updateCustomElementFont(const QString& elementId, const QString& family, int size, const QColor& color, bool isBold, bool isItalic, bool allCaps, int alignment) {
     if (m_activeIndex < 0) return;
-    
+
     for (int i = 0; i < m_activeLayout.customElements.size(); ++i) {
         if (m_activeLayout.customElements[i].elementId == elementId) {
+            pushUndoState();
             m_activeLayout.customElements[i].fontFamily = family;
             m_activeLayout.customElements[i].fontSize = size;
             m_activeLayout.customElements[i].fontColor = color;
@@ -485,178 +890,530 @@ void LayoutEditorViewModel::updateCustomElementFont(const QString& elementId, co
             m_activeLayout.customElements[i].isItalic = isItalic;
             m_activeLayout.customElements[i].allCaps = allCaps;
             m_activeLayout.customElements[i].alignment = static_cast<Qt::Alignment>(alignment);
-            saveActiveLayout();
-            emit activeLayoutChanged();
+            scheduleSave();
+            emit customElementsChanged();
+            if (m_selectedElementId == elementId) emit selectedElementIdChanged();
             return;
         }
     }
 }
+
+// --- Layers, Z-Order, Locking, Nudge, Align & Sibling Bounds ---
+
+int LayoutEditorViewModel::maxZOrder() const {
+    int maxZ = 0;
+    if (m_activeLayout.hasSlideImage) maxZ = qMax(maxZ, m_activeLayout.slideImageZOrder);
+    if (m_activeLayout.hasMainText) maxZ = qMax(maxZ, m_activeLayout.mainTextZOrder);
+    if (m_activeLayout.hasNextText) maxZ = qMax(maxZ, m_activeLayout.nextTextZOrder);
+    for (const auto& t : m_activeLayout.timers) maxZ = qMax(maxZ, t.zOrder);
+    for (const auto& e : m_activeLayout.customElements) maxZ = qMax(maxZ, e.zOrder);
+    return maxZ;
+}
+
+int* LayoutEditorViewModel::zOrderPtrForId(const QString& id) {
+    if (id == QLatin1String("mainText") && m_activeLayout.hasMainText) return &m_activeLayout.mainTextZOrder;
+    if (id == QLatin1String("nextText") && m_activeLayout.hasNextText) return &m_activeLayout.nextTextZOrder;
+    if (id == QLatin1String("slideImage") && m_activeLayout.hasSlideImage) return &m_activeLayout.slideImageZOrder;
+    if (id.startsWith(QLatin1String("timer_"))) {
+        const QString tid = id.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == tid) return &t.zOrder;
+    } else {
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == id) return &e.zOrder;
+    }
+    return nullptr;
+}
+
+const int* LayoutEditorViewModel::zOrderPtrForId(const QString& id) const {
+    return const_cast<LayoutEditorViewModel*>(this)->zOrderPtrForId(id);
+}
+
+bool* LayoutEditorViewModel::lockedPtrForId(const QString& id) {
+    if (id == QLatin1String("mainText")) return &m_activeLayout.mainTextLocked;
+    if (id == QLatin1String("nextText")) return &m_activeLayout.nextTextLocked;
+    if (id == QLatin1String("slideImage")) return &m_activeLayout.slideImageLocked;
+    if (id.startsWith(QLatin1String("timer_"))) {
+        const QString tid = id.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == tid) return &t.locked;
+    } else {
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == id) return &e.locked;
+    }
+    return nullptr;
+}
+
+const bool* LayoutEditorViewModel::lockedPtrForId(const QString& id) const {
+    return const_cast<LayoutEditorViewModel*>(this)->lockedPtrForId(id);
+}
+
+QString LayoutEditorViewModel::displayNameForId(const QString& id) const {
+    if (id == QLatin1String("mainText")) return QStringLiteral("Main Text");
+    if (id == QLatin1String("nextText")) return QStringLiteral("Next Text");
+    if (id == QLatin1String("slideImage")) return QStringLiteral("Slide Image");
+    if (id.startsWith(QLatin1String("timer_"))) return QStringLiteral("Timer");
+    const QString kind = id.section(QLatin1Char('_'), 0, 0);
+    if (kind == QLatin1String("SlideCount")) return QStringLiteral("Slide Count");
+    if (kind == QLatin1String("GroupSlideCount")) return QStringLiteral("Group Count");
+    if (kind == QLatin1String("ComponentName")) return QStringLiteral("Component Name");
+    if (kind == QLatin1String("NextComponentName")) return QStringLiteral("Next Component");
+    if (kind == QLatin1String("Minimap")) return QStringLiteral("Progress Minimap");
+    if (kind == QLatin1String("ShowProgress")) return QStringLiteral("Show Progress");
+    return kind.isEmpty() ? QStringLiteral("Element") : kind;
+}
+
+void LayoutEditorViewModel::normalizeZOrders() {
+    struct Entry { QString id; int* ptr; int z; };
+    QList<Entry> items;
+    if (m_activeLayout.hasSlideImage) items.append({QStringLiteral("slideImage"), &m_activeLayout.slideImageZOrder, m_activeLayout.slideImageZOrder});
+    if (m_activeLayout.hasMainText) items.append({QStringLiteral("mainText"), &m_activeLayout.mainTextZOrder, m_activeLayout.mainTextZOrder});
+    if (m_activeLayout.hasNextText) items.append({QStringLiteral("nextText"), &m_activeLayout.nextTextZOrder, m_activeLayout.nextTextZOrder});
+    for (auto& t : m_activeLayout.timers) items.append({QStringLiteral("timer_") + t.timerId, &t.zOrder, t.zOrder});
+    for (auto& e : m_activeLayout.customElements) items.append({e.elementId, &e.zOrder, e.zOrder});
+
+    std::stable_sort(items.begin(), items.end(), [](const Entry& a, const Entry& b) {
+        return a.z < b.z;
+    });
+    for (int i = 0; i < items.size(); ++i) {
+        *(items[i].ptr) = i;
+    }
+}
+
+QVariantList LayoutEditorViewModel::layers() const {
+    QVariantList result;
+    if (!hasActiveLayout()) return result;
+
+    struct LayerRow {
+        QString id;
+        QString name;
+        QString type;
+        QString color;
+        int zOrder;
+        bool locked;
+    };
+    QList<LayerRow> rows;
+
+    if (m_activeLayout.hasSlideImage) {
+        rows.append({QStringLiteral("slideImage"), QStringLiteral("Slide Image"), QStringLiteral("slideImage"), QStringLiteral("#22c55e"), m_activeLayout.slideImageZOrder, m_activeLayout.slideImageLocked});
+    }
+    if (m_activeLayout.hasMainText) {
+        rows.append({QStringLiteral("mainText"), QStringLiteral("Main Text"), QStringLiteral("mainText"), QStringLiteral("#ff8c00"), m_activeLayout.mainTextZOrder, m_activeLayout.mainTextLocked});
+    }
+    if (m_activeLayout.hasNextText) {
+        rows.append({QStringLiteral("nextText"), QStringLiteral("Next Text"), QStringLiteral("nextText"), QStringLiteral("#00bfff"), m_activeLayout.nextTextZOrder, m_activeLayout.nextTextLocked});
+    }
+    for (const auto& t : m_activeLayout.timers) {
+        rows.append({QStringLiteral("timer_") + t.timerId, QStringLiteral("Timer"), QStringLiteral("timer"), QStringLiteral("#e879f9"), t.zOrder, t.locked});
+    }
+    for (const auto& e : m_activeLayout.customElements) {
+        rows.append({e.elementId, displayNameForId(e.elementId), QStringLiteral("custom"), QStringLiteral("#a78bfa"), e.zOrder, e.locked});
+    }
+
+    // Sort front-most (highest zOrder) first for standard Layers panel display
+    std::stable_sort(rows.begin(), rows.end(), [](const LayerRow& a, const LayerRow& b) {
+        return a.zOrder > b.zOrder;
+    });
+
+    for (const auto& r : rows) {
+        QVariantMap m;
+        m[QStringLiteral("id")] = r.id;
+        m[QStringLiteral("name")] = r.name;
+        m[QStringLiteral("type")] = r.type;
+        m[QStringLiteral("color")] = r.color;
+        m[QStringLiteral("zOrder")] = r.zOrder;
+        m[QStringLiteral("locked")] = r.locked;
+        result.append(m);
+    }
+    return result;
+}
+
+void LayoutEditorViewModel::removeElement(const QString& id) {
+    if (m_activeIndex < 0 || id.isEmpty()) return;
+    if (id == QLatin1String("mainText")) { setHasMainText(false); return; }
+    if (id == QLatin1String("nextText")) { setHasNextText(false); return; }
+    if (id == QLatin1String("slideImage")) { setHasSlideImage(false); return; }
+    if (id.startsWith(QLatin1String("timer_"))) { removeTimerFromLayout(id.mid(6)); return; }
+    removeCustomElementFromLayout(id);
+}
+
+void LayoutEditorViewModel::setElementLocked(const QString& id, bool locked) {
+    if (m_activeIndex < 0) return;
+    bool* ptr = lockedPtrForId(id);
+    if (!ptr || *ptr == locked) return;
+    pushUndoState();
+    *ptr = locked;
+    scheduleSave();
+    emit layersChanged();
+    if (id.startsWith(QLatin1String("timer_"))) emit timersChanged();
+    else if (id != QLatin1String("mainText") && id != QLatin1String("nextText") && id != QLatin1String("slideImage")) emit customElementsChanged();
+    if (m_selectedElementId == id) emit selectedElementIdChanged();
+}
+
+void LayoutEditorViewModel::moveLayerUp(const QString& id) {
+    if (m_activeIndex < 0) return;
+    pushUndoState();
+    normalizeZOrders();
+    int* cur = zOrderPtrForId(id);
+    if (!cur) return;
+    const int targetZ = *cur + 1;
+    // Find sibling with z == targetZ and swap
+    auto trySwap = [&](int& otherZ) -> bool {
+        if (&otherZ != cur && otherZ == targetZ) {
+            std::swap(*cur, otherZ);
+            return true;
+        }
+        return false;
+    };
+    bool swapped = false;
+    if (!swapped && m_activeLayout.hasSlideImage) swapped = trySwap(m_activeLayout.slideImageZOrder);
+    if (!swapped && m_activeLayout.hasMainText) swapped = trySwap(m_activeLayout.mainTextZOrder);
+    if (!swapped && m_activeLayout.hasNextText) swapped = trySwap(m_activeLayout.nextTextZOrder);
+    for (auto& t : m_activeLayout.timers) if (!swapped) swapped = trySwap(t.zOrder);
+    for (auto& e : m_activeLayout.customElements) if (!swapped) swapped = trySwap(e.zOrder);
+    if (swapped) {
+        scheduleSave();
+        emit layersChanged();
+        emit timersChanged();
+        emit customElementsChanged();
+        emit selectedElementIdChanged();
+    }
+}
+
+void LayoutEditorViewModel::moveLayerDown(const QString& id) {
+    if (m_activeIndex < 0) return;
+    pushUndoState();
+    normalizeZOrders();
+    int* cur = zOrderPtrForId(id);
+    if (!cur || *cur <= 0) return;
+    const int targetZ = *cur - 1;
+    auto trySwap = [&](int& otherZ) -> bool {
+        if (&otherZ != cur && otherZ == targetZ) {
+            std::swap(*cur, otherZ);
+            return true;
+        }
+        return false;
+    };
+    bool swapped = false;
+    if (!swapped && m_activeLayout.hasSlideImage) swapped = trySwap(m_activeLayout.slideImageZOrder);
+    if (!swapped && m_activeLayout.hasMainText) swapped = trySwap(m_activeLayout.mainTextZOrder);
+    if (!swapped && m_activeLayout.hasNextText) swapped = trySwap(m_activeLayout.nextTextZOrder);
+    for (auto& t : m_activeLayout.timers) if (!swapped) swapped = trySwap(t.zOrder);
+    for (auto& e : m_activeLayout.customElements) if (!swapped) swapped = trySwap(e.zOrder);
+    if (swapped) {
+        scheduleSave();
+        emit layersChanged();
+        emit timersChanged();
+        emit customElementsChanged();
+        emit selectedElementIdChanged();
+    }
+}
+
+void LayoutEditorViewModel::bringToFront(const QString& id) {
+    if (m_activeIndex < 0) return;
+    int* cur = zOrderPtrForId(id);
+    if (!cur) return;
+    pushUndoState();
+    *cur = maxZOrder() + 1;
+    normalizeZOrders();
+    scheduleSave();
+    emit layersChanged();
+    emit timersChanged();
+    emit customElementsChanged();
+    emit selectedElementIdChanged();
+}
+
+void LayoutEditorViewModel::sendToBack(const QString& id) {
+    if (m_activeIndex < 0) return;
+    int* cur = zOrderPtrForId(id);
+    if (!cur) return;
+    pushUndoState();
+    *cur = -1;
+    normalizeZOrders();
+    scheduleSave();
+    emit layersChanged();
+    emit timersChanged();
+    emit customElementsChanged();
+    emit selectedElementIdChanged();
+}
+
+void LayoutEditorViewModel::nudgeSelected(int dx, int dy) {
+    if (m_activeIndex < 0 || m_selectedElementId.isEmpty() || selectedLocked()) return;
+    QRect b = selectedBounds();
+    if (b.isNull()) return;
+    b.translate(dx, dy);
+    setSelectedBounds(b);
+}
+
+void LayoutEditorViewModel::alignSelected(int hAlign, int vAlign) {
+    if (m_activeIndex < 0 || m_selectedElementId.isEmpty() || selectedLocked()) return;
+    QRect b = selectedBounds();
+    if (b.isNull()) return;
+    const int cw = m_activeLayout.width;
+    const int ch = m_activeLayout.height;
+    int nx = b.x();
+    int ny = b.y();
+    if (hAlign == -1) nx = 0;
+    else if (hAlign == 0) nx = (cw - b.width()) / 2;
+    else if (hAlign == 1) nx = cw - b.width();
+
+    if (vAlign == -1) ny = 0;
+    else if (vAlign == 0) ny = (ch - b.height()) / 2;
+    else if (vAlign == 1) ny = ch - b.height();
+
+    setSelectedBounds(QRect(nx, ny, b.width(), b.height()));
+}
+
+void LayoutEditorViewModel::fitSelectedToCanvas() {
+    if (m_activeIndex < 0 || m_selectedElementId.isEmpty() || selectedLocked()) return;
+    setSelectedBounds(QRect(0, 0, m_activeLayout.width, m_activeLayout.height));
+}
+
+QVariantList LayoutEditorViewModel::siblingBounds(const QString& excludeId) const {
+    QVariantList list;
+    if (!hasActiveLayout()) return list;
+    auto addRect = [&](const QString& id, const QRect& r) {
+        if (id == excludeId) return;
+        QVariantMap m;
+        m[QStringLiteral("x")] = r.x();
+        m[QStringLiteral("y")] = r.y();
+        m[QStringLiteral("width")] = r.width();
+        m[QStringLiteral("height")] = r.height();
+        list.append(m);
+    };
+    if (m_activeLayout.hasMainText) addRect(QStringLiteral("mainText"), m_activeLayout.textBounds);
+    if (m_activeLayout.hasNextText) addRect(QStringLiteral("nextText"), m_activeLayout.nextTextBounds);
+    if (m_activeLayout.hasSlideImage) addRect(QStringLiteral("slideImage"), m_activeLayout.slideImageBounds);
+    for (const auto& t : m_activeLayout.timers) addRect(QStringLiteral("timer_") + t.timerId, t.bounds);
+    for (const auto& e : m_activeLayout.customElements) addRect(e.elementId, e.bounds);
+    return list;
+}
+
 // --- Selected Element Proxies ---
+
+QString LayoutEditorViewModel::selectedElementType() const {
+    if (m_selectedElementId.isEmpty()) return QStringLiteral("none");
+    if (m_selectedElementId == QLatin1String("mainText")) return QStringLiteral("mainText");
+    if (m_selectedElementId == QLatin1String("nextText")) return QStringLiteral("nextText");
+    if (m_selectedElementId == QLatin1String("slideImage")) return QStringLiteral("slideImage");
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) return QStringLiteral("timer");
+    return QStringLiteral("custom");
+}
+
+QString LayoutEditorViewModel::selectedElementName() const {
+    return m_selectedElementId.isEmpty() ? QStringLiteral("Canvas") : displayNameForId(m_selectedElementId);
+}
+
+bool LayoutEditorViewModel::selectedLocked() const {
+    const bool* p = lockedPtrForId(m_selectedElementId);
+    return p ? *p : false;
+}
+
+void LayoutEditorViewModel::setSelectedLocked(bool locked) {
+    setElementLocked(m_selectedElementId, locked);
+}
+
+int LayoutEditorViewModel::selectedZOrder() const {
+    const int* p = zOrderPtrForId(m_selectedElementId);
+    return p ? *p : 0;
+}
+
 QRect LayoutEditorViewModel::selectedBounds() const {
-    if (m_selectedElementId == "mainText") return textBounds();
-    if (m_selectedElementId == "nextText") return nextTextBounds();
-    if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
+    if (m_selectedElementId == QLatin1String("mainText")) return textBounds();
+    if (m_selectedElementId == QLatin1String("nextText")) return nextTextBounds();
+    if (m_selectedElementId == QLatin1String("slideImage")) return slideImageBounds();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
         for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.bounds;
     } else {
         for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.bounds;
     }
-    return QRect();
+    return {};
 }
+
 void LayoutEditorViewModel::setSelectedBounds(const QRect& val) {
-    if (m_selectedElementId == "mainText") { setTextBounds(val); }
-    else if (m_selectedElementId == "nextText") { setNextTextBounds(val); }
-    else if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (auto& t : m_activeLayout.timers) if (t.timerId == id) { t.bounds = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
-    } else {
-        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) { e.bounds = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+    if (m_selectedElementId == QLatin1String("mainText")) { setTextBounds(val); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextTextBounds(val); }
+    else if (m_selectedElementId == QLatin1String("slideImage")) { setSlideImageBounds(val); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        updateTimerBounds(m_selectedElementId.mid(6), val.x(), val.y(), val.width(), val.height());
+    } else if (!m_selectedElementId.isEmpty()) {
+        updateCustomElementBounds(m_selectedElementId, val.x(), val.y(), val.width(), val.height());
     }
 }
+
 QString LayoutEditorViewModel::selectedFontFamily() const {
-    if (m_selectedElementId == "mainText") return fontFamily();
-    if (m_selectedElementId == "nextText") return nextFontFamily();
-    if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
+    if (m_selectedElementId == QLatin1String("mainText")) return fontFamily();
+    if (m_selectedElementId == QLatin1String("nextText")) return nextFontFamily();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
         for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.fontFamily;
     } else {
         for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.fontFamily;
     }
-    return "";
+    return {};
 }
+
 void LayoutEditorViewModel::setSelectedFontFamily(const QString& val) {
-    if (m_selectedElementId == "mainText") { setFontFamily(val); }
-    else if (m_selectedElementId == "nextText") { setNextFontFamily(val); }
-    else if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (auto& t : m_activeLayout.timers) if (t.timerId == id) { t.fontFamily = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+    if (m_selectedElementId == QLatin1String("mainText")) { setFontFamily(val); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextFontFamily(val); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.fontFamily != val) {
+            pushUndoState(); t.fontFamily = val; scheduleSave(); emit timersChanged(); emit selectedElementIdChanged(); break;
+        }
     } else {
-        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) { e.fontFamily = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.fontFamily != val) {
+            pushUndoState(); e.fontFamily = val; scheduleSave(); emit customElementsChanged(); emit selectedElementIdChanged(); break;
+        }
     }
 }
+
 int LayoutEditorViewModel::selectedFontSize() const {
-    if (m_selectedElementId == "mainText") return fontSize();
-    if (m_selectedElementId == "nextText") return nextFontSize();
-    if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
+    if (m_selectedElementId == QLatin1String("mainText")) return fontSize();
+    if (m_selectedElementId == QLatin1String("nextText")) return nextFontSize();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
         for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.fontSize;
     } else {
         for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.fontSize;
     }
     return 0;
 }
+
 void LayoutEditorViewModel::setSelectedFontSize(int val) {
-    if (m_selectedElementId == "mainText") { setFontSize(val); }
-    else if (m_selectedElementId == "nextText") { setNextFontSize(val); }
-    else if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (auto& t : m_activeLayout.timers) if (t.timerId == id) { t.fontSize = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+    if (m_selectedElementId == QLatin1String("mainText")) { setFontSize(val); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextFontSize(val); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.fontSize != val) {
+            pushUndoState(QStringLiteral("fontSize_timer_") + id); t.fontSize = val; scheduleSave(); emit timersChanged(); emit selectedElementIdChanged(); break;
+        }
     } else {
-        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) { e.fontSize = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.fontSize != val) {
+            pushUndoState(QStringLiteral("fontSize_") + e.elementId); e.fontSize = val; scheduleSave(); emit customElementsChanged(); emit selectedElementIdChanged(); break;
+        }
     }
 }
+
 QColor LayoutEditorViewModel::selectedFontColor() const {
-    if (m_selectedElementId == "mainText") return fontColor();
-    if (m_selectedElementId == "nextText") return nextFontColor();
-    if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
+    if (m_selectedElementId == QLatin1String("mainText")) return fontColor();
+    if (m_selectedElementId == QLatin1String("nextText")) return nextFontColor();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
         for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.fontColor;
     } else {
         for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.fontColor;
     }
     return Qt::white;
 }
+
 void LayoutEditorViewModel::setSelectedFontColor(const QColor& val) {
-    if (m_selectedElementId == "mainText") { setFontColor(val); }
-    else if (m_selectedElementId == "nextText") { setNextFontColor(val); }
-    else if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (auto& t : m_activeLayout.timers) if (t.timerId == id) { t.fontColor = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+    if (m_selectedElementId == QLatin1String("mainText")) { setFontColor(val); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextFontColor(val); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.fontColor != val) {
+            pushUndoState(); t.fontColor = val; scheduleSave(); emit timersChanged(); emit selectedElementIdChanged(); break;
+        }
     } else {
-        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) { e.fontColor = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.fontColor != val) {
+            pushUndoState(); e.fontColor = val; scheduleSave(); emit customElementsChanged(); emit selectedElementIdChanged(); break;
+        }
     }
 }
+
 bool LayoutEditorViewModel::selectedIsBold() const {
-    if (m_selectedElementId == "mainText") return isBold();
-    if (m_selectedElementId == "nextText") return nextIsBold();
-    if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
+    if (m_selectedElementId == QLatin1String("mainText")) return isBold();
+    if (m_selectedElementId == QLatin1String("nextText")) return nextIsBold();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
         for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.isBold;
     } else {
         for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.isBold;
     }
     return false;
 }
+
 void LayoutEditorViewModel::setSelectedIsBold(bool val) {
-    if (m_selectedElementId == "mainText") { setIsBold(val); }
-    else if (m_selectedElementId == "nextText") { setNextIsBold(val); }
-    else if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (auto& t : m_activeLayout.timers) if (t.timerId == id) { t.isBold = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+    if (m_selectedElementId == QLatin1String("mainText")) { setIsBold(val); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextIsBold(val); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.isBold != val) {
+            pushUndoState(); t.isBold = val; scheduleSave(); emit timersChanged(); emit selectedElementIdChanged(); break;
+        }
     } else {
-        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) { e.isBold = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.isBold != val) {
+            pushUndoState(); e.isBold = val; scheduleSave(); emit customElementsChanged(); emit selectedElementIdChanged(); break;
+        }
     }
 }
+
 bool LayoutEditorViewModel::selectedIsItalic() const {
-    if (m_selectedElementId == "mainText") return isItalic();
-    if (m_selectedElementId == "nextText") return nextIsItalic();
-    if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
+    if (m_selectedElementId == QLatin1String("mainText")) return isItalic();
+    if (m_selectedElementId == QLatin1String("nextText")) return nextIsItalic();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
         for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.isItalic;
     } else {
         for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.isItalic;
     }
     return false;
 }
+
 void LayoutEditorViewModel::setSelectedIsItalic(bool val) {
-    if (m_selectedElementId == "mainText") { setIsItalic(val); }
-    else if (m_selectedElementId == "nextText") { setNextIsItalic(val); }
-    else if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (auto& t : m_activeLayout.timers) if (t.timerId == id) { t.isItalic = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+    if (m_selectedElementId == QLatin1String("mainText")) { setIsItalic(val); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextIsItalic(val); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.isItalic != val) {
+            pushUndoState(); t.isItalic = val; scheduleSave(); emit timersChanged(); emit selectedElementIdChanged(); break;
+        }
     } else {
-        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) { e.isItalic = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.isItalic != val) {
+            pushUndoState(); e.isItalic = val; scheduleSave(); emit customElementsChanged(); emit selectedElementIdChanged(); break;
+        }
     }
 }
+
 bool LayoutEditorViewModel::selectedAllCaps() const {
-    if (m_selectedElementId == "mainText") return allCaps();
-    if (m_selectedElementId == "nextText") return nextAllCaps();
-    if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return false;
-    } else {
-        for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.allCaps;
-    }
+    if (m_selectedElementId == QLatin1String("mainText")) return allCaps();
+    if (m_selectedElementId == QLatin1String("nextText")) return nextAllCaps();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) return false;
+    for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.allCaps;
     return false;
 }
+
 void LayoutEditorViewModel::setSelectedAllCaps(bool val) {
-    if (m_selectedElementId == "mainText") { setAllCaps(val); }
-    else if (m_selectedElementId == "nextText") { setNextAllCaps(val); }
-    else if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (auto& t : m_activeLayout.timers) if (t.timerId == id) {  saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
-    } else {
-        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) { e.allCaps = val; saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+    if (m_selectedElementId == QLatin1String("mainText")) { setAllCaps(val); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextAllCaps(val); }
+    else if (!m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.allCaps != val) {
+            pushUndoState(); e.allCaps = val; scheduleSave(); emit customElementsChanged(); emit selectedElementIdChanged(); break;
+        }
     }
 }
+
 int LayoutEditorViewModel::selectedAlignment() const {
-    if (m_selectedElementId == "mainText") return alignment();
-    if (m_selectedElementId == "nextText") return nextAlignment();
-    if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
+    if (m_selectedElementId == QLatin1String("mainText")) return alignment();
+    if (m_selectedElementId == QLatin1String("nextText")) return nextAlignment();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
         for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return static_cast<int>(t.alignment);
     } else {
         for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return static_cast<int>(e.alignment);
     }
-    return 0;
+    return static_cast<int>(Qt::AlignCenter);
 }
+
 void LayoutEditorViewModel::setSelectedAlignment(int val) {
-    if (m_selectedElementId == "mainText") { setAlignment(val); }
-    else if (m_selectedElementId == "nextText") { setNextAlignment(val); }
-    else if (m_selectedElementId.startsWith("timer_")) {
-        QString id = m_selectedElementId.mid(6);
-        for (auto& t : m_activeLayout.timers) if (t.timerId == id) { t.alignment = static_cast<Qt::Alignment>(val); saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+    if (m_selectedElementId == QLatin1String("mainText")) { setAlignment(val); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextAlignment(val); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && static_cast<int>(t.alignment) != val) {
+            pushUndoState(); t.alignment = static_cast<Qt::Alignment>(val); scheduleSave(); emit timersChanged(); emit selectedElementIdChanged(); break;
+        }
     } else {
-        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) { e.alignment = static_cast<Qt::Alignment>(val); saveActiveLayout(); emit activeLayoutChanged(); emit selectedElementIdChanged(); break; }
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && static_cast<int>(e.alignment) != val) {
+            pushUndoState(); e.alignment = static_cast<Qt::Alignment>(val); scheduleSave(); emit customElementsChanged(); emit selectedElementIdChanged(); break;
+        }
     }
 }

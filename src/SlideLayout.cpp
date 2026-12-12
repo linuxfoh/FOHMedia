@@ -6,6 +6,7 @@ SlideLayout::SlideLayout()
     , width(1920)
     , height(1080)
     , backgroundColor(Qt::black)
+    , hasMainText(true)
     , textBounds(100, 100, 1720, 880)
     , fontFamily("Arial")
     , fontSize(72)
@@ -14,6 +15,8 @@ SlideLayout::SlideLayout()
     , isItalic(false)
     , allCaps(false)
     , alignment(Qt::AlignCenter)
+    , mainTextZOrder(1)
+    , mainTextLocked(false)
     , hasNextText(false)
     , nextTextBounds(100, 800, 1720, 200)
     , nextFontFamily("Arial")
@@ -23,6 +26,16 @@ SlideLayout::SlideLayout()
     , nextIsItalic(false)
     , nextAllCaps(false)
     , nextAlignment(Qt::AlignCenter)
+    , nextTextZOrder(2)
+    , nextTextLocked(false)
+    , hasSlideImage(false)
+    , slideImageBounds(0, 0, 1920, 1080)
+    , slideImageFitMode("fit")
+    , slideImageCornerRadius(0)
+    , slideImageBorderWidth(0)
+    , slideImageBorderColor(Qt::white)
+    , slideImageZOrder(0)
+    , slideImageLocked(false)
 {
 }
 
@@ -43,6 +56,8 @@ QJsonObject SlideLayoutTimer::toJson() const {
     json["isBold"] = isBold;
     json["isItalic"] = isItalic;
     json["alignment"] = static_cast<int>(alignment);
+    json["zOrder"] = zOrder;
+    json["locked"] = locked;
     
     return json;
 }
@@ -67,6 +82,8 @@ SlideLayoutTimer SlideLayoutTimer::fromJson(const QJsonObject& json) {
     timer.isBold = json["isBold"].toBool(false);
     timer.isItalic = json["isItalic"].toBool(false);
     timer.alignment = static_cast<Qt::Alignment>(json["alignment"].toInt(Qt::AlignCenter));
+    timer.zOrder = json["zOrder"].toInt(10);
+    timer.locked = json["locked"].toBool(false);
     
     return timer;
 }
@@ -89,6 +106,8 @@ QJsonObject SlideLayoutElement::toJson() const {
     json["isItalic"] = isItalic;
     json["allCaps"] = allCaps;
     json["alignment"] = static_cast<int>(alignment);
+    json["zOrder"] = zOrder;
+    json["locked"] = locked;
     
     return json;
 }
@@ -114,6 +133,8 @@ SlideLayoutElement SlideLayoutElement::fromJson(const QJsonObject& json) {
     element.isItalic = json["isItalic"].toBool(false);
     element.allCaps = json["allCaps"].toBool(false);
     element.alignment = static_cast<Qt::Alignment>(json["alignment"].toInt(Qt::AlignCenter));
+    element.zOrder = json["zOrder"].toInt(11);
+    element.locked = json["locked"].toBool(false);
     
     return element;
 }
@@ -127,6 +148,10 @@ QJsonObject SlideLayout::toJson() const {
     json["backgroundColor"] = backgroundColor.name(QColor::HexArgb);
     json["backgroundImage"] = backgroundImage;
     
+    json["hasMainText"] = hasMainText;
+    json["mainTextZOrder"] = mainTextZOrder;
+    json["mainTextLocked"] = mainTextLocked;
+
     QJsonObject bounds;
     bounds["x"] = textBounds.x();
     bounds["y"] = textBounds.y();
@@ -146,6 +171,8 @@ QJsonObject SlideLayout::toJson() const {
     json["alignment"] = static_cast<int>(alignment);
     
     json["hasNextText"] = hasNextText;
+    json["nextTextZOrder"] = nextTextZOrder;
+    json["nextTextLocked"] = nextTextLocked;
 
     QJsonObject nBounds;
     nBounds["x"] = nextTextBounds.x();
@@ -166,6 +193,20 @@ QJsonObject SlideLayout::toJson() const {
     json["nextIsItalic"] = nextIsItalic;
     json["nextAllCaps"] = nextAllCaps;
     json["nextAlignment"] = static_cast<int>(nextAlignment);
+
+    json["hasSlideImage"] = hasSlideImage;
+    QJsonObject imgBounds;
+    imgBounds["x"] = slideImageBounds.x();
+    imgBounds["y"] = slideImageBounds.y();
+    imgBounds["width"] = slideImageBounds.width();
+    imgBounds["height"] = slideImageBounds.height();
+    json["slideImageBounds"] = imgBounds;
+    json["slideImageFitMode"] = slideImageFitMode;
+    json["slideImageCornerRadius"] = slideImageCornerRadius;
+    json["slideImageBorderWidth"] = slideImageBorderWidth;
+    json["slideImageBorderColor"] = slideImageBorderColor.name(QColor::HexArgb);
+    json["slideImageZOrder"] = slideImageZOrder;
+    json["slideImageLocked"] = slideImageLocked;
 
     QJsonArray timersArr;
     for (const auto& timer : timers) {
@@ -198,6 +239,10 @@ SlideLayout SlideLayout::fromJson(const QJsonObject& json) {
     layout.backgroundColor = QColor(json["backgroundColor"].toString("#000000"));
     layout.backgroundImage = json["backgroundImage"].toString("");
 
+    layout.hasMainText = json["hasMainText"].toBool(true);
+    layout.mainTextZOrder = json["mainTextZOrder"].toInt(1);
+    layout.mainTextLocked = json["mainTextLocked"].toBool(false);
+
     if (json.contains("textBounds") && json["textBounds"].isObject()) {
         QJsonObject bounds = json["textBounds"].toObject();
         layout.textBounds = QRect(bounds["x"].toInt(0), bounds["y"].toInt(0),
@@ -219,6 +264,8 @@ SlideLayout SlideLayout::fromJson(const QJsonObject& json) {
     }
     
     layout.hasNextText = json["hasNextText"].toBool(false);
+    layout.nextTextZOrder = json["nextTextZOrder"].toInt(2);
+    layout.nextTextLocked = json["nextTextLocked"].toBool(false);
 
     if (json.contains("nextTextBounds") && json["nextTextBounds"].isObject()) {
         QJsonObject bounds = json["nextTextBounds"].toObject();
@@ -239,6 +286,26 @@ SlideLayout SlideLayout::fromJson(const QJsonObject& json) {
     if (json.contains("nextAlignment")) {
         layout.nextAlignment = static_cast<Qt::Alignment>(json["nextAlignment"].toInt(static_cast<int>(Qt::AlignCenter)));
     }
+
+    layout.hasSlideImage = json["hasSlideImage"].toBool(false);
+    if (json.contains("slideImageBounds") && json["slideImageBounds"].isObject()) {
+        QJsonObject ib = json["slideImageBounds"].toObject();
+        layout.slideImageBounds = QRect(ib["x"].toInt(0), ib["y"].toInt(0),
+                                        ib["width"].toInt(layout.width), ib["height"].toInt(layout.height));
+    } else {
+        layout.slideImageBounds = QRect(0, 0, layout.width, layout.height);
+    }
+    const QString fitMode = json["slideImageFitMode"].toString("fit");
+    if (fitMode == "fit" || fitMode == "fill" || fitMode == "stretch") {
+        layout.slideImageFitMode = fitMode;
+    } else {
+        layout.slideImageFitMode = "fit";
+    }
+    layout.slideImageCornerRadius = qMax(0, json["slideImageCornerRadius"].toInt(0));
+    layout.slideImageBorderWidth = qMax(0, json["slideImageBorderWidth"].toInt(0));
+    layout.slideImageBorderColor = QColor(json["slideImageBorderColor"].toString("#ffffffff"));
+    layout.slideImageZOrder = json["slideImageZOrder"].toInt(0);
+    layout.slideImageLocked = json["slideImageLocked"].toBool(false);
 
     if (json.contains("timers")) {
         QJsonArray timersArr = json["timers"].toArray();

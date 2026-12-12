@@ -6,53 +6,235 @@ Item {
     id: root
 
     property color strokeColor: "#ff8c00"
-    property int handleSize: 10
+    property real canvasScale: 1.0
     property bool isSelected: false
+    property bool locked: false
+    property string elementLabel: ""
+    property string elementId: ""
+    property bool snapEnabled: true
+    property bool gridSnapEnabled: false
+    property int gridSize: 40
+    property int canvasWidth: 1920
+    property int canvasHeight: 1080
+    property var getSiblingBoundsFn: null
 
-    // Signals for parent to update the backend model
+    readonly property real invScale: 1.0 / Math.max(0.05, canvasScale)
+    readonly property real handleVisualSize: 9 * invScale
+    readonly property real handleHitSize: 16 * invScale
+
+    property bool isInteracting: false
+    property bool isHovered: false
+    property var _cachedSnapX: []
+    property var _cachedSnapY: []
+    property string _lastGuidesKey: ""
+
     signal boundsChanged(real newX, real newY, real newWidth, real newHeight)
     signal clicked()
+    signal snapGuidesChanged(var vGuides, var hGuides)
 
-    // Emit boundsChanged only on user drag/resize release
+    function _cacheSnapTargets() {
+        let xs = [0, root.canvasWidth / 2, root.canvasWidth];
+        let ys = [0, root.canvasHeight / 2, root.canvasHeight];
+        if (typeof root.getSiblingBoundsFn === "function") {
+            let siblings = root.getSiblingBoundsFn(root.elementId);
+            if (siblings) {
+                for (let i = 0; i < siblings.length; ++i) {
+                    let s = siblings[i];
+                    xs.push(s.x, s.x + s.width / 2, s.x + s.width);
+                    ys.push(s.y, s.y + s.height / 2, s.y + s.height);
+                }
+            }
+        }
+        root._cachedSnapX = xs;
+        root._cachedSnapY = ys;
+    }
 
+    function _emitGuides(vGuides, hGuides) {
+        let key = vGuides.join(",") + "|" + hGuides.join(",");
+        if (key !== root._lastGuidesKey) {
+            root._lastGuidesKey = key;
+            root.snapGuidesChanged(vGuides, hGuides);
+        }
+    }
+
+    function _clearGuides() {
+        _emitGuides([], []);
+    }
+
+    function _snapDragPosition(candX, candY) {
+        let x = candX;
+        let y = candY;
+        let vGuides = [];
+        let hGuides = [];
+
+        if (root.gridSnapEnabled && root.gridSize > 1) {
+            x = Math.round(x / root.gridSize) * root.gridSize;
+            y = Math.round(y / root.gridSize) * root.gridSize;
+        }
+
+        if (root.snapEnabled) {
+            let thresh = 8 * root.invScale;
+            let bestDx = thresh + 1;
+            let bestV = null;
+            let myXs = [x, x + root.width / 2, x + root.width];
+            for (let i = 0; i < root._cachedSnapX.length; ++i) {
+                let tx = root._cachedSnapX[i];
+                for (let j = 0; j < myXs.length; ++j) {
+                    let d = tx - myXs[j];
+                    if (Math.abs(d) < Math.abs(bestDx)) {
+                        bestDx = d;
+                        bestV = tx;
+                    }
+                }
+            }
+            if (bestV !== null) {
+                x += bestDx;
+                vGuides.push(bestV);
+            }
+
+            let bestDy = thresh + 1;
+            let bestH = null;
+            let myYs = [y, y + root.height / 2, y + root.height];
+            for (let i = 0; i < root._cachedSnapY.length; ++i) {
+                let ty = root._cachedSnapY[i];
+                for (let j = 0; j < myYs.length; ++j) {
+                    let d = ty - myYs[j];
+                    if (Math.abs(d) < Math.abs(bestDy)) {
+                        bestDy = d;
+                        bestH = ty;
+                    }
+                }
+            }
+            if (bestH !== null) {
+                y += bestDy;
+                hGuides.push(bestH);
+            }
+        }
+
+        _emitGuides(vGuides, hGuides);
+        return { x: Math.round(x), y: Math.round(y) };
+    }
+
+    // Selection & hover outline (stays constant screen-space thickness at any zoom)
     Rectangle {
         id: selectionBox
         anchors.fill: parent
-        color: "transparent"
+        z: 100
+        color: root.isSelected ? Qt.rgba(root.strokeColor.r, root.strokeColor.g, root.strokeColor.b, 0.05) : "transparent"
         border.color: root.strokeColor
-        border.width: root.isSelected ? 4 : 2
-        
+        border.width: (root.isSelected ? 2 : (root.isHovered ? 1.5 : 1)) * root.invScale
+        opacity: root.isSelected ? 1.0 : (root.isHovered ? 0.85 : 0.45)
+
         // Drag surface
         MouseArea {
             anchors.fill: parent
-            anchors.margins: root.handleSize
-            cursorShape: Qt.SizeAllCursor
-            drag.target: root
-            drag.axis: Drag.XAndYAxis
-            drag.minimumX: 0
-            drag.minimumY: 0
-            drag.maximumX: root.parent.width - root.width
-            drag.maximumY: root.parent.height - root.height
+            hoverEnabled: true
+            cursorShape: root.locked ? Qt.ForbiddenCursor : Qt.SizeAllCursor
 
-            onPressed: root.clicked()
-            
+            property real startMouseX: 0
+            property real startMouseY: 0
+            property real startItemX: 0
+            property real startItemY: 0
+            property bool dragging: false
+
+            onEntered: root.isHovered = true
+            onExited: root.isHovered = false
+
+            onPressed: function(mouse) {
+                root.clicked()
+                if (root.locked) return;
+                let p = mapToItem(root.parent, mouse.x, mouse.y)
+                startMouseX = p.x
+                startMouseY = p.y
+                startItemX = root.x
+                startItemY = root.y
+                dragging = true
+                root.isInteracting = true
+                root._cacheSnapTargets()
+            }
+
+            onPositionChanged: function(mouse) {
+                if (!dragging || root.locked) return;
+                let p = mapToItem(root.parent, mouse.x, mouse.y)
+                let candX = startItemX + (p.x - startMouseX)
+                let candY = startItemY + (p.y - startMouseY)
+                let snapped = root._snapDragPosition(candX, candY)
+                root.x = snapped.x
+                root.y = snapped.y
+            }
+
             onReleased: {
-                root.boundsChanged(root.x, root.y, root.width, root.height)
+                if (!dragging) return;
+                dragging = false
+                root.isInteracting = false
+                root._clearGuides()
+                root.boundsChanged(Math.round(root.x), Math.round(root.y), Math.round(root.width), Math.round(root.height))
             }
         }
-        
-        // Component to spawn handles
-        component ResizeHandle : Rectangle {
-            width: root.handleSize
-            height: root.handleSize
+
+        // Top-left floating label pill when selected
+        Rectangle {
+            visible: root.isSelected && root.elementLabel !== ""
+            x: 0
+            y: -height - (4 * root.invScale)
+            width: badgeRow.implicitWidth + (12 * root.invScale)
+            height: badgeRow.implicitHeight + (4 * root.invScale)
+            radius: 3 * root.invScale
             color: root.strokeColor
-            border.color: "#ffffff"
-            border.width: 1
-            property int dragAxis
+            Row {
+                id: badgeRow
+                anchors.centerIn: parent
+                spacing: 4 * root.invScale
+                Text {
+                    text: root.locked ? ("\uD83D\uDD12 " + root.elementLabel) : root.elementLabel
+                    color: "#0e0e10"
+                    font.pixelSize: 11 * root.invScale
+                    font.bold: true
+                }
+            }
+        }
+
+        // Live dimensions badge while dragging or resizing
+        Rectangle {
+            visible: root.isInteracting
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: parent.height + (6 * root.invScale)
+            width: dimText.implicitWidth + (12 * root.invScale)
+            height: dimText.implicitHeight + (4 * root.invScale)
+            radius: 3 * root.invScale
+            color: "#18181c"
+            border.color: root.strokeColor
+            border.width: 1 * root.invScale
+            Text {
+                id: dimText
+                anchors.centerIn: parent
+                text: Math.round(root.x) + ", " + Math.round(root.y) + "  \u2022  " + Math.round(root.width) + " \u00D7 " + Math.round(root.height)
+                color: "#f4f4f5"
+                font.pixelSize: 11 * root.invScale
+                font.family: "Menlo, Monaco, Consolas, monospace"
+            }
+        }
+
+        // Constant screen-space resize handle
+        component ResizeHandle : Item {
+            width: root.handleHitSize
+            height: root.handleHitSize
+            visible: root.isSelected && !root.locked
+
             property bool topEdge: false
             property bool bottomEdge: false
             property bool leftEdge: false
             property bool rightEdge: false
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: root.handleVisualSize
+                height: root.handleVisualSize
+                radius: 1.5 * root.invScale
+                color: "#ffffff"
+                border.color: root.strokeColor
+                border.width: 1.5 * root.invScale
+            }
 
             MouseArea {
                 anchors.fill: parent
@@ -72,6 +254,7 @@ Item {
 
                 onPressed: function(mouse) {
                     root.clicked()
+                    if (root.locked) return;
                     let mappedPoint = mapToItem(root.parent, mouse.x, mouse.y)
                     startX = mappedPoint.x
                     startY = mappedPoint.y
@@ -79,15 +262,17 @@ Item {
                     initialY = root.y
                     initialWidth = root.width
                     initialHeight = root.height
+                    root.isInteracting = true
+                    root._cacheSnapTargets()
                 }
 
                 onPositionChanged: function(mouse) {
-                    if (!pressed) return;
+                    if (!pressed || root.locked) return;
 
                     let mappedPoint = mapToItem(root.parent, mouse.x, mouse.y)
                     let dx = mappedPoint.x - startX
                     let dy = mappedPoint.y - startY
-                    
+
                     let newX = initialX
                     let newY = initialY
                     let newWidth = initialWidth
@@ -107,70 +292,87 @@ Item {
                         newHeight += dy
                     }
 
-                    // Constrain minimum size
+                    // Shift locks aspect ratio on corner handles
+                    let isCorner = (parent.leftEdge || parent.rightEdge) && (parent.topEdge || parent.bottomEdge)
+                    if (isCorner && (mouse.modifiers & Qt.ShiftModifier) && initialHeight > 0 && initialWidth > 0) {
+                        let aspect = initialWidth / initialHeight
+                        if (Math.abs(dx) >= Math.abs(dy)) {
+                            let targetH = Math.max(20, newWidth / aspect)
+                            if (parent.topEdge) newY = initialY + (initialHeight - targetH)
+                            newHeight = targetH
+                        } else {
+                            let targetW = Math.max(20, newHeight * aspect)
+                            if (parent.leftEdge) newX = initialX + (initialWidth - targetW)
+                            newWidth = targetW
+                        }
+                    }
+
+                    // Snap active edges to grid or smart guides
+                    let vGuides = []
+                    let hGuides = []
+                    let thresh = 8 * root.invScale
+                    if (root.snapEnabled) {
+                        if (parent.leftEdge) {
+                            for (let i = 0; i < root._cachedSnapX.length; ++i) {
+                                let tx = root._cachedSnapX[i]
+                                if (Math.abs(newX - tx) <= thresh) {
+                                    newWidth += (newX - tx); newX = tx; vGuides.push(tx); break
+                                }
+                            }
+                        } else if (parent.rightEdge) {
+                            let rEdge = newX + newWidth
+                            for (let i = 0; i < root._cachedSnapX.length; ++i) {
+                                let tx = root._cachedSnapX[i]
+                                if (Math.abs(rEdge - tx) <= thresh) {
+                                    newWidth = tx - newX; vGuides.push(tx); break
+                                }
+                            }
+                        }
+                        if (parent.topEdge) {
+                            for (let i = 0; i < root._cachedSnapY.length; ++i) {
+                                let ty = root._cachedSnapY[i]
+                                if (Math.abs(newY - ty) <= thresh) {
+                                    newHeight += (newY - ty); newY = ty; hGuides.push(ty); break
+                                }
+                            }
+                        } else if (parent.bottomEdge) {
+                            let bEdge = newY + newHeight
+                            for (let i = 0; i < root._cachedSnapY.length; ++i) {
+                                let ty = root._cachedSnapY[i]
+                                if (Math.abs(bEdge - ty) <= thresh) {
+                                    newHeight = ty - newY; hGuides.push(ty); break
+                                }
+                            }
+                        }
+                    }
+                    root._emitGuides(vGuides, hGuides)
+
                     if (newWidth >= 20) {
-                        root.x = newX
-                        root.width = newWidth
+                        root.x = Math.round(newX)
+                        root.width = Math.round(newWidth)
                     }
                     if (newHeight >= 20) {
-                        root.y = newY
-                        root.height = newHeight
+                        root.y = Math.round(newY)
+                        root.height = Math.round(newHeight)
                     }
                 }
-                
+
                 onReleased: {
-                    root.boundsChanged(root.x, root.y, root.width, root.height)
+                    if (root.locked) return;
+                    root.isInteracting = false
+                    root._clearGuides()
+                    root.boundsChanged(Math.round(root.x), Math.round(root.y), Math.round(root.width), Math.round(root.height))
                 }
             }
         }
 
-        // Top Left
-        ResizeHandle {
-            anchors.verticalCenter: parent.top
-            anchors.horizontalCenter: parent.left
-            topEdge: true; leftEdge: true
-        }
-        // Top Center
-        ResizeHandle {
-            anchors.verticalCenter: parent.top
-            anchors.horizontalCenter: parent.horizontalCenter
-            topEdge: true
-        }
-        // Top Right
-        ResizeHandle {
-            anchors.verticalCenter: parent.top
-            anchors.horizontalCenter: parent.right
-            topEdge: true; rightEdge: true
-        }
-        // Right Center
-        ResizeHandle {
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.horizontalCenter: parent.right
-            rightEdge: true
-        }
-        // Bottom Right
-        ResizeHandle {
-            anchors.verticalCenter: parent.bottom
-            anchors.horizontalCenter: parent.right
-            bottomEdge: true; rightEdge: true
-        }
-        // Bottom Center
-        ResizeHandle {
-            anchors.verticalCenter: parent.bottom
-            anchors.horizontalCenter: parent.horizontalCenter
-            bottomEdge: true
-        }
-        // Bottom Left
-        ResizeHandle {
-            anchors.verticalCenter: parent.bottom
-            anchors.horizontalCenter: parent.left
-            bottomEdge: true; leftEdge: true
-        }
-        // Left Center
-        ResizeHandle {
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.horizontalCenter: parent.left
-            leftEdge: true
-        }
+        ResizeHandle { anchors.verticalCenter: parent.top; anchors.horizontalCenter: parent.left; topEdge: true; leftEdge: true }
+        ResizeHandle { anchors.verticalCenter: parent.top; anchors.horizontalCenter: parent.horizontalCenter; topEdge: true }
+        ResizeHandle { anchors.verticalCenter: parent.top; anchors.horizontalCenter: parent.right; topEdge: true; rightEdge: true }
+        ResizeHandle { anchors.verticalCenter: parent.verticalCenter; anchors.horizontalCenter: parent.right; rightEdge: true }
+        ResizeHandle { anchors.verticalCenter: parent.bottom; anchors.horizontalCenter: parent.right; bottomEdge: true; rightEdge: true }
+        ResizeHandle { anchors.verticalCenter: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter; bottomEdge: true }
+        ResizeHandle { anchors.verticalCenter: parent.bottom; anchors.horizontalCenter: parent.left; bottomEdge: true; leftEdge: true }
+        ResizeHandle { anchors.verticalCenter: parent.verticalCenter; anchors.horizontalCenter: parent.left; leftEdge: true }
     }
 }

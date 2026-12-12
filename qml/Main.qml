@@ -313,7 +313,7 @@ ApplicationWindow {
                 }
                 ToolButton {
                     focusPolicy: Qt.NoFocus
-                    text: "Lyrics"
+                    text: "Slide Decks"
                     font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 13 : 15
                     font.bold: parent.currentView === "LyricsEditorView.qml"
                     palette.buttonText: parent.currentView === "LyricsEditorView.qml" ? window.palette.highlight : window.palette.buttonText

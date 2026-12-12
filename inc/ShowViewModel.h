@@ -92,6 +92,8 @@ signals:
     void defaultTransitionTypeChanged();
     void defaultTransitionDurationMsChanged();
     void showProgressTextChanged();
+    void layoutLibraryChanged();
+    void deckLibraryChanged();
 
 private slots:
     void onDeckAdded(int index);

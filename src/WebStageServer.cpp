@@ -1,10 +1,13 @@
 #include "../inc/WebStageServer.h"
 #include "../inc/FontFileResolver.h"
+#include "../inc/Library.h"
 
 #include <QClipboard>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -427,6 +430,78 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         }
         const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("screens"), arr}}).toJson(QJsonDocument::Compact);
         sendHttpResponse(conn->socket, 200, "OK", "application/json; charset=utf-8", method == "HEAD" ? QByteArray() : body);
+        return;
+    }
+
+    // 2b. Media endpoint for layout fixed background images & slide images (cached via ETag)
+    if (path.startsWith(QLatin1String("/media/"))) {
+        const QString relEncoded = path.mid(7);
+        const QString relPath = QUrl::fromPercentEncoding(relEncoded.toUtf8());
+        if (relPath.isEmpty() || relPath.contains(QLatin1String(".."))) {
+            sendHttpResponse(conn->socket, 403, "Forbidden", "text/plain", "Forbidden");
+            return;
+        }
+
+        const QDir mediaBase(Library::mediaDir());
+        const QString canonicalBase = mediaBase.canonicalPath();
+        const QFileInfo fi(mediaBase.filePath(relPath));
+        const QString canonicalFile = fi.canonicalFilePath();
+        if (canonicalBase.isEmpty() || canonicalFile.isEmpty() ||
+            !canonicalFile.startsWith(canonicalBase + QLatin1Char('/'))) {
+            sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
+            return;
+        }
+
+        const QString suffix = fi.suffix().toLower();
+        QByteArray mime;
+        if (suffix == QLatin1String("png")) mime = "image/png";
+        else if (suffix == QLatin1String("jpg") || suffix == QLatin1String("jpeg")) mime = "image/jpeg";
+        else if (suffix == QLatin1String("webp")) mime = "image/webp";
+        else if (suffix == QLatin1String("bmp")) mime = "image/bmp";
+        else if (suffix == QLatin1String("gif")) mime = "image/gif";
+        else {
+            sendHttpResponse(conn->socket, 415, "Unsupported Media Type", "text/plain", "Unsupported Media Type");
+            return;
+        }
+
+        constexpr qint64 kMaxMediaBytes = 50LL * 1024 * 1024;
+        if (fi.size() <= 0 || fi.size() > kMaxMediaBytes) {
+            sendHttpResponse(conn->socket, 413, "Payload Too Large", "text/plain", "Payload Too Large");
+            return;
+        }
+
+        const QByteArray etag = "\"" + QByteArray::number(fi.size()) + "-" +
+                                QByteArray::number(fi.lastModified().toMSecsSinceEpoch()) + "\"";
+        if (headers.value("if-none-match") == etag) {
+            QByteArray resp;
+            resp.append("HTTP/1.1 304 Not Modified\r\nETag: ");
+            resp.append(etag);
+            resp.append("\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n");
+            conn->socket->write(resp);
+            conn->socket->flush();
+            conn->socket->disconnectFromHost();
+            return;
+        }
+
+        QFile mediaFile(canonicalFile);
+        if (!mediaFile.open(QIODevice::ReadOnly)) {
+            sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
+            return;
+        }
+        const QByteArray body = (method == "HEAD") ? QByteArray() : mediaFile.readAll();
+        QByteArray resp;
+        resp.reserve(256 + body.size());
+        resp.append("HTTP/1.1 200 OK\r\nContent-Type: ");
+        resp.append(mime);
+        resp.append("\r\nContent-Length: ");
+        resp.append(QByteArray::number(fi.size()));
+        resp.append("\r\nETag: ");
+        resp.append(etag);
+        resp.append("\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n");
+        resp.append(body);
+        conn->socket->write(resp);
+        conn->socket->flush();
+        conn->socket->disconnectFromHost();
         return;
     }
 

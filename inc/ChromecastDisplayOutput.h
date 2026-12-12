@@ -1,10 +1,13 @@
 #pragma once
 
 #include <QByteArray>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QQueue>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 
 #include "CastV2Client.h"
@@ -35,24 +38,33 @@ public:
     /// Disconnect all Chromecast targets (optionally sending STOP to return TVs to Ambient Mode).
     void stop(bool sendStopToReceiver = true);
 
-    /// Broadcast a pre-serialized LayoutPayload (+ paced custom fonts) to all ready Chromecasts.
+    /// Broadcast a pre-serialized LayoutPayload (+ paced custom fonts & background image) to all ready Chromecasts.
     void updateLayout(const StageProtocol::LayoutPayload& payload);
 
-    /// Broadcast a pre-serialized compact UTF-8 state snapshot to all ready Chromecasts.
-    void updateState(const QByteArray& compactStateJsonUtf8);
+    /// Broadcast a pre-serialized compact UTF-8 state snapshot (+ paced slide image if needed) to all ready Chromecasts.
+    void updateState(const QByteArray& compactStateJsonUtf8, const QString& foregroundImage = QString());
 
     /// Send an identify overlay banner to a specific target device (if connected).
     bool identifyDevice(const QString& host, quint16 port);
 
 private:
+    struct PendingChunk {
+        bool isSlideImage = false;
+        QString mediaId;
+        QByteArray payload;
+    };
+
     struct ClientEntry {
         ChromecastTarget target;
         CastV2Client* client = nullptr;
-        QQueue<QByteArray> pendingFontPayloads;
+        QQueue<PendingChunk> pendingPayloads;
+        QStringList uploadedMediaOrder; // LRU-capped at 20 entries per Cast client
     };
 
     void syncClientFontsAndPush(CastV2Client* client);
     void enqueueMissingFonts(ClientEntry& entry);
+    void ensureMediaEnqueued(const QString& mediaId, bool isSlideImage, CastV2Client* onlyClient = nullptr);
+    void enqueueMediaChunksForClient(ClientEntry& entry, const QString& mediaId, const QList<QByteArray>& chunks, bool isSlideImage);
     void drainNextFontChunk();
 
     ScreenConfig m_config;
@@ -64,4 +76,10 @@ private:
     QTimer* m_fontPaceTimer = nullptr;
     StageProtocol::LayoutPayload m_lastLayout;
     QByteArray m_lastStateUtf8;
+    QString m_lastForegroundImage;
+
+    // In-process LRU cache of encoded media chunks (keyed by mediaId + mtime + size)
+    QHash<QString, QList<QByteArray>> m_encodedMediaCache;
+    QStringList m_encodedMediaCacheOrder;
+    QSet<QString> m_encodingInFlight;
 };

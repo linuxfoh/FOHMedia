@@ -1,5 +1,7 @@
 #include "../inc/StageProtocol.h"
 
+#include <QBuffer>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
@@ -71,12 +73,31 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
     canvas[QStringLiteral("backgroundColor")] = disabled
         ? QStringLiteral("rgba(0, 0, 0, 1)")
         : toCssColor(layout.backgroundColor);
+    canvas[QStringLiteral("backgroundImage")] = disabled ? QString() : layout.backgroundImage;
     msg[QStringLiteral("canvas")] = canvas;
 
     QJsonArray widgets;
     if (!disabled) {
-        // 1. Main Text widget
-        {
+        // 0. Slide Image widget (optional)
+        if (layout.hasSlideImage) {
+            QJsonObject w;
+            w[QStringLiteral("id")] = QStringLiteral("slideImage");
+            w[QStringLiteral("kind")] = QStringLiteral("slideImage");
+            w[QStringLiteral("x")] = layout.slideImageBounds.x();
+            w[QStringLiteral("y")] = layout.slideImageBounds.y();
+            w[QStringLiteral("w")] = layout.slideImageBounds.width();
+            w[QStringLiteral("h")] = layout.slideImageBounds.height();
+            w[QStringLiteral("z")] = layout.slideImageZOrder;
+            w[QStringLiteral("fitMode")] = layout.slideImageFitMode.isEmpty()
+                ? QStringLiteral("fit") : layout.slideImageFitMode;
+            w[QStringLiteral("cornerRadius")] = layout.slideImageCornerRadius;
+            w[QStringLiteral("borderWidth")] = layout.slideImageBorderWidth;
+            w[QStringLiteral("borderColor")] = toCssColor(layout.slideImageBorderColor);
+            widgets.append(w);
+        }
+
+        // 1. Main Text widget (optional, default enabled)
+        if (layout.hasMainText) {
             const QString fam = layout.fontFamily.isEmpty() ? QStringLiteral("Bebas Neue") : layout.fontFamily;
             trackFont(fam, layout.isBold, layout.isItalic);
 
@@ -87,6 +108,7 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
             w[QStringLiteral("y")] = layout.textBounds.y();
             w[QStringLiteral("w")] = layout.textBounds.width();
             w[QStringLiteral("h")] = layout.textBounds.height();
+            w[QStringLiteral("z")] = layout.mainTextZOrder;
             w[QStringLiteral("fontFamily")] = fam;
             w[QStringLiteral("fontSize")] = layout.fontSize > 0 ? layout.fontSize : 90;
             w[QStringLiteral("fontColor")] = toCssColor(layout.fontColor);
@@ -109,6 +131,7 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
             w[QStringLiteral("y")] = layout.nextTextBounds.y();
             w[QStringLiteral("w")] = layout.nextTextBounds.width();
             w[QStringLiteral("h")] = layout.nextTextBounds.height();
+            w[QStringLiteral("z")] = layout.nextTextZOrder;
             w[QStringLiteral("fontFamily")] = fam;
             w[QStringLiteral("fontSize")] = layout.nextFontSize > 0 ? layout.nextFontSize : 60;
             w[QStringLiteral("fontColor")] = toCssColor(layout.nextFontColor);
@@ -133,6 +156,7 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
             w[QStringLiteral("y")] = t.bounds.y();
             w[QStringLiteral("w")] = t.bounds.width();
             w[QStringLiteral("h")] = t.bounds.height();
+            w[QStringLiteral("z")] = t.zOrder;
             w[QStringLiteral("fontFamily")] = fam;
             w[QStringLiteral("fontSize")] = t.fontSize > 0 ? t.fontSize : 60;
             w[QStringLiteral("fontColor")] = toCssColor(t.fontColor);
@@ -153,6 +177,7 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
             w[QStringLiteral("y")] = el.bounds.y();
             w[QStringLiteral("w")] = el.bounds.width();
             w[QStringLiteral("h")] = el.bounds.height();
+            w[QStringLiteral("z")] = el.zOrder;
 
             if (kind != QLatin1String("Minimap")) {
                 const QString fam = el.fontFamily.isEmpty() ? QStringLiteral("Bebas Neue") : el.fontFamily;
@@ -179,6 +204,8 @@ LayoutPayload buildLayoutPayload(const SlideLayout& layout,
                                  bool disabled) {
     LayoutPayload payload;
     payload.layoutName = layoutName;
+    payload.hasSlideImageWidget = !disabled && layout.hasSlideImage;
+    payload.backgroundImage = disabled ? QString() : layout.backgroundImage;
     const QJsonObject obj = buildLayoutObject(layout, layoutName, disabled, payload.requiredFonts);
     payload.compactJsonUtf8 = serializeCompactJson(obj);
     return payload;
@@ -203,6 +230,61 @@ QList<QByteArray> buildFontChunkPayloads(const ResolvedFont& resolved) {
         chunkMsg[QStringLiteral("chunkIndex")] = idx;
         chunkMsg[QStringLiteral("totalChunks")] = totalChunks;
         chunkMsg[QStringLiteral("data")] = chunks.at(idx);
+        out.append(serializeCompactJson(chunkMsg));
+    }
+    return out;
+}
+
+QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
+                                          const QString& filePath,
+                                          int maxDim) {
+    QList<QByteArray> out;
+    if (mediaId.isEmpty() || filePath.isEmpty()) {
+        return out;
+    }
+
+    QImage img(filePath);
+    if (img.isNull()) {
+        return out;
+    }
+
+    if (maxDim > 0 && (img.width() > maxDim || img.height() > maxDim)) {
+        img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+
+    const bool hasAlpha = img.hasAlphaChannel();
+    QByteArray encoded;
+    QBuffer buffer(&encoded);
+    buffer.open(QIODevice::WriteOnly);
+    QString mimeType;
+    if (hasAlpha) {
+        img.save(&buffer, "PNG");
+        mimeType = QStringLiteral("image/png");
+    } else {
+        img.save(&buffer, "JPEG", 82);
+        mimeType = QStringLiteral("image/jpeg");
+    }
+    buffer.close();
+
+    if (encoded.isEmpty()) {
+        return out;
+    }
+
+    // Cast V2 max message payload is 64 KB; ~33 KB raw -> ~44 KB base64 + JSON envelope stays well under limit.
+    constexpr qsizetype kRawChunkBytes = 33 * 1024;
+    const int totalChunks = static_cast<int>((encoded.size() + kRawChunkBytes - 1) / kRawChunkBytes);
+    out.reserve(totalChunks);
+
+    for (int idx = 0; idx < totalChunks; ++idx) {
+        const qsizetype offset = static_cast<qsizetype>(idx) * kRawChunkBytes;
+        const QByteArray slice = encoded.mid(offset, kRawChunkBytes);
+        QJsonObject chunkMsg;
+        chunkMsg[QStringLiteral("type")] = QStringLiteral("media_chunk");
+        chunkMsg[QStringLiteral("mediaId")] = mediaId;
+        chunkMsg[QStringLiteral("mimeType")] = mimeType;
+        chunkMsg[QStringLiteral("chunkIndex")] = idx;
+        chunkMsg[QStringLiteral("totalChunks")] = totalChunks;
+        chunkMsg[QStringLiteral("data")] = QString::fromLatin1(slice.toBase64());
         out.append(serializeCompactJson(chunkMsg));
     }
     return out;

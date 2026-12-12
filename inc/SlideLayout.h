@@ -15,11 +15,13 @@ struct SlideLayoutTimer {
     QString timerId; // The ID of the timer this element binds to
     QRect bounds;
     QString fontFamily;
-    int fontSize;
-    QColor fontColor;
-    bool isBold;
-    bool isItalic;
-    Qt::Alignment alignment;
+    int fontSize = 72;
+    QColor fontColor = Qt::white;
+    bool isBold = false;
+    bool isItalic = false;
+    Qt::Alignment alignment = Qt::AlignCenter;
+    int zOrder = 10;
+    bool locked = false;
     
     QJsonObject toJson() const;
     static SlideLayoutTimer fromJson(const QJsonObject& json);
@@ -29,12 +31,14 @@ struct SlideLayoutElement {
     QString elementId;
     QRect bounds;
     QString fontFamily;
-    int fontSize;
-    QColor fontColor;
-    bool isBold;
-    bool isItalic;
-    bool allCaps;
-    Qt::Alignment alignment;
+    int fontSize = 72;
+    QColor fontColor = Qt::white;
+    bool isBold = false;
+    bool isItalic = false;
+    bool allCaps = false;
+    Qt::Alignment alignment = Qt::AlignCenter;
+    int zOrder = 11;
+    bool locked = false;
     
     QJsonObject toJson() const;
     static SlideLayoutElement fromJson(const QJsonObject& json);
@@ -53,6 +57,7 @@ public:
     QString backgroundImage;
     
     // Main text attributes
+    bool hasMainText;
     QRect textBounds;
     QString fontFamily;
     int fontSize;
@@ -61,6 +66,8 @@ public:
     bool isItalic;
     bool allCaps;
     Qt::Alignment alignment;
+    int mainTextZOrder;
+    bool mainTextLocked;
 
     // Next text attributes
     bool hasNextText;
@@ -72,6 +79,18 @@ public:
     bool nextIsItalic;
     bool nextAllCaps;
     Qt::Alignment nextAlignment;
+    int nextTextZOrder;
+    bool nextTextLocked;
+
+    // Slide Image bounding box attributes
+    bool hasSlideImage;
+    QRect slideImageBounds;
+    QString slideImageFitMode; // "fit", "fill", "stretch"
+    int slideImageCornerRadius;
+    int slideImageBorderWidth;
+    QColor slideImageBorderColor;
+    int slideImageZOrder;
+    bool slideImageLocked;
 
     QList<SlideLayoutTimer> timers;
     QList<SlideLayoutElement> customElements;

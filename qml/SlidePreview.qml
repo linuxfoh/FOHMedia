@@ -2,6 +2,7 @@ import QtQuick
 import fohmedia
 import QtQuick.Controls
 import QtMultimedia
+import QtQuick.Effects
 
 Rectangle {
     id: root
@@ -12,6 +13,7 @@ Rectangle {
     property bool showBackground: false
     property string globalBackgroundMedia: ""
     property string foregroundMedia: ""
+    property bool allowImageFallback: false
     
     property bool renderBackground: true
     property bool renderText: true
@@ -19,15 +21,20 @@ Rectangle {
 
     property bool _isDisabled: root.layoutName === "Disabled"
 
-    // We fetch properties from the C++ ShowViewModel via context property
-    property var layoutProps: AppContext.showModel.getLayoutProperties(layoutName)
+    // Reactive revision counter so layoutSaved refreshes layoutProps WITHOUT breaking the layoutName binding
+    property int layoutRevision: 0
+    property var layoutProps: {
+        void root.layoutRevision;
+        return AppContext.showModel.getLayoutProperties(root.layoutName);
+    }
     
     Connections {
         target: AppContext.layoutEditorModel
         function onLayoutSaved(savedLayoutName) {
-            if (savedLayoutName === root.layoutName) {
-                // Force re-fetch of layout properties from disk via ShowViewModel
-                root.layoutProps = AppContext.showModel.getLayoutProperties(root.layoutName)
+            let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "");
+            let normCur = (root.layoutName || "").replace(/\.fohl$/i, "");
+            if (normSaved === normCur) {
+                root.layoutRevision++;
             }
         }
     }
@@ -102,15 +109,17 @@ Rectangle {
 
         anchors.centerIn: parent
         // Scale to fit the bounds of the SlidePreview while preserving aspect ratio
+        readonly property real layoutScale: Math.min(root.width / Math.max(1, layoutContainer.width), root.height / Math.max(1, layoutContainer.height))
         transform: Scale {
             origin.x: layoutContainer.width / 2
             origin.y: layoutContainer.height / 2
-            xScale: Math.min(root.width / layoutContainer.width, root.height / layoutContainer.height)
-            yScale: Math.min(root.width / layoutContainer.width, root.height / layoutContainer.height)
+            xScale: layoutContainer.layoutScale
+            yScale: layoutContainer.layoutScale
         }
         
         Image {
             anchors.fill: parent
+            z: -100
             source: {
                 if (!root.showBackground) return "";
                 if (root.isTransparentLayout) return "";
@@ -141,25 +150,101 @@ Rectangle {
             visible: root.renderBackground && source.toString() !== ""
         }
 
+        // Layout-driven Slide Image bounding box (strict on live displays & monitors)
+        Item {
+            id: slideImageBox
+            visible: root.foregroundMedia !== "" && root.renderText && layoutProps && layoutProps.hasSlideImage === true
+            x: (layoutProps && layoutProps.slideImageBoundsX !== undefined) ? layoutProps.slideImageBoundsX : 0
+            y: (layoutProps && layoutProps.slideImageBoundsY !== undefined) ? layoutProps.slideImageBoundsY : 0
+            width: (layoutProps && layoutProps.slideImageBoundsWidth !== undefined) ? layoutProps.slideImageBoundsWidth : layoutContainer.width
+            height: (layoutProps && layoutProps.slideImageBoundsHeight !== undefined) ? layoutProps.slideImageBoundsHeight : layoutContainer.height
+            z: (layoutProps && layoutProps.slideImageZOrder !== undefined) ? layoutProps.slideImageZOrder : 0
+            clip: true
+
+            readonly property int cornerRadius: (layoutProps && layoutProps.slideImageCornerRadius > 0) ? layoutProps.slideImageCornerRadius : 0
+            readonly property int borderWidth: (layoutProps && layoutProps.slideImageBorderWidth > 0) ? layoutProps.slideImageBorderWidth : 0
+            readonly property string fitMode: (layoutProps && layoutProps.slideImageFitMode) ? layoutProps.slideImageFitMode : "fit"
+            readonly property real displayScale: Math.min(1.0, Math.max(0.1, layoutContainer.layoutScale))
+            readonly property int targetDecodeW: Math.max(64, Math.min(3840, Math.ceil((width * displayScale) / 64) * 64))
+            readonly property int targetDecodeH: Math.max(64, Math.min(2160, Math.ceil((height * displayScale) / 64) * 64))
+
+            Image {
+                id: slideImageItem
+                anchors.fill: parent
+                source: {
+                    if (!slideImageBox.visible) return "";
+                    if (root.foregroundMedia.startsWith("qrc:/")) {
+                        return root.foregroundMedia;
+                    }
+                    return AppContext.getImageProviderUrl(root.foregroundMedia);
+                }
+                fillMode: {
+                    if (slideImageBox.fitMode === "fill") return Image.PreserveAspectCrop;
+                    if (slideImageBox.fitMode === "stretch") return Image.Stretch;
+                    return Image.PreserveAspectFit;
+                }
+                sourceSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
+                asynchronous: true
+                smooth: true
+                // Zero FBO overhead when cornerRadius === 0
+                visible: slideImageBox.cornerRadius === 0
+                layer.enabled: slideImageBox.cornerRadius > 0
+                layer.smooth: true
+            }
+
+            Rectangle {
+                id: slideImageMask
+                anchors.fill: parent
+                radius: slideImageBox.cornerRadius
+                color: "white"
+                visible: false
+                layer.enabled: slideImageBox.cornerRadius > 0
+                layer.smooth: true
+            }
+
+            MultiEffect {
+                anchors.fill: parent
+                source: slideImageItem
+                maskEnabled: true
+                maskSource: slideImageMask
+                visible: slideImageBox.cornerRadius > 0 && slideImageItem.status === Image.Ready
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                radius: slideImageBox.cornerRadius
+                border.width: slideImageBox.borderWidth
+                border.color: (layoutProps && layoutProps.slideImageBorderColor) ? layoutProps.slideImageBorderColor : "#ffffff"
+                visible: slideImageBox.borderWidth > 0
+                antialiasing: true
+            }
+        }
+
+        // Thumbnail fallback for ServicesView slide cards when assigned layout lacks a Slide Image box
         Image {
+            id: fallbackSlideImage
             anchors.fill: parent
+            z: -50
+            visible: root.allowImageFallback && root.foregroundMedia !== "" && root.renderText && (!layoutProps || layoutProps.hasSlideImage !== true)
             source: {
-                if (root.foregroundMedia === "") return "";
+                if (!visible) return "";
                 if (root.foregroundMedia.startsWith("qrc:/")) {
                     return root.foregroundMedia;
                 }
                 return AppContext.getImageProviderUrl(root.foregroundMedia);
             }
             fillMode: Image.PreserveAspectFit
-            visible: root.foregroundMedia !== "" && root.renderText
-            sourceSize: Qt.size(width, height)
+            sourceSize: Qt.size(Math.max(64, Math.ceil(root.width)), Math.max(64, Math.ceil(root.height)))
             asynchronous: true
+            smooth: true
         }
 
         TextEdit {
             id: textEditItem
-            visible: root.renderText && root.quickEditEnabled
-            enabled: root.quickEditEnabled
+            visible: root.renderText && root.quickEditEnabled && (!layoutProps || layoutProps.hasMainText !== false)
+            enabled: visible
+            z: (layoutProps && layoutProps.mainTextZOrder !== undefined) ? layoutProps.mainTextZOrder : 1
             x: layoutProps.textBoundsX !== undefined ? layoutProps.textBoundsX : 0
             y: layoutProps.textBoundsY !== undefined ? layoutProps.textBoundsY : 0
             width: layoutProps.textBoundsWidth !== undefined ? layoutProps.textBoundsWidth : layoutContainer.width
@@ -218,7 +303,8 @@ Rectangle {
 
         Text {
             id: textDisplayItem
-            visible: root.renderText && !root.quickEditEnabled
+            visible: root.renderText && !root.quickEditEnabled && (!layoutProps || layoutProps.hasMainText !== false)
+            z: (layoutProps && layoutProps.mainTextZOrder !== undefined) ? layoutProps.mainTextZOrder : 1
             x: textEditItem.x
             y: textEditItem.y
             width: textEditItem.width
@@ -238,6 +324,7 @@ Rectangle {
         
         Text {
             id: nextTextEditItem
+            z: (layoutProps && layoutProps.nextTextZOrder !== undefined) ? layoutProps.nextTextZOrder : 2
             x: layoutProps.nextTextBoundsX !== undefined ? layoutProps.nextTextBoundsX : 0
             y: layoutProps.nextTextBoundsY !== undefined ? layoutProps.nextTextBoundsY : layoutContainer.height / 2
             width: layoutProps.nextTextBoundsWidth !== undefined ? layoutProps.nextTextBoundsWidth : layoutContainer.width
@@ -262,133 +349,127 @@ Rectangle {
             visible: root.renderText && root.nextSlideText !== "" && layoutProps.hasNextText === true
         }
         
-        // Render Timers on Live Slide / Preview
-        Item {
-            anchors.fill: parent
-            visible: root.renderTimers
+        // Render Timers directly in layoutContainer so zOrder interleaves with text/images
+        Repeater {
+            model: layoutProps.timers ? layoutProps.timers : []
             
-            Repeater {
-                model: layoutProps.timers ? layoutProps.timers : []
+            delegate: Text {
+                property var timerData: modelData
+                property var timerObj: AppContext.timerManager.getTimer(timerData.timerId)
                 
-                delegate: Text {
-                    property var timerData: modelData
-                    property var timerObj: AppContext.timerManager.getTimer(timerData.timerId)
-                    
-                    x: timerData.bounds ? timerData.bounds.x : 0
-                    y: timerData.bounds ? timerData.bounds.y : 0
-                    width: timerData.bounds ? timerData.bounds.width : 0
-                    height: timerData.bounds ? timerData.bounds.height : 0
-                    
-                    text: AppContext.timerManager.getTimerString(timerData.timerId)
-                    
-                    Connections {
-                        target: AppContext.timerManager
-                        function onTimerTicked() {
-                            text = AppContext.timerManager.getTimerString(timerData.timerId)
-                        }
-                        function onTimersChanged() {
-                            text = AppContext.timerManager.getTimerString(timerData.timerId)
-                        }
+                visible: root.renderTimers
+                z: (timerData.zOrder !== undefined) ? timerData.zOrder : 10
+                x: timerData.bounds ? timerData.bounds.x : 0
+                y: timerData.bounds ? timerData.bounds.y : 0
+                width: timerData.bounds ? timerData.bounds.width : 0
+                height: timerData.bounds ? timerData.bounds.height : 0
+                
+                text: AppContext.timerManager.getTimerString(timerData.timerId)
+                
+                Connections {
+                    target: AppContext.timerManager
+                    function onTimerTicked() {
+                        text = AppContext.timerManager.getTimerString(timerData.timerId)
                     }
-                    
-                    color: timerData.fontColor ? timerData.fontColor : "#ffffff"
-                    font.family: timerData.fontFamily ? timerData.fontFamily : "Bebas Neue"
-                    font.pixelSize: timerData.fontSize ? timerData.fontSize : 60
-                    font.bold: timerData.isBold ? true : false
-                    font.italic: timerData.isItalic ? true : false
-                    
-                    horizontalAlignment: root.getHAlign(timerData.alignment)
-                    verticalAlignment: root.getVAlign(timerData.alignment)
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    lineHeight: 1.0
-                    lineHeightMode: Text.ProportionalHeight
-                    renderType: root.textRenderType
-                    renderTypeQuality: Text.HighRenderTypeQuality
+                    function onTimersChanged() {
+                        text = AppContext.timerManager.getTimerString(timerData.timerId)
+                    }
                 }
+                
+                color: timerData.fontColor ? timerData.fontColor : "#ffffff"
+                font.family: timerData.fontFamily ? timerData.fontFamily : "Bebas Neue"
+                font.pixelSize: timerData.fontSize ? timerData.fontSize : 60
+                font.bold: timerData.isBold ? true : false
+                font.italic: timerData.isItalic ? true : false
+                
+                horizontalAlignment: root.getHAlign(timerData.alignment)
+                verticalAlignment: root.getVAlign(timerData.alignment)
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                lineHeight: 1.0
+                lineHeightMode: Text.ProportionalHeight
+                renderType: root.textRenderType
+                renderTypeQuality: Text.HighRenderTypeQuality
             }
         }
         
-        // Render Custom Elements on Live Slide / Preview
-        Item {
-            anchors.fill: parent
-            visible: root.renderText
+        // Render Custom Elements directly in layoutContainer so zOrder interleaves with text/images
+        Repeater {
+            model: layoutProps.customElements ? layoutProps.customElements : []
             
-            Repeater {
-                model: layoutProps.customElements ? layoutProps.customElements : []
+            delegate: Item {
+                property var elementData: modelData
                 
-                delegate: Item {
-                    property var elementData: modelData
-                    
-                    x: elementData.bounds ? elementData.bounds.x : 0
-                    y: elementData.bounds ? elementData.bounds.y : 0
-                    width: elementData.bounds ? elementData.bounds.width : 0
-                    height: elementData.bounds ? elementData.bounds.height : 0
-                    
-                    Loader {
+                visible: root.renderText
+                z: (elementData.zOrder !== undefined) ? elementData.zOrder : 11
+                x: elementData.bounds ? elementData.bounds.x : 0
+                y: elementData.bounds ? elementData.bounds.y : 0
+                width: elementData.bounds ? elementData.bounds.width : 0
+                height: elementData.bounds ? elementData.bounds.height : 0
+                
+                Loader {
+                    anchors.fill: parent
+                    sourceComponent: {
+                        let type = elementData.elementId.split("_")[0];
+                        return type === "Minimap" ? minimapComponent : textComponent;
+                    }
+                }
+                
+                Component {
+                    id: textComponent
+                    Text {
                         anchors.fill: parent
-                        sourceComponent: {
+                        text: {
+                            let de = AppContext.displayEngine
+                            if (!de) return ""
                             let type = elementData.elementId.split("_")[0];
-                            return type === "Minimap" ? minimapComponent : textComponent;
+                            if (type === "SlideCount") return de.totalSlideCount === 0 ? "" : (de.currentSlideNumber + " / " + de.totalSlideCount)
+                            if (type === "GroupSlideCount") return de.totalGroupSlideCount === 0 ? "" : (de.currentGroupSlideIndex + " / " + de.totalGroupSlideCount)
+                            if (type === "ComponentName") return de.currentComponentGroupName
+                            if (type === "NextComponentName") return de.nextComponentGroupName
+                            if (type === "ShowProgress") return AppContext.showModel ? AppContext.showModel.showProgressText : ""
+                            return ""
                         }
+                        
+                        color: elementData.fontColor ? elementData.fontColor : "#ffffff"
+                        font.family: elementData.fontFamily ? elementData.fontFamily : "Bebas Neue"
+                        font.pixelSize: elementData.fontSize ? elementData.fontSize : 60
+                        font.bold: elementData.isBold ? true : false
+                        font.italic: elementData.isItalic ? true : false
+                        font.capitalization: elementData.allCaps ? Font.AllUppercase : Font.MixedCase
+                        
+                        horizontalAlignment: root.getHAlign(elementData.alignment)
+                        verticalAlignment: root.getVAlign(elementData.alignment)
+                        wrapMode: Text.WordWrap
+                        textFormat: (elementData.elementId.split("_")[0] === "ShowProgress") ? Text.RichText : Text.PlainText
+                        lineHeight: 1.0
+                        lineHeightMode: Text.ProportionalHeight
+                        renderType: root.textRenderType
+                        renderTypeQuality: Text.HighRenderTypeQuality
                     }
-                    
-                    Component {
-                        id: textComponent
-                        Text {
-                            anchors.fill: parent
-                            text: {
-                                let de = AppContext.displayEngine
-                                if (!de) return ""
-                                let type = elementData.elementId.split("_")[0];
-                                if (type === "SlideCount") return de.totalSlideCount === 0 ? "" : (de.currentSlideNumber + " / " + de.totalSlideCount)
-                                if (type === "GroupSlideCount") return de.totalGroupSlideCount === 0 ? "" : (de.currentGroupSlideIndex + " / " + de.totalGroupSlideCount)
-                                if (type === "ComponentName") return de.currentComponentGroupName
-                                if (type === "NextComponentName") return de.nextComponentGroupName
-                                if (type === "ShowProgress") return AppContext.showModel ? AppContext.showModel.showProgressText : ""
-                                return ""
-                            }
-                            
-                            color: elementData.fontColor ? elementData.fontColor : "#ffffff"
-                            font.family: elementData.fontFamily ? elementData.fontFamily : "Bebas Neue"
-                            font.pixelSize: elementData.fontSize ? elementData.fontSize : 60
-                            font.bold: elementData.isBold ? true : false
-                            font.italic: elementData.isItalic ? true : false
-                            font.capitalization: elementData.allCaps ? Font.AllUppercase : Font.MixedCase
-                            
-                            horizontalAlignment: root.getHAlign(elementData.alignment)
-                            verticalAlignment: root.getVAlign(elementData.alignment)
-                            wrapMode: Text.WordWrap
-                            textFormat: (elementData.elementId.split("_")[0] === "ShowProgress") ? Text.RichText : Text.PlainText
-                            lineHeight: 1.0
-                            lineHeightMode: Text.ProportionalHeight
-                            renderType: root.textRenderType
-                            renderTypeQuality: Text.HighRenderTypeQuality
-                        }
-                    }
-                    
-                    Component {
-                        id: minimapComponent
-                        Row {
-                            anchors.fill: parent
-                            spacing: 4
-                            
-                            Repeater {
-                                model: AppContext.displayEngine ? AppContext.displayEngine.minimapData : []
-                                delegate: Rectangle {
-                                    width: (parent.width - ((AppContext.displayEngine.minimapData.length - 1) * parent.spacing)) / Math.max(1, AppContext.displayEngine.minimapData.length)
-                                    height: parent.height
-                                    
-                                    color: {
-                                        let name = modelData.type || "";
-                                        return AppContext.getComponentColor(name, "#2d2d2d");
-                                    }
-                                    
-                                    border.color: "white"
-                                    border.width: modelData.isActive ? 2 : 0
-                                    opacity: modelData.isActive ? 1.0 : 0.6
-                                    radius: 2
+                }
+                
+                Component {
+                    id: minimapComponent
+                    Row {
+                        anchors.fill: parent
+                        spacing: 4
+                        
+                        Repeater {
+                            model: AppContext.displayEngine ? AppContext.displayEngine.minimapData : []
+                            delegate: Rectangle {
+                                width: (parent.width - ((AppContext.displayEngine.minimapData.length - 1) * parent.spacing)) / Math.max(1, AppContext.displayEngine.minimapData.length)
+                                height: parent.height
+                                
+                                color: {
+                                    let name = modelData.type || "";
+                                    return AppContext.getComponentColor(name, "#2d2d2d");
                                 }
+                                
+                                border.color: "white"
+                                border.width: modelData.isActive ? 2 : 0
+                                opacity: modelData.isActive ? 1.0 : 0.6
+                                radius: 2
                             }
                         }
                     }

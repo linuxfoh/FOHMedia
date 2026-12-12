@@ -82,7 +82,21 @@ Rectangle {
         return Qt.colorEqual(c, "transparent") || Qt.colorEqual(c, "#00000000")
     }
 
-    property var layoutProps: AppContext.showModel.getLayoutProperties(layoutName)
+    property int layoutRevision: 0
+    property var layoutProps: {
+        void root.layoutRevision;
+        return AppContext.showModel.getLayoutProperties(root.layoutName);
+    }
+    Connections {
+        target: AppContext.layoutEditorModel
+        function onLayoutSaved(savedLayoutName) {
+            let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "");
+            let normCur = (root.layoutName || "").replace(/\.fohl$/i, "");
+            if (normSaved === normCur) {
+                root.layoutRevision++;
+            }
+        }
+    }
     property bool isTransparentLayout: {
         if (!layoutProps || layoutProps.backgroundColor === undefined) return false
         return isColorTransparent(layoutProps.backgroundColor)

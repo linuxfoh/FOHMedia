@@ -1,6 +1,14 @@
 #include "../inc/ChromecastDisplayOutput.h"
 #include "../inc/ChromecastManager.h"
 #include "../inc/FontFileResolver.h"
+#include "../inc/Library.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QMetaObject>
+#include <QPointer>
+#include <QThreadPool>
 
 ChromecastDisplayOutput::ChromecastDisplayOutput(const ScreenConfig& config,
                                                  const QString& appId,
@@ -12,7 +20,7 @@ ChromecastDisplayOutput::ChromecastDisplayOutput(const ScreenConfig& config,
     , m_manager(manager)
 {
     m_fontPaceTimer = new QTimer(this);
-    m_fontPaceTimer->setInterval(20); // Pace large font chunks (~2 MB/s) to avoid CastV2 ingress bursts
+    m_fontPaceTimer->setInterval(20); // Pace large font/media chunks (~2 MB/s) to avoid CastV2 ingress bursts
     connect(m_fontPaceTimer, &QTimer::timeout, this, &ChromecastDisplayOutput::drainNextFontChunk);
 }
 
@@ -43,7 +51,7 @@ bool ChromecastDisplayOutput::start() {
         if (target.host.trimmed().isEmpty()) continue;
 
         auto* client = new CastV2Client(target.host, target.port, m_appId, this);
-        ClientEntry entry{target, client, {}};
+        ClientEntry entry{target, client, {}, {}};
         m_clients.append(entry);
 
         connect(client, &CastV2Client::stateChanged, this,
@@ -94,20 +102,46 @@ void ChromecastDisplayOutput::updateLayout(const StageProtocol::LayoutPayload& p
 
     for (auto& entry : m_clients) {
         if (entry.client && entry.client->isReady()) {
-            // Send pre-serialized layout bytes first (<2 KB) for instant render, then pace custom fonts
+            // Send pre-serialized layout bytes first (<2 KB) for instant render, then pace custom fonts & media
             entry.client->sendStageRawJson(m_lastLayout.compactJsonUtf8);
             enqueueMissingFonts(entry);
         }
     }
+
+    if (!m_lastLayout.backgroundImage.isEmpty()) {
+        ensureMediaEnqueued(m_lastLayout.backgroundImage, false);
+    }
+    if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
+        ensureMediaEnqueued(m_lastForegroundImage, true);
+    }
 }
 
-void ChromecastDisplayOutput::updateState(const QByteArray& compactStateJsonUtf8) {
+void ChromecastDisplayOutput::updateState(const QByteArray& compactStateJsonUtf8, const QString& foregroundImage) {
     m_lastStateUtf8 = compactStateJsonUtf8;
+    const bool fgChanged = (m_lastForegroundImage != foregroundImage);
+    m_lastForegroundImage = foregroundImage;
 
-    for (const auto& entry : m_clients) {
+    for (auto& entry : m_clients) {
         if (entry.client && entry.client->isReady()) {
             entry.client->sendStageRawJson(m_lastStateUtf8);
         }
+    }
+
+    if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
+        if (fgChanged) {
+            // Latest-wins preemption: drop queued chunks for superseded slide images
+            for (auto& entry : m_clients) {
+                QQueue<PendingChunk> kept;
+                while (!entry.pendingPayloads.isEmpty()) {
+                    PendingChunk c = entry.pendingPayloads.dequeue();
+                    if (!c.isSlideImage || c.mediaId == m_lastForegroundImage) {
+                        kept.enqueue(std::move(c));
+                    }
+                }
+                entry.pendingPayloads = std::move(kept);
+            }
+        }
+        ensureMediaEnqueued(m_lastForegroundImage, true);
     }
 }
 
@@ -142,10 +176,19 @@ void ChromecastDisplayOutput::syncClientFontsAndPush(CastV2Client* client) {
     // 2. Queue missing custom fonts paced at 20 ms/chunk; Chromium repaints automatically when FontFace loads
     for (auto& entry : m_clients) {
         if (entry.client == client) {
-            entry.pendingFontPayloads.clear();
+            entry.pendingPayloads.clear();
+            entry.uploadedMediaOrder.clear();
             enqueueMissingFonts(entry);
             break;
         }
+    }
+
+    // 3. Queue fixed layout background image and active slide image if applicable
+    if (!m_lastLayout.backgroundImage.isEmpty()) {
+        ensureMediaEnqueued(m_lastLayout.backgroundImage, false, client);
+    }
+    if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
+        ensureMediaEnqueued(m_lastForegroundImage, true, client);
     }
 }
 
@@ -173,28 +216,121 @@ void ChromecastDisplayOutput::enqueueMissingFonts(ClientEntry& entry) {
         const ResolvedFont resolved = resolver.resolveFont(spec.family, spec.bold, spec.italic);
         const QList<QByteArray> chunks = StageProtocol::buildFontChunkPayloads(resolved);
         for (const QByteArray& chunkJson : chunks) {
-            entry.pendingFontPayloads.enqueue(chunkJson);
+            entry.pendingPayloads.enqueue(PendingChunk{false, QString(), chunkJson});
         }
         if (!chunks.isEmpty()) {
             client->markFontUploaded(fontId);
         }
     }
 
-    if (!entry.pendingFontPayloads.isEmpty() && m_fontPaceTimer && !m_fontPaceTimer->isActive()) {
+    if (!entry.pendingPayloads.isEmpty() && m_fontPaceTimer && !m_fontPaceTimer->isActive()) {
         m_fontPaceTimer->start();
     }
+}
+
+void ChromecastDisplayOutput::enqueueMediaChunksForClient(ClientEntry& entry,
+                                                          const QString& mediaId,
+                                                          const QList<QByteArray>& chunks,
+                                                          bool isSlideImage) {
+    if (!entry.client || !entry.client->isReady() || chunks.isEmpty()) return;
+    if (entry.uploadedMediaOrder.contains(mediaId)) {
+        entry.uploadedMediaOrder.removeAll(mediaId);
+        entry.uploadedMediaOrder.append(mediaId);
+        return;
+    }
+
+    for (const QByteArray& chunk : chunks) {
+        entry.pendingPayloads.enqueue(PendingChunk{isSlideImage, mediaId, chunk});
+    }
+    entry.uploadedMediaOrder.append(mediaId);
+    while (entry.uploadedMediaOrder.size() > 20) {
+        entry.uploadedMediaOrder.removeFirst();
+    }
+    if (m_fontPaceTimer && !m_fontPaceTimer->isActive()) {
+        m_fontPaceTimer->start();
+    }
+}
+
+void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
+                                                  bool isSlideImage,
+                                                  CastV2Client* onlyClient) {
+    if (mediaId.isEmpty() || !m_running) return;
+
+    bool anyNeeds = false;
+    for (const auto& entry : m_clients) {
+        if (!entry.client || !entry.client->isReady()) continue;
+        if (onlyClient && entry.client != onlyClient) continue;
+        if (!entry.uploadedMediaOrder.contains(mediaId)) {
+            anyNeeds = true;
+            break;
+        }
+    }
+    if (!anyNeeds) return;
+
+    QString fullPath = mediaId;
+    if (!QFileInfo(fullPath).isAbsolute()) {
+        fullPath = QDir(Library::mediaDir()).filePath(mediaId);
+    }
+    QFileInfo fi(fullPath);
+    if (!fi.exists() || !fi.isFile()) return;
+
+    const QString cacheKey = mediaId + QLatin1Char('|') +
+                             QString::number(fi.lastModified().toMSecsSinceEpoch()) +
+                             QLatin1Char('|') + QString::number(fi.size());
+
+    auto it = m_encodedMediaCache.constFind(cacheKey);
+    if (it != m_encodedMediaCache.constEnd()) {
+        m_encodedMediaCacheOrder.removeAll(cacheKey);
+        m_encodedMediaCacheOrder.append(cacheKey);
+        for (auto& entry : m_clients) {
+            if (onlyClient && entry.client != onlyClient) continue;
+            enqueueMediaChunksForClient(entry, mediaId, it.value(), isSlideImage);
+        }
+        return;
+    }
+
+    if (m_encodingInFlight.contains(cacheKey)) {
+        return;
+    }
+    m_encodingInFlight.insert(cacheKey);
+
+    QPointer<ChromecastDisplayOutput> guard(this);
+    QThreadPool::globalInstance()->start([guard, cacheKey, mediaId, fullPath, isSlideImage]() {
+        const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads(mediaId, fullPath, 1280);
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard, [guard, cacheKey, mediaId, isSlideImage, chunks]() {
+            if (!guard) return;
+            guard->m_encodingInFlight.remove(cacheKey);
+            if (chunks.isEmpty() || !guard->m_running) return;
+
+            guard->m_encodedMediaCache.insert(cacheKey, chunks);
+            guard->m_encodedMediaCacheOrder.removeAll(cacheKey);
+            guard->m_encodedMediaCacheOrder.append(cacheKey);
+            while (guard->m_encodedMediaCacheOrder.size() > 24) {
+                const QString evicted = guard->m_encodedMediaCacheOrder.takeFirst();
+                guard->m_encodedMediaCache.remove(evicted);
+            }
+
+            if (isSlideImage && guard->m_lastForegroundImage != mediaId) return;
+            if (!isSlideImage && guard->m_lastLayout.backgroundImage != mediaId) return;
+
+            for (auto& entry : guard->m_clients) {
+                guard->enqueueMediaChunksForClient(entry, mediaId, chunks, isSlideImage);
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 void ChromecastDisplayOutput::drainNextFontChunk() {
     bool anyRemaining = false;
     for (auto& entry : m_clients) {
-        if (entry.pendingFontPayloads.isEmpty()) continue;
+        if (entry.pendingPayloads.isEmpty()) continue;
         if (!entry.client || !entry.client->isReady()) {
-            entry.pendingFontPayloads.clear();
+            entry.pendingPayloads.clear();
             continue;
         }
-        entry.client->sendStageRawJson(entry.pendingFontPayloads.dequeue());
-        if (!entry.pendingFontPayloads.isEmpty()) {
+        entry.client->sendStageRawJson(entry.pendingPayloads.dequeue().payload);
+        if (!entry.pendingPayloads.isEmpty()) {
             anyRemaining = true;
         }
     }

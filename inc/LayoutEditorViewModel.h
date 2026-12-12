@@ -2,22 +2,31 @@
 #pragma once
 
 #include <QAbstractListModel>
-#include <QStringList>
 #include <QColor>
-#include <QRect>
+#include <QElapsedTimer>
 #include <QJsonArray>
+#include <QRect>
+#include <QStringList>
+#include <QTimer>
+#include <QVariantList>
 #include "../inc/SlideLayout.h"
 
 class LayoutEditorViewModel : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
 
-    // Active layout properties for QML binding
+    // Active layout metadata
     Q_PROPERTY(QString layoutName READ layoutName WRITE setLayoutName NOTIFY layoutNameChanged)
     Q_PROPERTY(QString targetScreen READ targetScreen WRITE setTargetScreen NOTIFY targetScreenChanged)
-    
+    Q_PROPERTY(bool hasActiveLayout READ hasActiveLayout NOTIFY activeLayoutChanged)
+
+    // Selection & unified element proxies
     Q_PROPERTY(QString selectedElementId READ selectedElementId WRITE setSelectedElementId NOTIFY selectedElementIdChanged)
-    
+    Q_PROPERTY(QString selectedElementType READ selectedElementType NOTIFY selectedElementIdChanged)
+    Q_PROPERTY(QString selectedElementName READ selectedElementName NOTIFY selectedElementIdChanged)
+    Q_PROPERTY(bool selectedLocked READ selectedLocked WRITE setSelectedLocked NOTIFY selectedElementIdChanged)
+    Q_PROPERTY(int selectedZOrder READ selectedZOrder NOTIFY selectedElementIdChanged)
+
     Q_PROPERTY(QRect selectedBounds READ selectedBounds WRITE setSelectedBounds NOTIFY selectedElementIdChanged)
     Q_PROPERTY(QString selectedFontFamily READ selectedFontFamily WRITE setSelectedFontFamily NOTIFY selectedElementIdChanged)
     Q_PROPERTY(int selectedFontSize READ selectedFontSize WRITE setSelectedFontSize NOTIFY selectedElementIdChanged)
@@ -26,7 +35,8 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(bool selectedIsItalic READ selectedIsItalic WRITE setSelectedIsItalic NOTIFY selectedElementIdChanged)
     Q_PROPERTY(bool selectedAllCaps READ selectedAllCaps WRITE setSelectedAllCaps NOTIFY selectedElementIdChanged)
     Q_PROPERTY(int selectedAlignment READ selectedAlignment WRITE setSelectedAlignment NOTIFY selectedElementIdChanged)
-    
+
+    // Canvas properties
     Q_PROPERTY(int canvasWidth READ canvasWidth WRITE setCanvasWidth NOTIFY activeLayoutChanged)
     Q_PROPERTY(int canvasHeight READ canvasHeight WRITE setCanvasHeight NOTIFY activeLayoutChanged)
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY activeLayoutChanged)
@@ -34,6 +44,7 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(QString mediaDir READ mediaDir CONSTANT)
 
     // Main text properties
+    Q_PROPERTY(bool hasMainText READ hasMainText WRITE setHasMainText NOTIFY activeLayoutChanged)
     Q_PROPERTY(QRect textBounds READ textBounds WRITE setTextBounds NOTIFY activeLayoutChanged)
     Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY activeLayoutChanged)
     Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY activeLayoutChanged)
@@ -42,6 +53,8 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(bool isItalic READ isItalic WRITE setIsItalic NOTIFY activeLayoutChanged)
     Q_PROPERTY(bool allCaps READ allCaps WRITE setAllCaps NOTIFY activeLayoutChanged)
     Q_PROPERTY(int alignment READ alignment WRITE setAlignment NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int mainTextZOrder READ mainTextZOrder NOTIFY layersChanged)
+    Q_PROPERTY(bool mainTextLocked READ mainTextLocked NOTIFY layersChanged)
 
     // Next text properties
     Q_PROPERTY(bool hasNextText READ hasNextText WRITE setHasNextText NOTIFY activeLayoutChanged)
@@ -53,27 +66,47 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(bool nextIsItalic READ nextIsItalic WRITE setNextIsItalic NOTIFY activeLayoutChanged)
     Q_PROPERTY(bool nextAllCaps READ nextAllCaps WRITE setNextAllCaps NOTIFY activeLayoutChanged)
     Q_PROPERTY(int nextAlignment READ nextAlignment WRITE setNextAlignment NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int nextTextZOrder READ nextTextZOrder NOTIFY layersChanged)
+    Q_PROPERTY(bool nextTextLocked READ nextTextLocked NOTIFY layersChanged)
 
-    Q_PROPERTY(QJsonArray activeLayoutTimers READ activeLayoutTimers NOTIFY activeLayoutChanged)
-    Q_PROPERTY(QJsonArray activeLayoutCustomElements READ activeLayoutCustomElements NOTIFY activeLayoutChanged)
+    // Slide Image bounding box properties
+    Q_PROPERTY(bool hasSlideImage READ hasSlideImage WRITE setHasSlideImage NOTIFY activeLayoutChanged)
+    Q_PROPERTY(QRect slideImageBounds READ slideImageBounds WRITE setSlideImageBounds NOTIFY activeLayoutChanged)
+    Q_PROPERTY(QString slideImageFitMode READ slideImageFitMode WRITE setSlideImageFitMode NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int slideImageCornerRadius READ slideImageCornerRadius WRITE setSlideImageCornerRadius NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int slideImageBorderWidth READ slideImageBorderWidth WRITE setSlideImageBorderWidth NOTIFY activeLayoutChanged)
+    Q_PROPERTY(QColor slideImageBorderColor READ slideImageBorderColor WRITE setSlideImageBorderColor NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int slideImageZOrder READ slideImageZOrder NOTIFY layersChanged)
+    Q_PROPERTY(bool slideImageLocked READ slideImageLocked NOTIFY layersChanged)
 
-    Q_PROPERTY(bool hasActiveLayout READ hasActiveLayout NOTIFY activeLayoutChanged)
+    // Collections & Layers (granular notify signals avoid Repeater teardown on unrelated edits)
+    Q_PROPERTY(QJsonArray activeLayoutTimers READ activeLayoutTimers NOTIFY timersChanged)
+    Q_PROPERTY(QJsonArray activeLayoutCustomElements READ activeLayoutCustomElements NOTIFY customElementsChanged)
+    Q_PROPERTY(QVariantList layers READ layers NOTIFY layersChanged)
+
+    // Undo / Redo
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoRedoChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoRedoChanged)
 
 public:
     enum LayoutRoles {
         NameRole = Qt::UserRole + 1,
-        IsActiveRole
+        IsActiveRole,
+        TargetScreenRole
     };
 
     explicit LayoutEditorViewModel(QObject* parent = nullptr);
+    ~LayoutEditorViewModel() override;
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
     Q_INVOKABLE void loadLayouts();
+    Q_INVOKABLE void refreshLayouts();
     Q_INVOKABLE void setActiveLayoutIndex(int index);
     Q_INVOKABLE void saveActiveLayout();
+    Q_INVOKABLE void flushPendingSave();
     Q_INVOKABLE void createNewLayout(const QString& name, const QString& targetScreen);
     Q_INVOKABLE void removeActiveLayout();
     Q_INVOKABLE void cloneActiveLayout(const QString& newName);
@@ -92,11 +125,29 @@ public:
     Q_INVOKABLE void updateCustomElementBounds(const QString& elementId, int x, int y, int w, int h);
     Q_INVOKABLE void updateCustomElementFont(const QString& elementId, const QString& family, int size, const QColor& color, bool isBold, bool isItalic, bool allCaps, int alignment);
 
+    // Unified Element, Layer, Z-Order, Transform & Undo/Redo Actions
+    Q_INVOKABLE void removeElement(const QString& id);
+    Q_INVOKABLE void setElementLocked(const QString& id, bool locked);
+    Q_INVOKABLE void moveLayerUp(const QString& id);
+    Q_INVOKABLE void moveLayerDown(const QString& id);
+    Q_INVOKABLE void bringToFront(const QString& id);
+    Q_INVOKABLE void sendToBack(const QString& id);
+    Q_INVOKABLE void nudgeSelected(int dx, int dy);
+    Q_INVOKABLE void alignSelected(int hAlign, int vAlign); // -1, 0, 1, or 999 for unchanged
+    Q_INVOKABLE void fitSelectedToCanvas();
+    Q_INVOKABLE QVariantList siblingBounds(const QString& excludeId) const;
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+
     // Getters
     QString layoutName() const;
     QString targetScreen() const;
     QString selectedElementId() const { return m_selectedElementId; }
-    
+    QString selectedElementType() const;
+    QString selectedElementName() const;
+    bool selectedLocked() const;
+    int selectedZOrder() const;
+
     QRect selectedBounds() const;
     QString selectedFontFamily() const;
     int selectedFontSize() const;
@@ -111,6 +162,7 @@ public:
     QString backgroundImage() const;
     QString mediaDir() const;
 
+    bool hasMainText() const;
     QRect textBounds() const;
     QString fontFamily() const;
     int fontSize() const;
@@ -119,6 +171,8 @@ public:
     bool isItalic() const;
     bool allCaps() const;
     int alignment() const;
+    int mainTextZOrder() const;
+    bool mainTextLocked() const;
 
     bool hasNextText() const;
     QRect nextTextBounds() const;
@@ -129,16 +183,31 @@ public:
     bool nextIsItalic() const;
     bool nextAllCaps() const;
     int nextAlignment() const;
+    int nextTextZOrder() const;
+    bool nextTextLocked() const;
+
+    bool hasSlideImage() const;
+    QRect slideImageBounds() const;
+    QString slideImageFitMode() const;
+    int slideImageCornerRadius() const;
+    int slideImageBorderWidth() const;
+    QColor slideImageBorderColor() const;
+    int slideImageZOrder() const;
+    bool slideImageLocked() const;
 
     QJsonArray activeLayoutTimers() const;
     QJsonArray activeLayoutCustomElements() const;
+    QVariantList layers() const;
 
     bool hasActiveLayout() const;
+    bool canUndo() const { return !m_undoStack.isEmpty(); }
+    bool canRedo() const { return !m_redoStack.isEmpty(); }
 
     // Setters
     void setLayoutName(const QString& name);
     void setTargetScreen(const QString& targetScreen);
     void setSelectedElementId(const QString& id);
+    void setSelectedLocked(bool locked);
 
     void setSelectedBounds(const QRect& bounds);
     void setSelectedFontFamily(const QString& font);
@@ -153,6 +222,7 @@ public:
     void setBackgroundColor(const QColor& color);
     void setBackgroundImage(const QString& image);
 
+    void setHasMainText(bool hasMain);
     void setTextBounds(const QRect& bounds);
     void setFontFamily(const QString& font);
     void setFontSize(int size);
@@ -172,18 +242,49 @@ public:
     void setNextAllCaps(bool caps);
     void setNextAlignment(int align);
 
+    void setHasSlideImage(bool hasImg);
+    void setSlideImageBounds(const QRect& bounds);
+    void setSlideImageFitMode(const QString& mode);
+    void setSlideImageCornerRadius(int radius);
+    void setSlideImageBorderWidth(int width);
+    void setSlideImageBorderColor(const QColor& color);
+
 signals:
     void activeLayoutChanged();
     void layoutNameChanged();
     void targetScreenChanged();
     void layoutSaved(const QString& layoutName);
     void selectedElementIdChanged();
+    void timersChanged();
+    void customElementsChanged();
+    void layersChanged();
+    void undoRedoChanged();
 
 private:
     void loadLayoutFromFile(const QString& filePath);
-    
-    QList<QString> m_layoutFiles; // just the filenames
+    void scheduleSave();
+    void pushUndoState(const QString& coalesceKey = QString());
+    void clearUndoHistory();
+    void normalizeZOrders();
+    int maxZOrder() const;
+    int* zOrderPtrForId(const QString& id);
+    const int* zOrderPtrForId(const QString& id) const;
+    bool* lockedPtrForId(const QString& id);
+    const bool* lockedPtrForId(const QString& id) const;
+    QString displayNameForId(const QString& id) const;
+    void emitAllLayoutSignals();
+
+    QList<QString> m_layoutFiles; // filenames (*.fohl)
+    QHash<QString, QString> m_layoutTargetScreens; // filename -> targetScreen cache for sidebar badges
     int m_activeIndex = -1;
     SlideLayout m_activeLayout;
-    QString m_selectedElementId = "MainText";
+    QString m_selectedElementId;
+
+    QTimer* m_saveDebounceTimer = nullptr;
+    bool m_dirty = false;
+
+    QList<SlideLayout> m_undoStack;
+    QList<SlideLayout> m_redoStack;
+    QString m_lastCoalesceKey;
+    QElapsedTimer m_lastEditTimer;
 };

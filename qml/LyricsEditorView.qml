@@ -12,8 +12,29 @@ Item {
     width: StackView.view ? StackView.view.width : (parent ? parent.width : 0)
     height: StackView.view ? StackView.view.height : (parent ? parent.height : 0)
 
+    property string libraryFilter: "all" // "all" | "lyrics" | "images"
+    property string editorMode: "lyrics" // "lyrics" | "images"
+    property string previewScreen: "Audience"
+    property int replaceSlideIndex: -1
+
+    Connections {
+        target: AppContext.lyricsModel
+        function onCurrentDeckChanged() {
+            root.editorMode = AppContext.lyricsModel.isCurrentDeckImageDeck ? "images" : "lyrics"
+        }
+    }
+
     Component.onCompleted: {
+        AppContext.lyricsModel.refreshLibrary()
+        AppContext.lyricsModel.notifyAvailableLayoutsChanged()
         AppContext.lyricsModel.reloadCurrentDeck()
+        root.editorMode = AppContext.lyricsModel.isCurrentDeckImageDeck ? "images" : "lyrics"
+    }
+    onVisibleChanged: {
+        if (visible) {
+            AppContext.lyricsModel.refreshLibrary()
+            AppContext.lyricsModel.notifyAvailableLayoutsChanged()
+        }
     }
 
     function getArrangementPrefix() {
@@ -217,16 +238,63 @@ Item {
                         onClicked: importProDialog.open()
                     }
                     ToolButton {
+                        text: "🖼️"
+                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 16 : 18
+                        FohToolTip {
+                            visible: parent.hovered
+                            text: "New Image Deck"
+                        }
+                        onClicked: newImageDeckDialog.open()
+                    }
+                    ToolButton {
                         text: "⊕"
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                         FohToolTip {
-
                             visible: parent.hovered
-
-                            text: "New"
-
+                            text: "New Lyrics Deck"
                         }
                         onClicked: AppContext.lyricsModel.newDeck()
+                    }
+                }
+
+                // Library Filter Chips (All / Lyrics / Images)
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    Layout.bottomMargin: 4
+                    spacing: 4
+
+                    Repeater {
+                        model: [
+                            { key: "all", label: "All" },
+                            { key: "lyrics", label: "Lyrics" },
+                            { key: "images", label: "Images" }
+                        ]
+                        delegate: AbstractButton {
+                            id: filterChip
+                            Layout.fillWidth: true
+                            implicitHeight: 24
+                            focusPolicy: Qt.NoFocus
+                            property bool isActive: root.libraryFilter === modelData.key
+                            onClicked: root.libraryFilter = modelData.key
+                            background: Rectangle {
+                                radius: 4
+                                color: filterChip.isActive
+                                       ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.22)
+                                       : (filterChip.hovered ? "#2a2a30" : "#202024")
+                                border.color: filterChip.isActive ? palette.highlight : "#32323a"
+                                border.width: 1
+                            }
+                            contentItem: Label {
+                                text: modelData.label
+                                font.pixelSize: 11
+                                font.bold: filterChip.isActive
+                                color: filterChip.isActive ? "#ffffff" : "#a0a0ac"
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
                     }
                 }
 
@@ -271,12 +339,15 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     currentIndex: -1
+                    onModelChanged: currentIndex = -1
                     model: {
                         let allFiles = AppContext.lyricsModel.libraryFiles
                         let query = searchField.text.toLowerCase().trim()
-                        if (query === "") return allFiles
                         return allFiles.filter(function(item) {
-                            return item.title.toLowerCase().includes(query)
+                            if (root.libraryFilter === "images" && !item.isImageDeck) return false
+                            if (root.libraryFilter === "lyrics" && item.isImageDeck) return false
+                            if (query !== "" && !item.title.toLowerCase().includes(query)) return false
+                            return true
                         })
                     }
 
@@ -304,14 +375,36 @@ Item {
                         width: ListView.view.width
                         text: modelData.title
                         leftPadding: 15
-                        rightPadding: 42
-                        highlighted: ListView.isCurrentItem || AppContext.lyricsModel.currentTitle === modelData.title // basic highlighting
+                        rightPadding: modelData.isImageDeck ? 74 : 42
+                        highlighted: ListView.isCurrentItem || AppContext.lyricsModel.currentTitle === modelData.title
                         onClicked: {
                             ListView.view.currentIndex = index
                             AppContext.lyricsModel.loadFromLibrary(modelData.filename)
                         }
+
+                        Rectangle {
+                            visible: modelData.isImageDeck === true
+                            anchors.right: removeLibBtn.left
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            radius: 3
+                            color: "#163022"
+                            border.color: "#22c55e"
+                            border.width: 1
+                            implicitWidth: imgBadgeLbl.implicitWidth + 8
+                            implicitHeight: 16
+                            Label {
+                                id: imgBadgeLbl
+                                anchors.centerIn: parent
+                                text: "IMG"
+                                font.pixelSize: 9
+                                font.bold: true
+                                color: "#86efac"
+                            }
+                        }
                         
                         ToolButton {
+                            id: removeLibBtn
                             text: "\u2296" // Minus in circle
                             font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
                             anchors.right: parent.right
@@ -335,34 +428,79 @@ Item {
             }
         }
 
-        // Right Pane: Lyrics Editor
+        // Center Pane: Slide Deck Content (Lyrics / Image Slides)
         Item {
-            SplitView.preferredWidth: 400
-            SplitView.minimumWidth: 200
+            SplitView.preferredWidth: 440
+            SplitView.minimumWidth: 320
+            clip: true
 
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 8
-                spacing: 16
+                spacing: 10
 
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 6
 
-                    Label {
-                        text: "Lyrics Content"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                        font.bold: true
-                        Layout.fillWidth: true
-                        topPadding: 10
+                    // Segmented Editor Mode Switcher (Lyrics / Image Slides)
+                    RowLayout {
+                        spacing: 3
+                        AbstractButton {
+                            id: lyricsModeTab
+                            implicitHeight: 28
+                            implicitWidth: 74
+                            focusPolicy: Qt.NoFocus
+                            property bool isActive: root.editorMode === "lyrics"
+                            onClicked: root.editorMode = "lyrics"
+                            background: Rectangle {
+                                radius: 5
+                                color: lyricsModeTab.isActive ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.22) : (lyricsModeTab.hovered ? "#2c2c33" : "#222227")
+                                border.color: lyricsModeTab.isActive ? palette.highlight : "#32323a"
+                                border.width: 1
+                            }
+                            contentItem: Label {
+                                text: "Lyrics"
+                                font.pixelSize: 12
+                                font.bold: lyricsModeTab.isActive
+                                color: lyricsModeTab.isActive ? "#ffffff" : "#b4b4c0"
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                        AbstractButton {
+                            id: imagesModeTab
+                            implicitHeight: 28
+                            implicitWidth: 96
+                            focusPolicy: Qt.NoFocus
+                            property bool isActive: root.editorMode === "images"
+                            onClicked: root.editorMode = "images"
+                            background: Rectangle {
+                                radius: 5
+                                color: imagesModeTab.isActive ? Qt.rgba(0.13, 0.77, 0.37, 0.22) : (imagesModeTab.hovered ? "#2c2c33" : "#222227")
+                                border.color: imagesModeTab.isActive ? "#22c55e" : "#32323a"
+                                border.width: 1
+                            }
+                            contentItem: Label {
+                                text: "Images (" + AppContext.lyricsModel.imageSlides.length + ")"
+                                font.pixelSize: 12
+                                font.bold: imagesModeTab.isActive
+                                color: imagesModeTab.isActive ? "#86efac" : "#b4b4c0"
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
                     }
+
+                    Item { Layout.fillWidth: true }
+
+                    // Lyrics Mode Tools
                     ToolButton {
+                        visible: root.editorMode === "lyrics"
                         text: "➕"
                         FohToolTip {
-
                             visible: parent.hovered
-
                             text: "Insert default components..."
-
                         }
                         onClicked: {
                             let currentText = lyricsEditor.text.trim()
@@ -393,6 +531,7 @@ Item {
                         }
                     }
                     ToolButton {
+                        visible: root.editorMode === "lyrics"
                         text: "🏷️"
                         FohToolTip {
 
@@ -473,6 +612,7 @@ Item {
                         }
                     }
                     ToolButton {
+                        visible: root.editorMode === "lyrics"
                         text: "🧹"
                         FohToolTip {
 
@@ -498,14 +638,21 @@ Item {
                     Button {
                         text: "Save"
                         highlighted: true
+                        implicitHeight: 28
                         onClicked: {
-                            AppContext.lyricsModel.rawLyricsText = lyricsEditor.text
-                            AppContext.lyricsModel.saveDeck()
+                            if (root.editorMode === "images") {
+                                AppContext.lyricsModel.saveDeck(false)
+                            } else {
+                                AppContext.lyricsModel.rawLyricsText = lyricsEditor.text
+                                AppContext.lyricsModel.saveDeck(true)
+                            }
                         }
                     }
                 }
 
+                // ── LYRICS TEXT EDITOR ────────────────────────────────────
                 Rectangle {
+                    visible: root.editorMode === "lyrics"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     color: palette.base
@@ -571,6 +718,250 @@ Item {
                         }
                     }
                 }
+
+                // ── VISUAL IMAGE SLIDES EDITOR ────────────────────────────
+                Rectangle {
+                    id: imageSlidesDropBox
+                    visible: root.editorMode === "images"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    color: imageDropArea.containsDrag ? "#17291e" : palette.base
+                    border.color: imageDropArea.containsDrag ? "#22c55e" : "#2C2F36"
+                    border.width: imageDropArea.containsDrag ? 2 : 1
+                    radius: 6
+                    clip: true
+
+                    DropArea {
+                        id: imageDropArea
+                        anchors.fill: parent
+                        onEntered: function(drag) {
+                            if (drag.hasUrls) drag.accept(Qt.CopyAction)
+                            else drag.accepted = false
+                        }
+                        onDropped: function(drop) {
+                            if (drop.hasUrls) {
+                                AppContext.lyricsModel.addImageSlidesFromUrls(drop.urls)
+                                drop.accept(Qt.CopyAction)
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 0
+
+                        // Compact Image Slides action bar inside the drop container
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 38
+                            color: "#1a1a1f"
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                spacing: 6
+
+                                Button {
+                                    text: "+ Files"
+                                    implicitHeight: 26
+                                    font.pixelSize: 11
+                                    onClicked: addImageFilesDialog.open()
+                                }
+                                Button {
+                                    text: "+ Media"
+                                    implicitHeight: 26
+                                    font.pixelSize: 11
+                                    onClicked: {
+                                        root.replaceSlideIndex = -1
+                                        slideMediaPickerDialog.open()
+                                    }
+                                }
+                                Label {
+                                    text: "or drag & drop"
+                                    color: "#6e6e7a"
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                height: 1
+                                color: "#2a2a32"
+                            }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+
+                            // Empty drop prompt
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                visible: imageSlidesList.count === 0
+                                spacing: 10
+                                Label {
+                                    text: "🖼️"
+                                    font.pixelSize: 36
+                                    Layout.alignment: Qt.AlignHCenter
+                                }
+                                Label {
+                                    text: "Drop images here to add slides"
+                                    color: "#c4c4d0"
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                    Layout.alignment: Qt.AlignHCenter
+                                }
+                                Label {
+                                    text: "PNG, JPG, WEBP, BMP — or use + Files / + Media above"
+                                    color: "#71717a"
+                                    font.pixelSize: 11
+                                    Layout.alignment: Qt.AlignHCenter
+                                }
+                            }
+
+                            ListView {
+                                id: imageSlidesList
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                spacing: 8
+                                clip: true
+                                model: AppContext.lyricsModel.imageSlides
+
+                        delegate: Rectangle {
+                            id: imgSlideCard
+                            width: imageSlidesList.width
+                            height: cardContentRow.implicitHeight + 16
+                            radius: 6
+                            color: "#1e1e23"
+                            border.color: "#2e2e36"
+                            border.width: 1
+
+                            RowLayout {
+                                id: cardContentRow
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.margins: 8
+                                spacing: 10
+
+                                // Thumbnail with slide index badge
+                                Rectangle {
+                                    Layout.preferredWidth: 112
+                                    Layout.preferredHeight: 63
+                                    Layout.alignment: Qt.AlignTop
+                                    radius: 4
+                                    color: "#0e0e10"
+                                    border.color: "#363640"
+                                    border.width: 1
+                                    clip: true
+
+                                    Image {
+                                        anchors.fill: parent
+                                        anchors.margins: 1
+                                        fillMode: Image.PreserveAspectFit
+                                        asynchronous: true
+                                        sourceSize: Qt.size(224, 126)
+                                        source: modelData.foregroundImage ? AppContext.getImageProviderUrl(modelData.foregroundImage) : ""
+                                    }
+
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.margins: 3
+                                        radius: 3
+                                        color: "#cc121216"
+                                        implicitWidth: idxLbl.implicitWidth + 8
+                                        implicitHeight: 16
+                                        Label {
+                                            id: idxLbl
+                                            anchors.centerIn: parent
+                                            text: (modelData.index + 1).toString()
+                                            color: "#ffffff"
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                        }
+                                    }
+                                }
+
+                                // Filename, actions, and inline overlay text editor
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        Label {
+                                            text: modelData.fileName || "Image Slide"
+                                            color: "#d8d8e2"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                            elide: Text.ElideMiddle
+                                            Layout.fillWidth: true
+                                        }
+
+                                        ToolButton {
+                                            text: "\u25B2"
+                                            font.pixelSize: 9
+                                            implicitWidth: 24; implicitHeight: 24; padding: 0
+                                            enabled: modelData.index > 0
+                                            onClicked: AppContext.lyricsModel.moveImageSlide(modelData.index, modelData.index - 1)
+                                            FohToolTip { visible: parent.hovered; text: "Move Up" }
+                                        }
+                                        ToolButton {
+                                            text: "\u25BC"
+                                            font.pixelSize: 9
+                                            implicitWidth: 24; implicitHeight: 24; padding: 0
+                                            enabled: modelData.index < imageSlidesList.count - 1
+                                            onClicked: AppContext.lyricsModel.moveImageSlide(modelData.index, modelData.index + 1)
+                                            FohToolTip { visible: parent.hovered; text: "Move Down" }
+                                        }
+                                        ToolButton {
+                                            text: "\u21BB"
+                                            font.pixelSize: 12
+                                            implicitWidth: 24; implicitHeight: 24; padding: 0
+                                            onClicked: {
+                                                root.replaceSlideIndex = modelData.index
+                                                slideMediaPickerDialog.open()
+                                            }
+                                            FohToolTip { visible: parent.hovered; text: "Replace Image" }
+                                        }
+                                        ToolButton {
+                                            text: "\u00D7"
+                                            font.pixelSize: 14
+                                            implicitWidth: 24; implicitHeight: 24; padding: 0
+                                            onClicked: AppContext.lyricsModel.removeImageSlide(modelData.index)
+                                            FohToolTip { visible: parent.hovered; text: "Delete Slide" }
+                                        }
+                                    }
+
+                                    TextArea {
+                                        Layout.fillWidth: true
+                                        implicitHeight: Math.max(38, Math.min(84, contentHeight + 12))
+                                        placeholderText: "Optional overlay text (Main Text)..."
+                                        placeholderTextColor: "#626270"
+                                        font.pixelSize: 11
+                                        wrapMode: TextArea.Wrap
+                                        text: modelData.text || ""
+                                        onActiveFocusChanged: {
+                                            if (!activeFocus && text !== (modelData.text || "")) {
+                                                AppContext.lyricsModel.setImageSlideText(modelData.index, text)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -578,6 +969,7 @@ Item {
         Item {
             SplitView.preferredWidth: 600
             SplitView.minimumWidth: 200
+            clip: true
 
             ColumnLayout {
                 anchors.fill: parent
@@ -686,15 +1078,20 @@ Item {
                             ComboBox {
                                 id: layoutCombo
                                 Layout.fillWidth: true
-                                model: AppContext.lyricsModel.availableLayouts()
-
-                                Component.onCompleted: {
-                                    currentIndex = indexOfValue(modelData.layoutFile)
+                                model: AppContext.lyricsModel.availableLayouts
+                                currentIndex: {
+                                    let list = AppContext.lyricsModel.availableLayouts
+                                    if (!list || list.length === 0) return -1
+                                    let target = (modelData.layoutFile || "").replace(/\.fohl$/i, "")
+                                    let idx = list.indexOf(target)
+                                    if (idx >= 0) return idx
+                                    return list.indexOf(modelData.layoutFile || "")
                                 }
 
-                                onActivated: {
-                                    if (currentText !== "") {
-                                        AppContext.lyricsModel.setScreenLayoutMapping(modelData.screenName, currentText)
+                                onActivated: function(idx) {
+                                    let chosen = textAt(idx)
+                                    if (chosen !== "") {
+                                        AppContext.lyricsModel.setScreenLayoutMapping(modelData.screenName, chosen)
                                     }
                                 }
                             }
@@ -1179,12 +1576,50 @@ Item {
                 anchors.margins: 8
                 spacing: 16
 
-                Label {
-                    text: "Arrangement Preview"
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                    font.bold: true
+                RowLayout {
                     Layout.fillWidth: true
-                    topPadding: 10
+                    spacing: 8
+
+                    Label {
+                        text: "Arrangement Preview"
+                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
+                        font.bold: true
+                        Layout.fillWidth: true
+                        topPadding: 6
+                    }
+
+                    // Audience / Stage preview screen switcher
+                    RowLayout {
+                        spacing: 3
+                        Repeater {
+                            model: ["Audience", "Stage"]
+                            delegate: AbstractButton {
+                                id: screenChip
+                                implicitHeight: 24
+                                implicitWidth: screenChipLbl.implicitWidth + 16
+                                focusPolicy: Qt.NoFocus
+                                property bool isActive: root.previewScreen === modelData
+                                onClicked: root.previewScreen = modelData
+                                background: Rectangle {
+                                    radius: 4
+                                    color: screenChip.isActive
+                                           ? (modelData === "Stage" ? "#1f3247" : Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.22))
+                                           : (screenChip.hovered ? "#2a2a30" : "#202024")
+                                    border.color: screenChip.isActive ? (modelData === "Stage" ? "#3b82f6" : palette.highlight) : "#32323a"
+                                    border.width: 1
+                                }
+                                contentItem: Label {
+                                    id: screenChipLbl
+                                    text: modelData
+                                    font.pixelSize: 11
+                                    font.bold: screenChip.isActive
+                                    color: screenChip.isActive ? "#ffffff" : "#a0a0ac"
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
+                    }
                 }
 
                 GridView {
@@ -1241,8 +1676,18 @@ Item {
                             SlidePreview {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                layoutName: (model.mainLayoutFile && model.mainLayoutFile !== "Disabled" && model.mainLayoutFile !== "Disabled.fohl") ? model.mainLayoutFile : "Default.fohl"
-                                slideText: model.slideText
+                                layoutName: {
+                                    let chosen = (model.layouts && model.layouts[root.previewScreen]) ? model.layouts[root.previewScreen] : ""
+                                    if (chosen === "" || chosen === "Disabled" || chosen === "Disabled.fohl") {
+                                        return root.previewScreen === "Stage" ? "StageDefault" : "Default"
+                                    }
+                                    return chosen
+                                }
+                                slideText: model.slideText || ""
+                                nextSlideText: model.nextSlideText || ""
+                                foregroundMedia: model.foregroundMedia || ""
+                                globalBackgroundMedia: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
+                                allowImageFallback: root.previewScreen !== "Stage"
                                 showBackground: true
                                 topRightRadius: 11
                                 bottomRightRadius: 11
@@ -1333,6 +1778,57 @@ Item {
         nameFilters: ["ProPresenter Files (*.pro)"]
         fileMode: FileDialog.OpenFiles
         onAccepted: AppContext.lyricsModel.importProFiles(selectedFiles)
+    }
+
+    FileDialog {
+        id: addImageFilesDialog
+        title: "Add Image Slides"
+        nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"]
+        fileMode: FileDialog.OpenFiles
+        onAccepted: AppContext.lyricsModel.addImageSlidesFromUrls(selectedFiles)
+    }
+
+    MediaPickerDialog {
+        id: slideMediaPickerDialog
+        mediaType: "image"
+        onFileSelected: function(filePath, fileUrl) {
+            if (root.replaceSlideIndex >= 0) {
+                AppContext.lyricsModel.replaceImageSlide(root.replaceSlideIndex, filePath)
+                root.replaceSlideIndex = -1
+            } else {
+                AppContext.lyricsModel.addImageSlideFromMedia(filePath)
+            }
+        }
+    }
+
+    Dialog {
+        id: newImageDeckDialog
+        title: "New Image Deck"
+        width: 340
+        anchors.centerIn: parent
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            TextField {
+                id: newImageDeckNameField
+                placeholderText: "Image Deck Name"
+                Layout.fillWidth: true
+                onAccepted: newImageDeckDialog.accept()
+            }
+        }
+
+        onOpened: {
+            newImageDeckNameField.text = "Images"
+            newImageDeckNameField.forceActiveFocus()
+            newImageDeckNameField.selectAll()
+        }
+        onAccepted: {
+            AppContext.lyricsModel.newImageDeck(newImageDeckNameField.text.trim())
+            root.editorMode = "images"
+        }
     }
 
     Dialog {

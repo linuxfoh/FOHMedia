@@ -668,6 +668,9 @@ void ShowViewModel::addDeck(const QString& filePath) {
 void ShowViewModel::addBlankDeck(const QString& deckName) {
     Show* s = activeShow();
     if (!s) return;
+
+    Library::ensureDefaultImageLayout();
+    emit layoutLibraryChanged();
     
     QString safeName = deckName.isEmpty() ? "Images" : deckName;
     safeName.replace(QRegularExpression("[^a-zA-Z0-9 -_]"), "");
@@ -689,6 +692,7 @@ void ShowViewModel::addBlankDeck(const QString& deckName) {
     
     s->addDeck(deck);
     ShowSerializer::saveShowToFile(s);
+    emit deckLibraryChanged();
     
     // Set active index to this newly added deck (which is at the end of the show)
     int deckIndex = s->deckCount() - 1;
@@ -865,13 +869,15 @@ void ShowViewModel::removeShow(const QString& filePath) {
 }
 
 void ShowViewModel::reloadDeck(const QString& sourceFile) {
-    QString fullPath = QDir(Library::slidedecksDir()).absoluteFilePath(sourceFile);
+    const QString targetFileName = QFileInfo(sourceFile).fileName();
+    QString fullPath = QDir(Library::slidedecksDir()).absoluteFilePath(targetFileName);
     
     for (Show* s : m_shows) {
         if (!s) continue;
         for (int i = 0; i < s->deckCount(); ++i) {
             SlideDeck* existingDeck = s->deckAt(i);
-            if (existingDeck && existingDeck->sourceFile() == sourceFile) {
+            if (existingDeck &&
+                QFileInfo(existingDeck->sourceFile()).fileName().compare(targetFileName, Qt::CaseInsensitive) == 0) {
                 QString currentActive = existingDeck->activeArrangementName();
                 SlideDeck* newDeck = ShowSerializer::loadFohdFile(fullPath, static_cast<QObject*>(s));
                 if (newDeck) {

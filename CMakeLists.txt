@@ -282,6 +282,8 @@ qt_add_qml_module(FOHMedia
         qml/LyricsEditorView.qml
         qml/SettingsView.qml
         qml/LayoutEditorView.qml
+        qml/LayoutInspectorSection.qml
+        qml/LayoutLayersPanel.qml
         qml/ResizableCanvasItem.qml
         qml/SlidePreview.qml
         qml/TimerControlCard.qml
