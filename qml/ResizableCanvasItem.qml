@@ -170,6 +170,20 @@ Item {
                 root._clearGuides()
                 root.boundsChanged(Math.round(root.x), Math.round(root.y), Math.round(root.width), Math.round(root.height))
             }
+
+            onCanceled: {
+                if (!dragging) return;
+                dragging = false
+                root.isInteracting = false
+                root._clearGuides()
+            }
+        }
+
+        Component.onDestruction: {
+            if (root.isInteracting) {
+                root.isInteracting = false
+                root._clearGuides()
+            }
         }
 
         // Top-left floating label pill when selected
@@ -292,7 +306,58 @@ Item {
                         newHeight += dy
                     }
 
-                    // Shift locks aspect ratio on corner handles
+                    // Snap active edges to nearest smart guide
+                    let vGuides = []
+                    let hGuides = []
+                    let thresh = 8 * root.invScale
+                    if (root.snapEnabled) {
+                        if (parent.leftEdge) {
+                            let bestDist = thresh + 1, bestVal = newX
+                            for (let i = 0; i < root._cachedSnapX.length; ++i) {
+                                let tx = root._cachedSnapX[i]
+                                let d = Math.abs(newX - tx)
+                                if (d < bestDist) { bestDist = d; bestVal = tx }
+                            }
+                            if (bestDist <= thresh) {
+                                newWidth += (newX - bestVal); newX = bestVal; vGuides.push(bestVal)
+                            }
+                        } else if (parent.rightEdge) {
+                            let rEdge = newX + newWidth
+                            let bestDist = thresh + 1, bestVal = rEdge
+                            for (let i = 0; i < root._cachedSnapX.length; ++i) {
+                                let tx = root._cachedSnapX[i]
+                                let d = Math.abs(rEdge - tx)
+                                if (d < bestDist) { bestDist = d; bestVal = tx }
+                            }
+                            if (bestDist <= thresh) {
+                                newWidth = bestVal - newX; vGuides.push(bestVal)
+                            }
+                        }
+                        if (parent.topEdge) {
+                            let bestDist = thresh + 1, bestVal = newY
+                            for (let i = 0; i < root._cachedSnapY.length; ++i) {
+                                let ty = root._cachedSnapY[i]
+                                let d = Math.abs(newY - ty)
+                                if (d < bestDist) { bestDist = d; bestVal = ty }
+                            }
+                            if (bestDist <= thresh) {
+                                newHeight += (newY - bestVal); newY = bestVal; hGuides.push(bestVal)
+                            }
+                        } else if (parent.bottomEdge) {
+                            let bEdge = newY + newHeight
+                            let bestDist = thresh + 1, bestVal = bEdge
+                            for (let i = 0; i < root._cachedSnapY.length; ++i) {
+                                let ty = root._cachedSnapY[i]
+                                let d = Math.abs(bEdge - ty)
+                                if (d < bestDist) { bestDist = d; bestVal = ty }
+                            }
+                            if (bestDist <= thresh) {
+                                newHeight = bestVal - newY; hGuides.push(bestVal)
+                            }
+                        }
+                    }
+
+                    // Shift locks aspect ratio on corner handles (applied after snapping so ratio stays exact)
                     let isCorner = (parent.leftEdge || parent.rightEdge) && (parent.topEdge || parent.bottomEdge)
                     if (isCorner && (mouse.modifiers & Qt.ShiftModifier) && initialHeight > 0 && initialWidth > 0) {
                         let aspect = initialWidth / initialHeight
@@ -300,68 +365,45 @@ Item {
                             let targetH = Math.max(20, newWidth / aspect)
                             if (parent.topEdge) newY = initialY + (initialHeight - targetH)
                             newHeight = targetH
+                            hGuides = []
                         } else {
                             let targetW = Math.max(20, newHeight * aspect)
                             if (parent.leftEdge) newX = initialX + (initialWidth - targetW)
                             newWidth = targetW
+                            vGuides = []
                         }
                     }
 
-                    // Snap active edges to grid or smart guides
-                    let vGuides = []
-                    let hGuides = []
-                    let thresh = 8 * root.invScale
-                    if (root.snapEnabled) {
-                        if (parent.leftEdge) {
-                            for (let i = 0; i < root._cachedSnapX.length; ++i) {
-                                let tx = root._cachedSnapX[i]
-                                if (Math.abs(newX - tx) <= thresh) {
-                                    newWidth += (newX - tx); newX = tx; vGuides.push(tx); break
-                                }
-                            }
-                        } else if (parent.rightEdge) {
-                            let rEdge = newX + newWidth
-                            for (let i = 0; i < root._cachedSnapX.length; ++i) {
-                                let tx = root._cachedSnapX[i]
-                                if (Math.abs(rEdge - tx) <= thresh) {
-                                    newWidth = tx - newX; vGuides.push(tx); break
-                                }
-                            }
-                        }
-                        if (parent.topEdge) {
-                            for (let i = 0; i < root._cachedSnapY.length; ++i) {
-                                let ty = root._cachedSnapY[i]
-                                if (Math.abs(newY - ty) <= thresh) {
-                                    newHeight += (newY - ty); newY = ty; hGuides.push(ty); break
-                                }
-                            }
-                        } else if (parent.bottomEdge) {
-                            let bEdge = newY + newHeight
-                            for (let i = 0; i < root._cachedSnapY.length; ++i) {
-                                let ty = root._cachedSnapY[i]
-                                if (Math.abs(bEdge - ty) <= thresh) {
-                                    newHeight = ty - newY; hGuides.push(ty); break
-                                }
-                            }
-                        }
+                    // Clamp to minimum 20px rather than freezing when dragged quickly past opposite edge
+                    if (newWidth < 20) {
+                        if (parent.leftEdge) newX = initialX + initialWidth - 20
+                        newWidth = 20
+                        vGuides = []
                     }
+                    if (newHeight < 20) {
+                        if (parent.topEdge) newY = initialY + initialHeight - 20
+                        newHeight = 20
+                        hGuides = []
+                    }
+
                     root._emitGuides(vGuides, hGuides)
-
-                    if (newWidth >= 20) {
-                        root.x = Math.round(newX)
-                        root.width = Math.round(newWidth)
-                    }
-                    if (newHeight >= 20) {
-                        root.y = Math.round(newY)
-                        root.height = Math.round(newHeight)
-                    }
+                    root.x = Math.round(newX)
+                    root.width = Math.round(newWidth)
+                    root.y = Math.round(newY)
+                    root.height = Math.round(newHeight)
                 }
 
                 onReleased: {
-                    if (root.locked) return;
+                    let wasInteracting = root.isInteracting
                     root.isInteracting = false
                     root._clearGuides()
+                    if (!wasInteracting || root.locked) return;
                     root.boundsChanged(Math.round(root.x), Math.round(root.y), Math.round(root.width), Math.round(root.height))
+                }
+
+                onCanceled: {
+                    root.isInteracting = false
+                    root._clearGuides()
                 }
             }
         }

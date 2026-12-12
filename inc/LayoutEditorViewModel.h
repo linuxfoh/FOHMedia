@@ -1,6 +1,6 @@
-#include <QtQml/qqmlregistration.h>
 #pragma once
 
+#include <QtQml/qqmlregistration.h>
 #include <QAbstractListModel>
 #include <QColor>
 #include <QElapsedTimer>
@@ -16,25 +16,25 @@ class LayoutEditorViewModel : public QAbstractListModel {
     QML_ELEMENT
 
     // Active layout metadata
-    Q_PROPERTY(QString layoutName READ layoutName WRITE setLayoutName NOTIFY layoutNameChanged)
+    Q_PROPERTY(QString layoutName READ layoutName NOTIFY layoutNameChanged)
     Q_PROPERTY(QString targetScreen READ targetScreen WRITE setTargetScreen NOTIFY targetScreenChanged)
     Q_PROPERTY(bool hasActiveLayout READ hasActiveLayout NOTIFY activeLayoutChanged)
 
-    // Selection & unified element proxies
+    // Selection & unified element proxies (split notify signals avoid font-list scans on pixel nudges)
     Q_PROPERTY(QString selectedElementId READ selectedElementId WRITE setSelectedElementId NOTIFY selectedElementIdChanged)
     Q_PROPERTY(QString selectedElementType READ selectedElementType NOTIFY selectedElementIdChanged)
     Q_PROPERTY(QString selectedElementName READ selectedElementName NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(bool selectedLocked READ selectedLocked WRITE setSelectedLocked NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(int selectedZOrder READ selectedZOrder NOTIFY selectedElementIdChanged)
+    Q_PROPERTY(bool selectedLocked READ selectedLocked WRITE setSelectedLocked NOTIFY selectedMetaChanged)
+    Q_PROPERTY(int selectedZOrder READ selectedZOrder NOTIFY selectedMetaChanged)
 
-    Q_PROPERTY(QRect selectedBounds READ selectedBounds WRITE setSelectedBounds NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(QString selectedFontFamily READ selectedFontFamily WRITE setSelectedFontFamily NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(int selectedFontSize READ selectedFontSize WRITE setSelectedFontSize NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(QColor selectedFontColor READ selectedFontColor WRITE setSelectedFontColor NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(bool selectedIsBold READ selectedIsBold WRITE setSelectedIsBold NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(bool selectedIsItalic READ selectedIsItalic WRITE setSelectedIsItalic NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(bool selectedAllCaps READ selectedAllCaps WRITE setSelectedAllCaps NOTIFY selectedElementIdChanged)
-    Q_PROPERTY(int selectedAlignment READ selectedAlignment WRITE setSelectedAlignment NOTIFY selectedElementIdChanged)
+    Q_PROPERTY(QRect selectedBounds READ selectedBounds WRITE setSelectedBounds NOTIFY selectedBoundsChanged)
+    Q_PROPERTY(QString selectedFontFamily READ selectedFontFamily WRITE setSelectedFontFamily NOTIFY selectedStyleChanged)
+    Q_PROPERTY(int selectedFontSize READ selectedFontSize WRITE setSelectedFontSize NOTIFY selectedStyleChanged)
+    Q_PROPERTY(QColor selectedFontColor READ selectedFontColor WRITE setSelectedFontColor NOTIFY selectedStyleChanged)
+    Q_PROPERTY(bool selectedIsBold READ selectedIsBold WRITE setSelectedIsBold NOTIFY selectedStyleChanged)
+    Q_PROPERTY(bool selectedIsItalic READ selectedIsItalic WRITE setSelectedIsItalic NOTIFY selectedStyleChanged)
+    Q_PROPERTY(bool selectedAllCaps READ selectedAllCaps WRITE setSelectedAllCaps NOTIFY selectedStyleChanged)
+    Q_PROPERTY(int selectedAlignment READ selectedAlignment WRITE setSelectedAlignment NOTIFY selectedStyleChanged)
 
     // Canvas properties
     Q_PROPERTY(int canvasWidth READ canvasWidth WRITE setCanvasWidth NOTIFY activeLayoutChanged)
@@ -83,6 +83,7 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(QJsonArray activeLayoutTimers READ activeLayoutTimers NOTIFY timersChanged)
     Q_PROPERTY(QJsonArray activeLayoutCustomElements READ activeLayoutCustomElements NOTIFY customElementsChanged)
     Q_PROPERTY(QVariantList layers READ layers NOTIFY layersChanged)
+    Q_PROPERTY(int layerCount READ layerCount NOTIFY layersChanged)
 
     // Undo / Redo
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoRedoChanged)
@@ -112,18 +113,17 @@ public:
     Q_INVOKABLE void cloneActiveLayout(const QString& newName);
     Q_INVOKABLE void renameActiveLayout(const QString& newName);
     Q_INVOKABLE void selectBackgroundImage(const QString& fileUrl);
+    Q_INVOKABLE void setCanvasSize(int width, int height);
 
     // Timer Actions
     Q_INVOKABLE void addTimerToLayout(const QString& timerId);
     Q_INVOKABLE void removeTimerFromLayout(const QString& timerId);
     Q_INVOKABLE void updateTimerBounds(const QString& timerId, int x, int y, int w, int h);
-    Q_INVOKABLE void updateTimerFont(const QString& timerId, const QString& family, int size, const QColor& color, bool isBold, bool isItalic, int alignment);
 
     // Custom Element Actions
     Q_INVOKABLE void addCustomElementToLayout(const QString& elementId);
     Q_INVOKABLE void removeCustomElementFromLayout(const QString& elementId);
     Q_INVOKABLE void updateCustomElementBounds(const QString& elementId, int x, int y, int w, int h);
-    Q_INVOKABLE void updateCustomElementFont(const QString& elementId, const QString& family, int size, const QColor& color, bool isBold, bool isItalic, bool allCaps, int alignment);
 
     // Unified Element, Layer, Z-Order, Transform & Undo/Redo Actions
     Q_INVOKABLE void removeElement(const QString& id);
@@ -198,13 +198,13 @@ public:
     QJsonArray activeLayoutTimers() const;
     QJsonArray activeLayoutCustomElements() const;
     QVariantList layers() const;
+    int layerCount() const;
 
     bool hasActiveLayout() const;
     bool canUndo() const { return !m_undoStack.isEmpty(); }
     bool canRedo() const { return !m_redoStack.isEmpty(); }
 
     // Setters
-    void setLayoutName(const QString& name);
     void setTargetScreen(const QString& targetScreen);
     void setSelectedElementId(const QString& id);
     void setSelectedLocked(bool locked);
@@ -254,7 +254,11 @@ signals:
     void layoutNameChanged();
     void targetScreenChanged();
     void layoutSaved(const QString& layoutName);
+    void layoutsListChanged();
     void selectedElementIdChanged();
+    void selectedBoundsChanged();
+    void selectedStyleChanged();
+    void selectedMetaChanged();
     void timersChanged();
     void customElementsChanged();
     void layersChanged();
@@ -267,12 +271,17 @@ private:
     void clearUndoHistory();
     void normalizeZOrders();
     int maxZOrder() const;
+    int minZOrder() const;
+    bool elementExists(const QString& id) const;
     int* zOrderPtrForId(const QString& id);
     const int* zOrderPtrForId(const QString& id) const;
     bool* lockedPtrForId(const QString& id);
     const bool* lockedPtrForId(const QString& id) const;
     QString displayNameForId(const QString& id) const;
     void emitAllLayoutSignals();
+    void emitSelectionSignals();
+    void applyLayerReorder(const QString& id, int mode); // -1 down, +1 up, -2 back, +2 front
+    void setSelectedBoundsInternal(const QRect& val, bool coalesce);
 
     QList<QString> m_layoutFiles; // filenames (*.fohl)
     QHash<QString, QString> m_layoutTargetScreens; // filename -> targetScreen cache for sidebar badges

@@ -33,7 +33,7 @@ Rectangle {
                     Layout.fillWidth: true
                 }
                 Label {
-                    text: AppContext.layoutEditorModel.hasActiveLayout ? (AppContext.layoutEditorModel.layers.length + "") : "0"
+                    text: AppContext.layoutEditorModel.hasActiveLayout ? (AppContext.layoutEditorModel.layerCount + "") : "0"
                     font.pixelSize: 11
                     color: "#71717a"
                 }
@@ -71,8 +71,14 @@ Rectangle {
                 height: 32
                 property var item: modelData
                 property bool isSelected: layersRoot.selectedItemId === item.id
+                readonly property bool isHovered: rowHoverHandler.hovered
 
-                color: isSelected ? "#2c2418" : (rowHover.containsMouse ? "#222228" : "transparent")
+                color: isSelected ? "#2c2418" : (isHovered ? "#222228" : "transparent")
+
+                // HoverHandler tracks hover across child ToolButtons without flicker loops
+                HoverHandler {
+                    id: rowHoverHandler
+                }
 
                 // Left accent bar when selected
                 Rectangle {
@@ -85,9 +91,7 @@ Rectangle {
                 }
 
                 MouseArea {
-                    id: rowHover
                     anchors.fill: parent
-                    hoverEnabled: true
                     onClicked: layersRoot.layerSelected(item.id)
                 }
 
@@ -127,7 +131,10 @@ Rectangle {
                         implicitWidth: 22
                         implicitHeight: 22
                         padding: 0
-                        visible: rowHover.containsMouse || layerRow.isSelected
+                        focusPolicy: Qt.NoFocus
+                        visible: layerRow.isHovered || layerRow.isSelected
+                        enabled: index > 0
+                        opacity: enabled ? 1.0 : 0.35
                         onClicked: AppContext.layoutEditorModel.moveLayerUp(item.id)
                         FohToolTip { visible: parent.hovered; text: "Bring Forward" }
                     }
@@ -139,7 +146,10 @@ Rectangle {
                         implicitWidth: 22
                         implicitHeight: 22
                         padding: 0
-                        visible: rowHover.containsMouse || layerRow.isSelected
+                        focusPolicy: Qt.NoFocus
+                        visible: layerRow.isHovered || layerRow.isSelected
+                        enabled: index < layersListView.count - 1
+                        opacity: enabled ? 1.0 : 0.35
                         onClicked: AppContext.layoutEditorModel.moveLayerDown(item.id)
                         FohToolTip { visible: parent.hovered; text: "Send Backward" }
                     }
@@ -151,7 +161,9 @@ Rectangle {
                         implicitWidth: 22
                         implicitHeight: 22
                         padding: 0
-                        opacity: item.locked ? 1.0 : (rowHover.containsMouse || layerRow.isSelected ? 0.7 : 0.0)
+                        focusPolicy: Qt.NoFocus
+                        visible: item.locked || layerRow.isHovered || layerRow.isSelected
+                        opacity: item.locked ? 1.0 : 0.7
                         onClicked: AppContext.layoutEditorModel.setElementLocked(item.id, !item.locked)
                         FohToolTip { visible: parent.hovered; text: item.locked ? "Unlock Layer" : "Lock Layer" }
                     }
@@ -163,9 +175,12 @@ Rectangle {
                         implicitWidth: 22
                         implicitHeight: 22
                         padding: 0
-                        visible: rowHover.containsMouse || layerRow.isSelected
+                        focusPolicy: Qt.NoFocus
+                        visible: layerRow.isHovered || layerRow.isSelected
+                        enabled: !item.locked
+                        opacity: enabled ? 1.0 : 0.35
                         onClicked: AppContext.layoutEditorModel.removeElement(item.id)
-                        FohToolTip { visible: parent.hovered; text: "Remove Element" }
+                        FohToolTip { visible: parent.hovered; text: item.locked ? "Unlock to Remove" : "Remove Element" }
                     }
                 }
             }

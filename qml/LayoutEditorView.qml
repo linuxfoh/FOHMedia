@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import fohmedia
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -11,7 +12,11 @@ Item {
     // Prevent Main.qml live presentation shortcuts from hijacking canvas Space-pan & Arrow-nudge
     readonly property bool capturesNavigationKeys: true
 
-    property string selectedItemId: ""
+    // Single source of truth for element selection (eliminates dual mutual Binding cycles)
+    readonly property string selectedItemId: AppContext.layoutEditorModel.selectedElementId
+    function selectElement(id) {
+        AppContext.layoutEditorModel.selectedElementId = id
+    }
     property string layoutSearchText: ""
 
     // Studio canvas view state
@@ -30,27 +35,27 @@ Item {
     property var activeVGuides: []
     property var activeHGuides: []
 
-    Binding {
-        target: AppContext.layoutEditorModel
-        property: "selectedElementId"
-        value: root.selectedItemId
-    }
-    Binding {
-        target: root
-        property: "selectedItemId"
-        value: AppContext.layoutEditorModel.selectedElementId
+    Connections {
+        target: root.Window.window
+        function onActiveChanged() {
+            if (root.Window.window && !root.Window.window.active) {
+                root.spacePressed = false
+            }
+        }
     }
 
     Component.onCompleted: {
         AppContext.layoutEditorModel.loadLayouts()
     }
     Component.onDestruction: {
+        root.spacePressed = false
         AppContext.layoutEditorModel.flushPendingSave()
     }
     onVisibleChanged: {
         if (visible) {
             AppContext.layoutEditorModel.refreshLayouts()
         } else {
+            root.spacePressed = false
             AppContext.layoutEditorModel.flushPendingSave()
         }
     }
@@ -127,10 +132,12 @@ Item {
         } else if (event.key === Qt.Key_Down) {
             AppContext.layoutEditorModel.nudgeSelected(0, step); event.accepted = true
         } else if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
-            AppContext.layoutEditorModel.removeElement(root.selectedItemId)
+            if (!AppContext.layoutEditorModel.selectedLocked) {
+                AppContext.layoutEditorModel.removeElement(root.selectedItemId)
+            }
             event.accepted = true
         } else if (event.key === Qt.Key_Escape) {
-            root.selectedItemId = ""
+            root.selectElement("")
             event.accepted = true
         }
     }
@@ -286,7 +293,7 @@ Item {
                             if (!AppContext.layoutEditorModel.hasMainText) {
                                 AppContext.layoutEditorModel.hasMainText = true
                             }
-                            root.selectedItemId = "mainText"
+                            root.selectElement("mainText")
                             root.forceActiveFocus()
                         }
                     }
@@ -300,7 +307,7 @@ Item {
                             if (!AppContext.layoutEditorModel.hasNextText) {
                                 AppContext.layoutEditorModel.hasNextText = true
                             }
-                            root.selectedItemId = "nextText"
+                            root.selectElement("nextText")
                             root.forceActiveFocus()
                         }
                     }
@@ -314,7 +321,7 @@ Item {
                             if (!AppContext.layoutEditorModel.hasSlideImage) {
                                 AppContext.layoutEditorModel.hasSlideImage = true
                             }
-                            root.selectedItemId = "slideImage"
+                            root.selectElement("slideImage")
                             root.forceActiveFocus()
                         }
                     }
@@ -345,13 +352,13 @@ Item {
                     StudioToolBtn {
                         text: "\u21B6"
                         enabled: AppContext.layoutEditorModel.canUndo
-                        tip: "Undo (\u2318Z)"
+                        tip: "Undo (" + AppContext.formatShortcut("Ctrl+Z") + ")"
                         onClicked: AppContext.layoutEditorModel.undo()
                     }
                     StudioToolBtn {
                         text: "\u21B7"
                         enabled: AppContext.layoutEditorModel.canRedo
-                        tip: "Redo (\u21E7\u2318Z)"
+                        tip: "Redo (" + AppContext.formatShortcut("Ctrl+Shift+Z") + ")"
                         onClicked: AppContext.layoutEditorModel.redo()
                     }
                 }
@@ -390,7 +397,7 @@ Item {
                     visible: AppContext.layoutEditorModel.hasActiveLayout
                     StudioToolBtn {
                         text: "\u2212"
-                        tip: "Zoom Out (\u2318-)"
+                        tip: "Zoom Out (" + AppContext.formatShortcut("Ctrl+-") + ")"
                         onClicked: root.setZoomLevel(canvasContainer.effectiveScale / 1.15)
                     }
                     StudioToolBtn {
@@ -402,12 +409,12 @@ Item {
                     StudioToolBtn {
                         text: "Fit"
                         active: root.fitToView
-                        tip: "Fit Canvas to View (\u23180)"
+                        tip: "Fit Canvas to View (" + AppContext.formatShortcut("Ctrl+0") + ")"
                         onClicked: root.resetViewToFit()
                     }
                     StudioToolBtn {
                         text: "+"
-                        tip: "Zoom In (\u2318+)"
+                        tip: "Zoom In (" + AppContext.formatShortcut("Ctrl++") + ")"
                         onClicked: root.setZoomLevel(canvasContainer.effectiveScale * 1.15)
                     }
                 }
@@ -579,7 +586,7 @@ Item {
                     SplitView.minimumHeight: 150
                     selectedItemId: root.selectedItemId
                     onLayerSelected: function(elementId) {
-                        root.selectedItemId = elementId
+                        root.selectElement(elementId)
                         root.forceActiveFocus()
                     }
                 }
@@ -608,15 +615,18 @@ Item {
                     onPressed: function(mouse) {
                         root.forceActiveFocus()
                         if (mouse.button === Qt.MiddleButton || root.spacePressed) {
+                            if (root.fitToView) {
+                                root.manualZoom = canvasContainer.effectiveScale
+                                root.fitToView = false
+                            }
                             panning = true
                             panStartX = mouse.x
                             panStartY = mouse.y
                             initPanX = root.panX
                             initPanY = root.panY
-                            root.fitToView = false
                         } else {
                             // Deselect active element to inspect Canvas properties
-                            root.selectedItemId = ""
+                            root.selectElement("")
                         }
                     }
 
@@ -628,6 +638,7 @@ Item {
                     }
 
                     onReleased: panning = false
+                    onCanceled: panning = false
 
                     onWheel: function(wheel) {
                         if (wheel.modifiers & Qt.ControlModifier || wheel.modifiers & Qt.MetaModifier) {
@@ -638,6 +649,43 @@ Item {
                             root.panY += wheel.angleDelta.y * 0.5
                         }
                     }
+                }
+
+                // Foreground Space+Drag pan overlay above all canvas elements
+                MouseArea {
+                    id: spacePanOverlay
+                    anchors.fill: parent
+                    z: 1000
+                    visible: root.spacePressed || panning
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                    cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+                    property bool panning: false
+                    property real panStartX: 0
+                    property real panStartY: 0
+                    property real initPanX: 0
+                    property real initPanY: 0
+
+                    onPressed: function(mouse) {
+                        root.forceActiveFocus()
+                        if (root.fitToView) {
+                            root.manualZoom = canvasContainer.effectiveScale
+                            root.fitToView = false
+                        }
+                        panning = true
+                        panStartX = mouse.x
+                        panStartY = mouse.y
+                        initPanX = root.panX
+                        initPanY = root.panY
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (panning) {
+                            root.panX = initPanX + (mouse.x - panStartX)
+                            root.panY = initPanY + (mouse.y - panStartY)
+                        }
+                    }
+                    onReleased: panning = false
+                    onCanceled: panning = false
                 }
 
                 // Empty state when no layout selected
@@ -684,9 +732,10 @@ Item {
                         border.width: 2 / Math.max(0.05, canvasContainer.effectiveScale)
                     }
 
-                    // Checkerboard behind transparent backgrounds
+                    // Checkerboard behind transparent backgrounds (hidden behind opaque artboards)
                     Rectangle {
                         anchors.fill: parent
+                        visible: artboard.color.a < 1.0
                         color: "#181818"
                         clip: true
                         Image {
@@ -780,7 +829,7 @@ Item {
 
                             property bool updatingFromModel: false
                             function syncFromModel() {
-                                if (!AppContext.layoutEditorModel.hasActiveLayout) return
+                                if (!AppContext.layoutEditorModel.hasActiveLayout || isInteracting) return
                                 updatingFromModel = true
                                 let b = AppContext.layoutEditorModel.slideImageBounds
                                 x = b.x; y = b.y; width = b.width; height = b.height
@@ -792,7 +841,7 @@ Item {
                             }
                             Component.onCompleted: syncFromModel()
 
-                            onClicked: { root.selectedItemId = "slideImage"; root.forceActiveFocus() }
+                            onClicked: { root.selectElement("slideImage"); root.forceActiveFocus() }
                             onSnapGuidesChanged: function(v, h) { root.activeVGuides = v; root.activeHGuides = h }
                             onBoundsChanged: function(nx, ny, nw, nh) {
                                 if (!updatingFromModel && AppContext.layoutEditorModel.hasActiveLayout) {
@@ -861,7 +910,7 @@ Item {
 
                             property bool updatingFromModel: false
                             function syncFromModel() {
-                                if (!AppContext.layoutEditorModel.hasActiveLayout) return
+                                if (!AppContext.layoutEditorModel.hasActiveLayout || isInteracting) return
                                 updatingFromModel = true
                                 let b = AppContext.layoutEditorModel.textBounds
                                 x = b.x; y = b.y; width = b.width; height = b.height
@@ -873,7 +922,7 @@ Item {
                             }
                             Component.onCompleted: syncFromModel()
 
-                            onClicked: { root.selectedItemId = "mainText"; root.forceActiveFocus() }
+                            onClicked: { root.selectElement("mainText"); root.forceActiveFocus() }
                             onSnapGuidesChanged: function(v, h) { root.activeVGuides = v; root.activeHGuides = h }
                             onBoundsChanged: function(nx, ny, nw, nh) {
                                 if (!updatingFromModel && AppContext.layoutEditorModel.hasActiveLayout) {
@@ -916,7 +965,7 @@ Item {
 
                             property bool updatingFromModel: false
                             function syncFromModel() {
-                                if (!AppContext.layoutEditorModel.hasActiveLayout) return
+                                if (!AppContext.layoutEditorModel.hasActiveLayout || isInteracting) return
                                 updatingFromModel = true
                                 let b = AppContext.layoutEditorModel.nextTextBounds
                                 x = b.x; y = b.y; width = b.width; height = b.height
@@ -928,7 +977,7 @@ Item {
                             }
                             Component.onCompleted: syncFromModel()
 
-                            onClicked: { root.selectedItemId = "nextText"; root.forceActiveFocus() }
+                            onClicked: { root.selectElement("nextText"); root.forceActiveFocus() }
                             onSnapGuidesChanged: function(v, h) { root.activeVGuides = v; root.activeHGuides = h }
                             onBoundsChanged: function(nx, ny, nw, nh) {
                                 if (!updatingFromModel && AppContext.layoutEditorModel.hasActiveLayout) {
@@ -973,13 +1022,14 @@ Item {
                                 isSelected: root.selectedItemId === "timer_" + timerData.timerId
 
                                 Component.onCompleted: {
-                                    x = timerData.bounds.x
-                                    y = timerData.bounds.y
-                                    width = timerData.bounds.width
-                                    height = timerData.bounds.height
+                                    let b = timerData && timerData.bounds ? timerData.bounds : null
+                                    x = b ? b.x : 100
+                                    y = b ? b.y : 100
+                                    width = b ? b.width : 400
+                                    height = b ? b.height : 150
                                 }
 
-                                onClicked: { root.selectedItemId = "timer_" + timerData.timerId; root.forceActiveFocus() }
+                                onClicked: { root.selectElement("timer_" + timerData.timerId); root.forceActiveFocus() }
                                 onSnapGuidesChanged: function(v, h) { root.activeVGuides = v; root.activeHGuides = h }
                                 onBoundsChanged: function(nx, ny, nw, nh) {
                                     AppContext.layoutEditorModel.updateTimerBounds(timerData.timerId, nx, ny, nw, nh)
@@ -1011,33 +1061,34 @@ Item {
                                 canvasScale: canvasContainer.effectiveScale
                                 canvasWidth: canvasContainer.targetWidth
                                 canvasHeight: canvasContainer.targetHeight
-                                elementId: elementData.elementId
-                                elementLabel: elementData.elementId.split("_")[0]
+                                elementId: elementData && elementData.elementId ? elementData.elementId : ""
+                                elementLabel: elementId !== "" ? elementId.split("_")[0] : "Element"
                                 strokeColor: "#a78bfa"
-                                locked: elementData.locked === true
+                                locked: elementData && elementData.locked === true
                                 snapEnabled: root.smartSnap
                                 gridSnapEnabled: root.snapToGrid
                                 gridSize: root.gridSize
                                 getSiblingBoundsFn: root.getSiblingBounds
-                                isSelected: root.selectedItemId === elementData.elementId
+                                isSelected: root.selectedItemId === elementId
 
                                 Component.onCompleted: {
-                                    x = elementData.bounds.x
-                                    y = elementData.bounds.y
-                                    width = elementData.bounds.width
-                                    height = elementData.bounds.height
+                                    let b = elementData && elementData.bounds ? elementData.bounds : null
+                                    x = b ? b.x : 100
+                                    y = b ? b.y : 100
+                                    width = b ? b.width : 400
+                                    height = b ? b.height : 150
                                 }
 
-                                onClicked: { root.selectedItemId = elementData.elementId; root.forceActiveFocus() }
+                                onClicked: { root.selectElement(elementId); root.forceActiveFocus() }
                                 onSnapGuidesChanged: function(v, h) { root.activeVGuides = v; root.activeHGuides = h }
                                 onBoundsChanged: function(nx, ny, nw, nh) {
-                                    AppContext.layoutEditorModel.updateCustomElementBounds(elementData.elementId, nx, ny, nw, nh)
+                                    AppContext.layoutEditorModel.updateCustomElementBounds(elementId, nx, ny, nw, nh)
                                 }
 
                                 Label {
                                     anchors.fill: parent
                                     text: {
-                                        let type = elementData.elementId.split("_")[0]
+                                        let type = customElementResizer.elementId.split("_")[0]
                                         if (type === "SlideCount") return "Slide 1 / 10"
                                         if (type === "GroupSlideCount") return "1 / 4"
                                         if (type === "ComponentName") return "Component Name"
@@ -1157,7 +1208,7 @@ Item {
                                 text: "Canvas"
                                 active: root.selectedItemId === ""
                                 tip: "Inspect Canvas & Layout Settings"
-                                onClicked: root.selectedItemId = ""
+                                onClicked: root.selectElement("")
                             }
                         }
 
@@ -1193,7 +1244,8 @@ Item {
                                     text: "Remove"
                                     accentColor: "#ef4444"
                                     active: true
-                                    tip: "Remove this element from the layout (Delete)"
+                                    enabled: !AppContext.layoutEditorModel.selectedLocked
+                                    tip: AppContext.layoutEditorModel.selectedLocked ? "Unlock element before removing" : "Remove this element from the layout (Delete)"
                                     onClicked: AppContext.layoutEditorModel.removeElement(root.selectedItemId)
                                 }
                             }
@@ -1266,12 +1318,12 @@ Item {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 3
-                                    StudioToolBtn { Layout.fillWidth: true; text: "\u21E4"; tip: "Align Left"; onClicked: AppContext.layoutEditorModel.alignSelected(-1, 999) }
-                                    StudioToolBtn { Layout.fillWidth: true; text: "\u2194"; tip: "Center Horizontally"; onClicked: AppContext.layoutEditorModel.alignSelected(0, 999) }
-                                    StudioToolBtn { Layout.fillWidth: true; text: "\u21E5"; tip: "Align Right"; onClicked: AppContext.layoutEditorModel.alignSelected(1, 999) }
-                                    StudioToolBtn { Layout.fillWidth: true; text: "\u2912"; tip: "Align Top"; onClicked: AppContext.layoutEditorModel.alignSelected(999, -1) }
-                                    StudioToolBtn { Layout.fillWidth: true; text: "\u2195"; tip: "Center Vertically"; onClicked: AppContext.layoutEditorModel.alignSelected(999, 0) }
-                                    StudioToolBtn { Layout.fillWidth: true; text: "\u2913"; tip: "Align Bottom"; onClicked: AppContext.layoutEditorModel.alignSelected(999, 1) }
+                                    StudioToolBtn { Layout.fillWidth: true; text: "\u21E4"; tip: "Align Left"; enabled: !AppContext.layoutEditorModel.selectedLocked; onClicked: AppContext.layoutEditorModel.alignSelected(-1, 999) }
+                                    StudioToolBtn { Layout.fillWidth: true; text: "\u2194"; tip: "Center Horizontally"; enabled: !AppContext.layoutEditorModel.selectedLocked; onClicked: AppContext.layoutEditorModel.alignSelected(0, 999) }
+                                    StudioToolBtn { Layout.fillWidth: true; text: "\u21E5"; tip: "Align Right"; enabled: !AppContext.layoutEditorModel.selectedLocked; onClicked: AppContext.layoutEditorModel.alignSelected(1, 999) }
+                                    StudioToolBtn { Layout.fillWidth: true; text: "\u2912"; tip: "Align Top"; enabled: !AppContext.layoutEditorModel.selectedLocked; onClicked: AppContext.layoutEditorModel.alignSelected(999, -1) }
+                                    StudioToolBtn { Layout.fillWidth: true; text: "\u2195"; tip: "Center Vertically"; enabled: !AppContext.layoutEditorModel.selectedLocked; onClicked: AppContext.layoutEditorModel.alignSelected(999, 0) }
+                                    StudioToolBtn { Layout.fillWidth: true; text: "\u2913"; tip: "Align Bottom"; enabled: !AppContext.layoutEditorModel.selectedLocked; onClicked: AppContext.layoutEditorModel.alignSelected(999, 1) }
                                 }
 
                                 StudioToolBtn {
@@ -1509,17 +1561,17 @@ Item {
                                     StudioToolBtn {
                                         Layout.fillWidth: true; text: "720p"
                                         active: AppContext.layoutEditorModel.canvasWidth === 1280 && AppContext.layoutEditorModel.canvasHeight === 720
-                                        onClicked: { AppContext.layoutEditorModel.canvasWidth = 1280; AppContext.layoutEditorModel.canvasHeight = 720 }
+                                        onClicked: AppContext.layoutEditorModel.setCanvasSize(1280, 720)
                                     }
                                     StudioToolBtn {
                                         Layout.fillWidth: true; text: "1080p"
                                         active: AppContext.layoutEditorModel.canvasWidth === 1920 && AppContext.layoutEditorModel.canvasHeight === 1080
-                                        onClicked: { AppContext.layoutEditorModel.canvasWidth = 1920; AppContext.layoutEditorModel.canvasHeight = 1080 }
+                                        onClicked: AppContext.layoutEditorModel.setCanvasSize(1920, 1080)
                                     }
                                     StudioToolBtn {
                                         Layout.fillWidth: true; text: "4K"
                                         active: AppContext.layoutEditorModel.canvasWidth === 3840 && AppContext.layoutEditorModel.canvasHeight === 2160
-                                        onClicked: { AppContext.layoutEditorModel.canvasWidth = 3840; AppContext.layoutEditorModel.canvasHeight = 2160 }
+                                        onClicked: AppContext.layoutEditorModel.setCanvasSize(3840, 2160)
                                     }
                                 }
 
@@ -1609,7 +1661,7 @@ Item {
                 onTriggered: {
                     if (model.id !== "") {
                         AppContext.layoutEditorModel.addTimerToLayout(model.id)
-                        root.selectedItemId = "timer_" + model.id
+                        root.selectElement("timer_" + model.id)
                         root.forceActiveFocus()
                     }
                 }
@@ -1633,7 +1685,7 @@ Item {
     function _addDataEl(type) {
         let idStr = type + "_" + Date.now()
         AppContext.layoutEditorModel.addCustomElementToLayout(idStr)
-        root.selectedItemId = idStr
+        root.selectElement(idStr)
         root.forceActiveFocus()
     }
 

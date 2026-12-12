@@ -304,6 +304,9 @@ SlideLayout SlideLayout::fromJson(const QJsonObject& json) {
     layout.slideImageCornerRadius = qMax(0, json["slideImageCornerRadius"].toInt(0));
     layout.slideImageBorderWidth = qMax(0, json["slideImageBorderWidth"].toInt(0));
     layout.slideImageBorderColor = QColor(json["slideImageBorderColor"].toString("#ffffffff"));
+    if (!layout.slideImageBorderColor.isValid()) {
+        layout.slideImageBorderColor = Qt::white;
+    }
     layout.slideImageZOrder = json["slideImageZOrder"].toInt(0);
     layout.slideImageLocked = json["slideImageLocked"].toBool(false);
 

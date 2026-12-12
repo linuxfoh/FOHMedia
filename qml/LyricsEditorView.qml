@@ -17,9 +17,23 @@ Item {
     property string previewScreen: "Audience"
     property int replaceSlideIndex: -1
 
+    readonly property bool hasOpenDialog:
+        slideMediaPickerDialog.visible ||
+        newImageDeckDialog.visible ||
+        deleteMappingDialog.visible ||
+        newArrangementDialog.visible ||
+        cloneArrangementDialog.visible ||
+        renameArrangementDialog.visible ||
+        bgVideoDialog.visible ||
+        deleteDialog.visible ||
+        addImageFilesDialog.visible ||
+        importDialog.visible ||
+        importProDialog.visible
+
     Connections {
         target: AppContext.lyricsModel
         function onCurrentDeckChanged() {
+            root.replaceSlideIndex = -1
             root.editorMode = AppContext.lyricsModel.isCurrentDeckImageDeck ? "images" : "lyrics"
         }
     }
@@ -187,6 +201,13 @@ Item {
         }
     }
 
+    Component.onDestruction: {
+        if (arrangementAutoSaveTimer.running) {
+            arrangementAutoSaveTimer.stop()
+            if (AppContext.lyricsModel.currentDeck) AppContext.lyricsModel.saveDeck(false)
+        }
+    }
+
     Connections {
         target: AppContext.lyricsModel.arrangementModel
         function onSequenceChanged() {
@@ -314,24 +335,32 @@ Item {
                     Keys.onUpPressed: (event) => {
                         if (libraryList.currentIndex > 0) libraryList.currentIndex--
                         else if (libraryList.currentIndex === -1 && libraryList.count > 0) libraryList.currentIndex = libraryList.count - 1
+                        if (libraryList.currentIndex >= 0) libraryList.positionViewAtIndex(libraryList.currentIndex, ListView.Contain)
                         event.accepted = true
                     }
                     Keys.onDownPressed: (event) => {
                         if (libraryList.currentIndex < libraryList.count - 1) libraryList.currentIndex++
                         else if (libraryList.currentIndex === -1 && libraryList.count > 0) libraryList.currentIndex = 0
+                        if (libraryList.currentIndex >= 0) libraryList.positionViewAtIndex(libraryList.currentIndex, ListView.Contain)
                         event.accepted = true
                     }
-                    Keys.onReturnPressed: (event) => {
+                    function _activateSearchSelection() {
                         let targetData = null;
                         if (libraryList.currentIndex >= 0 && libraryList.currentIndex < libraryList.count) {
                             targetData = libraryList.model[libraryList.currentIndex];
                         } else if (libraryList.count === 1) {
                             targetData = libraryList.model[0];
                         }
-                        
                         if (targetData) {
                             AppContext.lyricsModel.loadFromLibrary(targetData.filename)
                         }
+                    }
+                    Keys.onReturnPressed: (event) => {
+                        _activateSearchSelection()
+                        event.accepted = true
+                    }
+                    Keys.onEnterPressed: (event) => {
+                        _activateSearchSelection()
                         event.accepted = true
                     }
                 }
@@ -379,7 +408,15 @@ Item {
                         text: modelData.title
                         leftPadding: 15
                         rightPadding: modelData.isImageDeck ? 74 : 42
-                        highlighted: ListView.isCurrentItem || AppContext.lyricsModel.currentTitle === modelData.title
+                        highlighted: {
+                            if (ListView.isCurrentItem) return true
+                            let curSrc = AppContext.lyricsModel.currentSourceFile
+                            if (curSrc !== "") {
+                                let itemFn = modelData.filename ? modelData.filename.replace(/\\/g, "/").split("/").pop() : ""
+                                return itemFn === curSrc
+                            }
+                            return false
+                        }
                         onClicked: {
                             ListView.view.currentIndex = index
                             AppContext.lyricsModel.loadFromLibrary(modelData.filename)
@@ -485,7 +522,7 @@ Item {
                                 border.width: 1
                             }
                             contentItem: Label {
-                                text: "Images (" + AppContext.lyricsModel.imageSlides.length + ")"
+                                text: "Images (" + AppContext.lyricsModel.imageSlideCount + ")"
                                 font.pixelSize: 12
                                 font.bold: imagesModeTab.isActive
                                 color: imagesModeTab.isActive ? "#86efac" : "#b4b4c0"
@@ -833,134 +870,193 @@ Item {
                                 anchors.margins: 8
                                 spacing: 8
                                 clip: true
-                                model: root.editorMode === "images" ? AppContext.lyricsModel.imageSlides : []
+                                model: root.editorMode === "images" ? AppContext.lyricsModel.imageSlidesModel : null
 
-                        delegate: Rectangle {
-                            id: imgSlideCard
-                            width: imageSlidesList.width
-                            height: cardContentRow.implicitHeight + 16
-                            radius: 6
-                            color: "#1e1e23"
-                            border.color: "#2e2e36"
-                            border.width: 1
-
-                            RowLayout {
-                                id: cardContentRow
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.margins: 8
-                                spacing: 10
-
-                                // Thumbnail with slide index badge
-                                Rectangle {
-                                    Layout.preferredWidth: 112
-                                    Layout.preferredHeight: 63
-                                    Layout.alignment: Qt.AlignTop
-                                    radius: 4
-                                    color: "#0e0e10"
-                                    border.color: "#363640"
-                                    border.width: 1
-                                    clip: true
-
-                                    Image {
-                                        anchors.fill: parent
-                                        anchors.margins: 1
-                                        fillMode: Image.PreserveAspectFit
-                                        asynchronous: true
-                                        sourceSize: Qt.size(224, 126)
-                                        source: modelData.foregroundImage ? AppContext.getImageProviderUrl(modelData.foregroundImage) : ""
-                                    }
-
-                                    Rectangle {
-                                        anchors.left: parent.left
-                                        anchors.top: parent.top
-                                        anchors.margins: 3
-                                        radius: 3
-                                        color: "#cc121216"
-                                        implicitWidth: idxLbl.implicitWidth + 8
-                                        implicitHeight: 16
-                                        Label {
-                                            id: idxLbl
-                                            anchors.centerIn: parent
-                                            text: (modelData.index + 1).toString()
-                                            color: "#ffffff"
-                                            font.pixelSize: 10
-                                            font.bold: true
-                                        }
-                                    }
+                                ScrollBar.vertical: ScrollBar {
+                                    policy: ScrollBar.AsNeeded
                                 }
 
-                                // Filename, actions, and inline overlay text editor
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 4
+                                delegate: Rectangle {
+                                    id: imgSlideCard
+                                    width: imageSlidesList.width
+                                    height: cardContentRow.implicitHeight + 16
+                                    radius: 6
+                                    color: "#1e1e23"
+                                    border.color: "#2e2e36"
+                                    border.width: 1
 
                                     RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
+                                        id: cardContentRow
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.margins: 8
+                                        spacing: 10
 
-                                        Label {
-                                            text: modelData.fileName || "Image Slide"
-                                            color: "#d8d8e2"
-                                            font.pixelSize: 11
-                                            font.bold: true
-                                            elide: Text.ElideMiddle
-                                            Layout.fillWidth: true
-                                        }
+                                        // Thumbnail with slide index badge
+                                        Rectangle {
+                                            Layout.preferredWidth: 112
+                                            Layout.preferredHeight: 63
+                                            Layout.alignment: Qt.AlignTop
+                                            radius: 4
+                                            color: "#0e0e10"
+                                            border.color: "#363640"
+                                            border.width: 1
+                                            clip: true
 
-                                        ToolButton {
-                                            text: "\u25B2"
-                                            font.pixelSize: 9
-                                            implicitWidth: 24; implicitHeight: 24; padding: 0
-                                            enabled: modelData.index > 0
-                                            onClicked: AppContext.lyricsModel.moveImageSlide(modelData.index, modelData.index - 1)
-                                            FohToolTip { visible: parent.hovered; text: "Move Up" }
-                                        }
-                                        ToolButton {
-                                            text: "\u25BC"
-                                            font.pixelSize: 9
-                                            implicitWidth: 24; implicitHeight: 24; padding: 0
-                                            enabled: modelData.index < imageSlidesList.count - 1
-                                            onClicked: AppContext.lyricsModel.moveImageSlide(modelData.index, modelData.index + 1)
-                                            FohToolTip { visible: parent.hovered; text: "Move Down" }
-                                        }
-                                        ToolButton {
-                                            text: "\u21BB"
-                                            font.pixelSize: 12
-                                            implicitWidth: 24; implicitHeight: 24; padding: 0
-                                            onClicked: {
-                                                root.replaceSlideIndex = modelData.index
-                                                slideMediaPickerDialog.open()
+                                            Image {
+                                                anchors.fill: parent
+                                                anchors.margins: 1
+                                                fillMode: Image.PreserveAspectFit
+                                                asynchronous: true
+                                                sourceSize: Qt.size(224, 126)
+                                                source: model.foregroundImage ? AppContext.getImageProviderUrl(model.foregroundImage) : ""
                                             }
-                                            FohToolTip { visible: parent.hovered; text: "Replace Image" }
-                                        }
-                                        ToolButton {
-                                            text: "\u00D7"
-                                            font.pixelSize: 14
-                                            implicitWidth: 24; implicitHeight: 24; padding: 0
-                                            onClicked: AppContext.lyricsModel.removeImageSlide(modelData.index)
-                                            FohToolTip { visible: parent.hovered; text: "Delete Slide" }
-                                        }
-                                    }
 
-                                    TextArea {
-                                        Layout.fillWidth: true
-                                        implicitHeight: Math.max(38, Math.min(84, contentHeight + 12))
-                                        placeholderText: "Optional overlay text (Main Text)..."
-                                        placeholderTextColor: "#626270"
-                                        font.pixelSize: 11
-                                        wrapMode: TextArea.Wrap
-                                        text: modelData.text || ""
-                                        onActiveFocusChanged: {
-                                            if (!activeFocus && text !== (modelData.text || "")) {
-                                                AppContext.lyricsModel.setImageSlideText(modelData.index, text)
+                                            Rectangle {
+                                                anchors.left: parent.left
+                                                anchors.top: parent.top
+                                                anchors.margins: 3
+                                                radius: 3
+                                                color: "#cc121216"
+                                                implicitWidth: idxLbl.implicitWidth + 8
+                                                implicitHeight: 16
+                                                Label {
+                                                    id: idxLbl
+                                                    anchors.centerIn: parent
+                                                    text: (index + 1).toString()
+                                                    color: "#ffffff"
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                }
+                                            }
+                                        }
+
+                                        // Filename, actions, and inline overlay text editor
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 4
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+
+                                                Label {
+                                                    text: model.fileName || "Image Slide"
+                                                    color: "#d8d8e2"
+                                                    font.pixelSize: 11
+                                                    font.bold: true
+                                                    elide: Text.ElideMiddle
+                                                    Layout.fillWidth: true
+                                                }
+
+                                                ToolButton {
+                                                    text: "\u25B2"
+                                                    font.pixelSize: 9
+                                                    implicitWidth: 24; implicitHeight: 24; padding: 0
+                                                    focusPolicy: Qt.NoFocus
+                                                    enabled: index > 0
+                                                    onClicked: {
+                                                        overlayTextEdit.commitNow()
+                                                        AppContext.lyricsModel.moveImageSlide(index, index - 1)
+                                                    }
+                                                    FohToolTip { visible: parent.hovered; text: "Move Up" }
+                                                }
+                                                ToolButton {
+                                                    text: "\u25BC"
+                                                    font.pixelSize: 9
+                                                    implicitWidth: 24; implicitHeight: 24; padding: 0
+                                                    focusPolicy: Qt.NoFocus
+                                                    enabled: index < imageSlidesList.count - 1
+                                                    onClicked: {
+                                                        overlayTextEdit.commitNow()
+                                                        AppContext.lyricsModel.moveImageSlide(index, index + 1)
+                                                    }
+                                                    FohToolTip { visible: parent.hovered; text: "Move Down" }
+                                                }
+                                                ToolButton {
+                                                    text: "\u21BB"
+                                                    font.pixelSize: 12
+                                                    implicitWidth: 24; implicitHeight: 24; padding: 0
+                                                    focusPolicy: Qt.NoFocus
+                                                    onClicked: {
+                                                        overlayTextEdit.commitNow()
+                                                        root.replaceSlideIndex = index
+                                                        slideMediaPickerDialog.open()
+                                                    }
+                                                    FohToolTip { visible: parent.hovered; text: "Replace Image" }
+                                                }
+                                                ToolButton {
+                                                    text: "\u00D7"
+                                                    font.pixelSize: 14
+                                                    implicitWidth: 24; implicitHeight: 24; padding: 0
+                                                    focusPolicy: Qt.NoFocus
+                                                    onClicked: AppContext.lyricsModel.removeImageSlide(index)
+                                                    FohToolTip { visible: parent.hovered; text: "Delete Slide" }
+                                                }
+                                            }
+
+                                            ScrollView {
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: Math.max(38, Math.min(84, overlayTextEdit.contentHeight + 14))
+                                                clip: true
+                                                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                                                TextArea {
+                                                    id: overlayTextEdit
+                                                    placeholderText: "Optional overlay text (Main Text)..."
+                                                    placeholderTextColor: "#626270"
+                                                    font.pixelSize: 11
+                                                    wrapMode: TextArea.Wrap
+                                                    property bool syncingFromModel: false
+                                                    property string modelText: model.text || ""
+
+                                                    function commitNow() {
+                                                        overlayCommitTimer.stop()
+                                                        if (text !== modelText) {
+                                                            AppContext.lyricsModel.setImageSlideText(index, text)
+                                                        }
+                                                    }
+
+                                                    onModelTextChanged: {
+                                                        if (!activeFocus && text !== modelText) {
+                                                            syncingFromModel = true
+                                                            text = modelText
+                                                            syncingFromModel = false
+                                                        }
+                                                    }
+                                                    Component.onCompleted: {
+                                                        syncingFromModel = true
+                                                        text = modelText
+                                                        syncingFromModel = false
+                                                    }
+                                                    onTextChanged: {
+                                                        if (!syncingFromModel && activeFocus) {
+                                                            overlayCommitTimer.restart()
+                                                        }
+                                                    }
+                                                    onActiveFocusChanged: {
+                                                        if (!activeFocus) {
+                                                            commitNow()
+                                                        }
+                                                    }
+                                                    Component.onDestruction: {
+                                                        if (overlayCommitTimer.running) {
+                                                            commitNow()
+                                                        }
+                                                    }
+
+                                                    Timer {
+                                                        id: overlayCommitTimer
+                                                        interval: 250
+                                                        repeat: false
+                                                        onTriggered: overlayTextEdit.commitNow()
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
                             }
                         }
                     }
@@ -1591,11 +1687,19 @@ Item {
                         topPadding: 6
                     }
 
-                    // Audience / Stage preview screen switcher
+                    // Dynamic preview screen switcher (reflects all mapped screens, incl. custom screens)
                     RowLayout {
                         spacing: 3
                         Repeater {
-                            model: ["Audience", "Stage"]
+                            model: {
+                                let mappings = AppContext.lyricsModel.screenLayoutMappings
+                                if (!mappings || mappings.length === 0) return ["Audience", "Stage"]
+                                let names = mappings.map(function(m) { return m.screenName })
+                                if (names.indexOf(root.previewScreen) === -1 && names.length > 0) {
+                                    Qt.callLater(function() { root.previewScreen = names[0] })
+                                }
+                                return names
+                            }
                             delegate: AbstractButton {
                                 id: screenChip
                                 implicitHeight: 24
@@ -1634,6 +1738,10 @@ Item {
                     cacheBuffer: Math.max(200, cellHeight)
                     clip: true
                     model: AppContext.lyricsModel.previewDeckModel
+
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                    }
 
                     delegate: Item {
                         width: previewGrid.cellWidth - 20
@@ -1676,22 +1784,23 @@ Item {
                                 }
                             }
                             
-                            // Slide Preview
+                            // Slide Preview (faithful to assigned screen layout, including Disabled & SlideImage)
                             SlidePreview {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 layoutName: {
                                     let chosen = (model.layouts && model.layouts[root.previewScreen]) ? model.layouts[root.previewScreen] : ""
-                                    if (chosen === "" || chosen === "Disabled" || chosen === "Disabled.fohl") {
+                                    if (chosen === "") {
                                         return root.previewScreen === "Stage" ? "StageDefault" : "Default"
                                     }
+                                    if (chosen === "Disabled.fohl") return "Disabled"
                                     return chosen
                                 }
                                 slideText: model.slideText || ""
                                 nextSlideText: model.nextSlideText || ""
                                 foregroundMedia: model.foregroundMedia || ""
                                 globalBackgroundMedia: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
-                                allowImageFallback: root.previewScreen !== "Stage"
+                                allowImageFallback: false
                                 showBackground: true
                                 renderTimers: false
                                 topRightRadius: 11
@@ -1828,6 +1937,7 @@ Item {
     MediaPickerDialog {
         id: slideMediaPickerDialog
         mediaType: "image"
+        title: root.replaceSlideIndex >= 0 ? "Replace Image Slide" : "Add Image Slide from Library"
         onFileSelected: function(filePath, fileUrl) {
             if (root.replaceSlideIndex >= 0) {
                 AppContext.lyricsModel.replaceImageSlide(root.replaceSlideIndex, filePath)
@@ -1836,6 +1946,7 @@ Item {
                 AppContext.lyricsModel.addImageSlideFromMedia(filePath)
             }
         }
+        onClosed: root.replaceSlideIndex = -1
     }
 
     Dialog {

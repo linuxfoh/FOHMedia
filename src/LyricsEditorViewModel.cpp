@@ -10,9 +10,106 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+ImageSlidesListModel::ImageSlidesListModel(QObject* parent)
+    : QAbstractListModel(parent) {}
+
+int ImageSlidesListModel::rowCount(const QModelIndex& parent) const {
+    if (parent.isValid()) return 0;
+    return static_cast<int>(m_items.size());
+}
+
+QVariant ImageSlidesListModel::data(const QModelIndex& index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) return {};
+    const auto& item = m_items.at(index.row());
+    switch (role) {
+    case IndexRole: return index.row();
+    case ForegroundImageRole: return item.foregroundImage;
+    case FileNameRole: return item.fileName;
+    case TextRole: return item.text;
+    default: return {};
+    }
+}
+
+QHash<int, QByteArray> ImageSlidesListModel::roleNames() const {
+    return {
+        {IndexRole, "slideIndex"},
+        {ForegroundImageRole, "foregroundImage"},
+        {FileNameRole, "fileName"},
+        {TextRole, "text"}
+    };
+}
+
+void ImageSlidesListModel::resetFromSlides(const QList<SlideData>& slides) {
+    beginResetModel();
+    m_items.clear();
+    m_items.reserve(slides.size());
+    for (const auto& s : slides) {
+        m_items.append({
+            s.foregroundImage,
+            QFileInfo(s.foregroundImage).fileName(),
+            s.lines.join(QLatin1Char('\n'))
+        });
+    }
+    endResetModel();
+}
+
+void ImageSlidesListModel::appendSlides(const QList<SlideData>& slides) {
+    if (slides.isEmpty()) return;
+    const int first = static_cast<int>(m_items.size());
+    const int last = first + static_cast<int>(slides.size()) - 1;
+    beginInsertRows(QModelIndex(), first, last);
+    for (const auto& s : slides) {
+        m_items.append({
+            s.foregroundImage,
+            QFileInfo(s.foregroundImage).fileName(),
+            s.lines.join(QLatin1Char('\n'))
+        });
+    }
+    endInsertRows();
+}
+
+void ImageSlidesListModel::replaceSlide(int index, const QString& relPath) {
+    if (index < 0 || index >= m_items.size()) return;
+    m_items[index].foregroundImage = relPath;
+    m_items[index].fileName = QFileInfo(relPath).fileName();
+    const QModelIndex idx = this->index(index, 0);
+    emit dataChanged(idx, idx, {ForegroundImageRole, FileNameRole});
+}
+
+void ImageSlidesListModel::updateSlideText(int index, const QString& text) {
+    if (index < 0 || index >= m_items.size()) return;
+    if (m_items[index].text == text) return;
+    m_items[index].text = text;
+    const QModelIndex idx = this->index(index, 0);
+    emit dataChanged(idx, idx, {TextRole});
+}
+
+void ImageSlidesListModel::moveSlide(int fromIndex, int toIndex) {
+    if (fromIndex < 0 || fromIndex >= m_items.size() ||
+        toIndex < 0 || toIndex >= m_items.size() || fromIndex == toIndex) return;
+    const int destRow = (toIndex > fromIndex) ? (toIndex + 1) : toIndex;
+    beginMoveRows(QModelIndex(), fromIndex, fromIndex, QModelIndex(), destRow);
+    m_items.move(fromIndex, toIndex);
+    endMoveRows();
+    const int lo = qMin(fromIndex, toIndex);
+    const int hi = qMax(fromIndex, toIndex);
+    emit dataChanged(this->index(lo, 0), this->index(hi, 0), {IndexRole});
+}
+
+void ImageSlidesListModel::removeSlide(int index) {
+    if (index < 0 || index >= m_items.size()) return;
+    beginRemoveRows(QModelIndex(), index, index);
+    m_items.removeAt(index);
+    endRemoveRows();
+    if (index < m_items.size()) {
+        emit dataChanged(this->index(index, 0), this->index(static_cast<int>(m_items.size()) - 1, 0), {IndexRole});
+    }
+}
+
 LyricsEditorViewModel::LyricsEditorViewModel(QObject* parent)
     : QObject(parent), m_arrangementModel(new ArrangementViewModel(nullptr, this)),
-      m_previewDeckModel(new SlideDeckViewModel(nullptr, this)) {
+      m_previewDeckModel(new SlideDeckViewModel(nullptr, this)),
+      m_imageSlidesModel(new ImageSlidesListModel(this)) {
     refreshAvailableLayoutsCache();
     newDeck();
     refreshLibrary();
@@ -248,6 +345,7 @@ void LyricsEditorViewModel::newDeck() {
     m_screenLayouts["Stage"] = "StageDefault";
     
     setRawLyricsText("");
+    syncImageSlidesModelFromDeck();
     emit currentTitleChanged();
     emit currentArtistsChanged();
     emit currentCcliChanged();
@@ -256,6 +354,7 @@ void LyricsEditorViewModel::newDeck() {
     emit currentTempoChanged();
     emit currentThemeChanged();
     emit currentDeckChanged();
+    emit currentSourceFileChanged();
     emit availableComponentsChanged();
     emit screenLayoutMappingsChanged();
     emit imageSlidesChanged();
@@ -263,7 +362,7 @@ void LyricsEditorViewModel::newDeck() {
 
 void LyricsEditorViewModel::newImageDeck(const QString& title) {
     Library::ensureDefaultImageLayout();
-    emit availableLayoutsChanged();
+    notifyAvailableLayoutsChanged();
 
     if (m_currentDeck) {
         m_currentDeck->deleteLater();
@@ -284,6 +383,7 @@ void LyricsEditorViewModel::newImageDeck(const QString& title) {
     m_screenLayouts[QStringLiteral("Stage")] = QStringLiteral("StageDefault");
 
     updateRawTextFromDeck();
+    syncImageSlidesModelFromDeck();
     emit currentTitleChanged();
     emit currentArtistsChanged();
     emit currentCcliChanged();
@@ -292,6 +392,7 @@ void LyricsEditorViewModel::newImageDeck(const QString& title) {
     emit currentTempoChanged();
     emit currentThemeChanged();
     emit currentDeckChanged();
+    emit currentSourceFileChanged();
     emit availableComponentsChanged();
     emit screenLayoutMappingsChanged();
     emit imageSlidesChanged();
@@ -348,6 +449,7 @@ void LyricsEditorViewModel::loadFromLibrary(const QString& filename) {
     if (!m_screenLayouts.contains("Stage")) m_screenLayouts["Stage"] = QStringLiteral("StageDefault");
     
     updateRawTextFromDeck();
+    syncImageSlidesModelFromDeck();
     
     emit currentTitleChanged();
     emit currentArtistsChanged();
@@ -357,6 +459,7 @@ void LyricsEditorViewModel::loadFromLibrary(const QString& filename) {
     emit currentTempoChanged();
     emit currentThemeChanged();
     emit currentDeckChanged();
+    emit currentSourceFileChanged();
     emit availableComponentsChanged();
     emit screenLayoutMappingsChanged();
     emit imageSlidesChanged();
@@ -450,8 +553,12 @@ void LyricsEditorViewModel::saveDeck(bool updateFromText) {
         updateDeckFromRawText();
     }
     
+    const QString prevSource = m_currentDeck->sourceFile();
     // Save to disk
     ShowSerializer::saveDeckToFile(m_currentDeck);
+    if (m_currentDeck->sourceFile() != prevSource) {
+        emit currentSourceFileChanged();
+    }
     
     // Refresh library in case it's a new file
     refreshLibrary();
@@ -592,6 +699,7 @@ void LyricsEditorViewModel::updateDeckFromRawText() {
         m_currentDeck->setActiveArrangement(m_currentDeck->defaultArrangementName());
     }
     
+    syncImageSlidesModelFromDeck();
     emit availableComponentsChanged();
     emit imageSlidesChanged();
 }
@@ -662,6 +770,35 @@ void LyricsEditorViewModel::rehighlightLyrics() {
     }
 }
 
+QString LyricsEditorViewModel::activeImageComponentName() const {
+    if (!m_currentDeck) return QStringLiteral("Images");
+    const auto comps = m_currentDeck->components();
+    if (comps.contains(QStringLiteral("Images"))) {
+        return QStringLiteral("Images");
+    }
+    for (const QString& compName : m_currentDeck->componentOrder()) {
+        for (const auto& s : comps.value(compName)) {
+            if (!s.foregroundImage.isEmpty()) return compName;
+        }
+    }
+    for (auto it = comps.constBegin(); it != comps.constEnd(); ++it) {
+        for (const auto& s : it.value()) {
+            if (!s.foregroundImage.isEmpty()) return it.key();
+        }
+    }
+    return QStringLiteral("Images");
+}
+
+void LyricsEditorViewModel::syncImageSlidesModelFromDeck() {
+    if (!m_imageSlidesModel) return;
+    if (!m_currentDeck) {
+        m_imageSlidesModel->resetFromSlides({});
+        return;
+    }
+    const QString compName = activeImageComponentName();
+    m_imageSlidesModel->resetFromSlides(m_currentDeck->components().value(compName));
+}
+
 bool LyricsEditorViewModel::isCurrentDeckImageDeck() const {
     if (!m_currentDeck) return false;
     const auto comps = m_currentDeck->components();
@@ -674,11 +811,24 @@ bool LyricsEditorViewModel::isCurrentDeckImageDeck() const {
     return false;
 }
 
+QObject* LyricsEditorViewModel::imageSlidesModel() const {
+    return m_imageSlidesModel;
+}
+
+int LyricsEditorViewModel::imageSlideCount() const {
+    return m_imageSlidesModel ? m_imageSlidesModel->rowCount() : 0;
+}
+
+QString LyricsEditorViewModel::currentSourceFile() const {
+    return m_currentDeck ? QFileInfo(m_currentDeck->sourceFile()).fileName() : QString();
+}
+
 QVariantList LyricsEditorViewModel::imageSlides() const {
     QVariantList result;
     if (!m_currentDeck) return result;
-    const auto comps = m_currentDeck->components();
-    const QList<SlideData> slides = comps.value(QStringLiteral("Images"));
+    const QString compName = activeImageComponentName();
+    const QList<SlideData> slides = m_currentDeck->components().value(compName);
+    result.reserve(slides.size());
     for (int i = 0; i < slides.size(); ++i) {
         const auto& s = slides.at(i);
         QVariantMap m;
@@ -713,11 +863,13 @@ QString LyricsEditorViewModel::importMediaFileForDeck(const QString& filePathOrU
     const QString canonicalSrc = srcInfo.canonicalFilePath();
     if (!canonicalMedia.isEmpty() && !canonicalSrc.isEmpty() &&
         canonicalSrc.startsWith(canonicalMedia + QLatin1Char('/'))) {
-        return mediaDir.relativeFilePath(canonicalSrc);
+        return QDir(canonicalMedia).relativeFilePath(canonicalSrc);
     }
 
+    static const QRegularExpression kNonAlnumSpaceDash(QStringLiteral("[^a-zA-Z0-9 -]"));
     QString safeDeckName = m_currentDeck->name();
-    safeDeckName.replace(QRegularExpression(QStringLiteral("[^a-zA-Z0-9 -]")), QString());
+    safeDeckName.replace(kNonAlnumSpaceDash, QString());
+    safeDeckName = safeDeckName.trimmed();
     if (safeDeckName.isEmpty()) safeDeckName = QStringLiteral("Deck");
     const QString destDirStr = Library::mediaDir() + QLatin1Char('/') + safeDeckName;
     QDir destDir(destDirStr);
@@ -732,7 +884,7 @@ QString LyricsEditorViewModel::importMediaFileForDeck(const QString& filePathOrU
 
 void LyricsEditorViewModel::ensureImagesComponentReady() {
     if (!m_currentDeck) return;
-    const QString compName = QStringLiteral("Images");
+    const QString compName = activeImageComponentName();
     QStringList order = m_currentDeck->componentOrder();
     if (!order.contains(compName)) {
         order.append(compName);
@@ -758,10 +910,10 @@ void LyricsEditorViewModel::addImageSlidesFromUrls(const QVariantList& fileUrls)
     if (!m_currentDeck || fileUrls.isEmpty()) return;
 
     auto comps = m_currentDeck->components();
-    const QString compName = QStringLiteral("Images");
+    const QString compName = activeImageComponentName();
     QList<SlideData> compSlides = comps.value(compName);
+    QList<SlideData> appended;
 
-    bool added = false;
     for (const QVariant& v : fileUrls) {
         QString srcStr = v.typeId() == QMetaType::QUrl ? v.toUrl().toLocalFile() : v.toString();
         const QString relPath = importMediaFileForDeck(srcStr);
@@ -772,13 +924,16 @@ void LyricsEditorViewModel::addImageSlidesFromUrls(const QVariantList& fileUrls)
         data.layouts = m_screenLayouts;
         data.foregroundImage = relPath;
         compSlides.append(data);
-        added = true;
+        appended.append(data);
     }
 
-    if (!added) return;
+    if (appended.isEmpty()) return;
     comps[compName] = compSlides;
     ensureImagesComponentReady();
     m_currentDeck->setComponents(comps);
+    if (m_imageSlidesModel) {
+        m_imageSlidesModel->appendSlides(appended);
+    }
     updateRawTextFromDeck();
     emit availableComponentsChanged();
     emit imageSlidesChanged();
@@ -791,7 +946,7 @@ void LyricsEditorViewModel::addImageSlideFromMedia(const QString& filePathOrUrl)
 void LyricsEditorViewModel::replaceImageSlide(int index, const QString& filePathOrUrl) {
     if (!m_currentDeck) return;
     auto comps = m_currentDeck->components();
-    const QString compName = QStringLiteral("Images");
+    const QString compName = activeImageComponentName();
     QList<SlideData> compSlides = comps.value(compName);
     if (index < 0 || index >= compSlides.size()) return;
 
@@ -801,13 +956,16 @@ void LyricsEditorViewModel::replaceImageSlide(int index, const QString& filePath
     compSlides[index].foregroundImage = relPath;
     comps[compName] = compSlides;
     m_currentDeck->setComponents(comps);
+    if (m_imageSlidesModel) {
+        m_imageSlidesModel->replaceSlide(index, relPath);
+    }
     emit imageSlidesChanged();
 }
 
 void LyricsEditorViewModel::setImageSlideText(int index, const QString& text) {
     if (!m_currentDeck) return;
     auto comps = m_currentDeck->components();
-    const QString compName = QStringLiteral("Images");
+    const QString compName = activeImageComponentName();
     QList<SlideData> compSlides = comps.value(compName);
     if (index < 0 || index >= compSlides.size()) return;
 
@@ -816,6 +974,9 @@ void LyricsEditorViewModel::setImageSlideText(int index, const QString& text) {
     compSlides[index].lines = newLines;
     comps[compName] = compSlides;
     m_currentDeck->setComponents(comps);
+    if (m_imageSlidesModel) {
+        m_imageSlidesModel->updateSlideText(index, text);
+    }
     updateRawTextFromDeck();
     emit imageSlidesChanged();
 }
@@ -823,7 +984,7 @@ void LyricsEditorViewModel::setImageSlideText(int index, const QString& text) {
 void LyricsEditorViewModel::moveImageSlide(int fromIndex, int toIndex) {
     if (!m_currentDeck) return;
     auto comps = m_currentDeck->components();
-    const QString compName = QStringLiteral("Images");
+    const QString compName = activeImageComponentName();
     QList<SlideData> compSlides = comps.value(compName);
     if (fromIndex < 0 || fromIndex >= compSlides.size() ||
         toIndex < 0 || toIndex >= compSlides.size() || fromIndex == toIndex) return;
@@ -831,6 +992,9 @@ void LyricsEditorViewModel::moveImageSlide(int fromIndex, int toIndex) {
     compSlides.move(fromIndex, toIndex);
     comps[compName] = compSlides;
     m_currentDeck->setComponents(comps);
+    if (m_imageSlidesModel) {
+        m_imageSlidesModel->moveSlide(fromIndex, toIndex);
+    }
     updateRawTextFromDeck();
     emit imageSlidesChanged();
 }
@@ -838,13 +1002,16 @@ void LyricsEditorViewModel::moveImageSlide(int fromIndex, int toIndex) {
 void LyricsEditorViewModel::removeImageSlide(int index) {
     if (!m_currentDeck) return;
     auto comps = m_currentDeck->components();
-    const QString compName = QStringLiteral("Images");
+    const QString compName = activeImageComponentName();
     QList<SlideData> compSlides = comps.value(compName);
     if (index < 0 || index >= compSlides.size()) return;
 
     compSlides.removeAt(index);
     comps[compName] = compSlides;
     m_currentDeck->setComponents(comps);
+    if (m_imageSlidesModel) {
+        m_imageSlidesModel->removeSlide(index);
+    }
     updateRawTextFromDeck();
     emit imageSlidesChanged();
 }

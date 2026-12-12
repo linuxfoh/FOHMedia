@@ -1,6 +1,7 @@
 #include <QtQml/qqmlregistration.h>
 #pragma once
 
+#include <QAbstractListModel>
 #include <QObject>
 #include <QPointer>
 #include <QQuickTextDocument>
@@ -11,6 +12,39 @@
 #include "SlideDeckViewModel.h"
 #include "LyricsSyntaxHighlighter.h"
 #include <QQmlEngine>
+
+class ImageSlidesListModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        IndexRole = Qt::UserRole + 1,
+        ForegroundImageRole,
+        FileNameRole,
+        TextRole
+    };
+
+    struct Item {
+        QString foregroundImage;
+        QString fileName;
+        QString text;
+    };
+
+    explicit ImageSlidesListModel(QObject* parent = nullptr);
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    void resetFromSlides(const QList<SlideData>& slides);
+    void appendSlides(const QList<SlideData>& slides);
+    void replaceSlide(int index, const QString& relPath);
+    void updateSlideText(int index, const QString& text);
+    void moveSlide(int fromIndex, int toIndex);
+    void removeSlide(int index);
+
+private:
+    QList<Item> m_items;
+};
 
 class LyricsEditorViewModel : public QObject {
     Q_OBJECT
@@ -33,6 +67,9 @@ class LyricsEditorViewModel : public QObject {
     Q_PROPERTY(QObject* previewDeckModel READ previewDeckModel CONSTANT)
     Q_PROPERTY(bool isCurrentDeckImageDeck READ isCurrentDeckImageDeck NOTIFY imageSlidesChanged)
     Q_PROPERTY(QVariantList imageSlides READ imageSlides NOTIFY imageSlidesChanged)
+    Q_PROPERTY(QObject* imageSlidesModel READ imageSlidesModel CONSTANT)
+    Q_PROPERTY(int imageSlideCount READ imageSlideCount NOTIFY imageSlidesChanged)
+    Q_PROPERTY(QString currentSourceFile READ currentSourceFile NOTIFY currentSourceFileChanged)
 
 public:
     explicit LyricsEditorViewModel(QObject* parent = nullptr);
@@ -88,6 +125,9 @@ public:
 
     bool isCurrentDeckImageDeck() const;
     QVariantList imageSlides() const;
+    QObject* imageSlidesModel() const;
+    int imageSlideCount() const;
+    QString currentSourceFile() const;
     Q_INVOKABLE void addImageSlidesFromUrls(const QVariantList& fileUrls);
     Q_INVOKABLE void addImageSlideFromMedia(const QString& filePathOrUrl);
     Q_INVOKABLE void replaceImageSlide(int index, const QString& filePathOrUrl);
@@ -123,17 +163,21 @@ signals:
     void screenLayoutMappingsChanged();
     void availableLayoutsChanged();
     void imageSlidesChanged();
+    void currentSourceFileChanged();
     void deckSaved(const QString& sourceFile);
 
 private:
     void updateRawTextFromDeck();
     void refreshAvailableLayoutsCache();
+    void syncImageSlidesModelFromDeck();
+    QString activeImageComponentName() const;
     QString importMediaFileForDeck(const QString& filePathOrUrl) const;
     void ensureImagesComponentReady();
 
     SlideDeck* m_currentDeck = nullptr;
     QObject* m_arrangementModel = nullptr;
     SlideDeckViewModel* m_previewDeckModel = nullptr;
+    ImageSlidesListModel* m_imageSlidesModel = nullptr;
     QString m_rawLyricsText;
     QMap<QString, QString> m_screenLayouts;
     QVariantList m_libraryFiles;

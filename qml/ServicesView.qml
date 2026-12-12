@@ -202,6 +202,13 @@ SplitView {
             if (AppContext.slideDeckModel.deck) AppContext.slideDeckModel.saveDeck();
         }
     }
+
+    Component.onDestruction: {
+        if (autoSaveTimer.running) {
+            autoSaveTimer.stop()
+            if (AppContext.slideDeckModel.deck) AppContext.slideDeckModel.saveDeck()
+        }
+    }
     
     function triggerAutoSave() {
         autoSaveTimer.restart();
@@ -735,8 +742,8 @@ SplitView {
 
                 onOpened: {
                     deckFilter = "all"
-                    lyricsSearchInput.text = ""
                     allDecks = AppContext.showModel.getAvailableDecks()
+                    lyricsSearchInput.text = ""
                     filterDecks()
                     loadLyricsList.currentIndex = -1
                     Qt.callLater(function() {
@@ -813,24 +820,32 @@ SplitView {
                         Keys.onUpPressed: (event) => {
                             if (loadLyricsList.currentIndex > 0) loadLyricsList.currentIndex--
                             else if (loadLyricsList.currentIndex === -1 && loadLyricsList.count > 0) loadLyricsList.currentIndex = loadLyricsList.count - 1
+                            if (loadLyricsList.currentIndex >= 0) loadLyricsList.positionViewAtIndex(loadLyricsList.currentIndex, ListView.Contain)
                             event.accepted = true
                         }
                         Keys.onDownPressed: (event) => {
                             if (loadLyricsList.currentIndex < loadLyricsList.count - 1) loadLyricsList.currentIndex++
                             else if (loadLyricsList.currentIndex === -1 && loadLyricsList.count > 0) loadLyricsList.currentIndex = 0
+                            if (loadLyricsList.currentIndex >= 0) loadLyricsList.positionViewAtIndex(loadLyricsList.currentIndex, ListView.Contain)
                             event.accepted = true
                         }
-                        Keys.onReturnPressed: (event) => {
+                        function _activateSelectedDeck() {
                             let targetData = null;
                             if (loadLyricsList.currentIndex >= 0 && loadLyricsList.currentIndex < loadLyricsList.count) {
                                 targetData = loadLyricsDialog.filteredDecks[loadLyricsList.currentIndex];
                             } else if (loadLyricsList.count === 1) {
                                 targetData = loadLyricsDialog.filteredDecks[0];
                             }
-                            
                             if (targetData) {
                                 AppContext.showModel.addDeck(targetData.path)
                             }
+                        }
+                        Keys.onReturnPressed: (event) => {
+                            _activateSelectedDeck()
+                            event.accepted = true
+                        }
+                        Keys.onEnterPressed: (event) => {
+                            _activateSelectedDeck()
                             event.accepted = true
                         }
                     }

@@ -10,7 +10,7 @@ Rectangle {
     default property alias content: bodyLayout.data
 
     Layout.fillWidth: true
-    implicitHeight: outerColumn.implicitHeight
+    implicitHeight: outerColumn.implicitHeight + 2
     radius: 6
     color: "#222226"
     border.color: "#303036"
@@ -18,15 +18,20 @@ Rectangle {
 
     ColumnLayout {
         id: outerColumn
+        anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.margins: 1
         spacing: 0
 
         // Collapsible header bar
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 32
-            radius: 6
+            topLeftRadius: 5
+            topRightRadius: 5
+            bottomLeftRadius: sectionRoot.expanded ? 0 : 5
+            bottomRightRadius: sectionRoot.expanded ? 0 : 5
             color: headerHover.containsMouse ? "#2a2a30" : "transparent"
 
             RowLayout {

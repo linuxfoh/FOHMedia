@@ -873,6 +873,7 @@ void ShowViewModel::removeShow(const QString& filePath) {
 
 void ShowViewModel::reloadDeck(const QString& sourceFile) {
     const QString targetFileName = QFileInfo(sourceFile).fileName();
+    if (targetFileName.isEmpty()) return;
     QString fullPath = QDir(Library::slidedecksDir()).absoluteFilePath(targetFileName);
     
     for (Show* s : m_shows) {

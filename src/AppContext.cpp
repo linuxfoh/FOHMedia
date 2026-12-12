@@ -227,9 +227,7 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     // Connect layout edits to clear the DisplayEngine cache and live-update Chromecast layouts
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::activeLayoutChanged, m_displayEngine, &DisplayEngine::clearLayoutCache);
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutSaved, m_displayEngine, &DisplayEngine::onLayoutSaved);
-    QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutSaved, m_lyricsModel, [this](const QString&) {
-        m_lyricsModel->notifyAvailableLayoutsChanged();
-    });
+    QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutsListChanged, m_lyricsModel, &LyricsEditorViewModel::notifyAvailableLayoutsChanged);
     QObject::connect(m_showModel, &ShowViewModel::layoutLibraryChanged, m_layoutEditorModel, &LayoutEditorViewModel::refreshLayouts);
     QObject::connect(m_showModel, &ShowViewModel::layoutLibraryChanged, m_lyricsModel, &LyricsEditorViewModel::notifyAvailableLayoutsChanged);
     QObject::connect(m_showModel, &ShowViewModel::deckLibraryChanged, m_lyricsModel, &LyricsEditorViewModel::refreshLibrary);

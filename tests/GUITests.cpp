@@ -64,9 +64,24 @@
 class GUITests : public QObject {
     Q_OBJECT
 
+    QTemporaryDir m_isolatedConfigDir;
+
 private slots:
-    void initTestCase() {}
-    void cleanupTestCase() {}
+    void initTestCase() {
+        // Isolate all test reads/writes from the user's live config/library directory
+#if defined(Q_OS_LINUX)
+        QVERIFY(m_isolatedConfigDir.isValid());
+        qputenv("XDG_CONFIG_HOME", m_isolatedConfigDir.path().toUtf8());
+#else
+        QStandardPaths::setTestModeEnabled(true);
+#endif
+        Library::ensureDirectories();
+    }
+    void cleanupTestCase() {
+#if !defined(Q_OS_LINUX)
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).removeRecursively();
+#endif
+    }
     void init() {}
     void cleanup() {}
 
@@ -3005,6 +3020,238 @@ private slots:
         QVERIFY(foundAsImageDeck);
 
         vm.removeLibraryItem(QDir(Library::slidedecksDir()).filePath(savedFile));
+    }
+
+    void testLayoutEditorViewModelHardeningAndZOrderConsistency() {
+        LayoutEditorViewModel vm;
+        const QString rawName = QStringLiteral("../Evil:Name_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        vm.createNewLayout(rawName, QStringLiteral("Stage"));
+        QVERIFY(vm.hasActiveLayout());
+        const auto cleanup = qScopeGuard([&]() {
+            if (vm.hasActiveLayout()) {
+                vm.removeActiveLayout();
+            }
+        });
+
+        // Filename must be sanitized with no traversal characters
+        QVERIFY(!vm.layoutName().contains('/'));
+        QVERIFY(!vm.layoutName().contains(".."));
+        QVERIFY(!vm.layoutName().contains(':'));
+
+        // setCanvasSize pushes a single undo step (1 undo restores 1920x1080)
+        QCOMPARE(vm.canvasWidth(), 1920);
+        QCOMPARE(vm.canvasHeight(), 1080);
+        vm.setCanvasSize(3840, 2160);
+        QCOMPARE(vm.canvasWidth(), 3840);
+        QCOMPARE(vm.canvasHeight(), 2160);
+        vm.undo();
+        QCOMPARE(vm.canvasWidth(), 1920);
+        QCOMPARE(vm.canvasHeight(), 1080);
+        QCOMPARE(vm.canRedo(), true);
+
+        // No-op boundary z-order actions must NOT wipe the redo stack
+        const QString topId = vm.layers().first().toMap()["id"].toString();
+        const QString bottomId = vm.layers().last().toMap()["id"].toString();
+        vm.moveLayerUp(topId);
+        vm.bringToFront(topId);
+        vm.moveLayerDown(bottomId);
+        vm.sendToBack(bottomId);
+        QCOMPARE(vm.canRedo(), true);
+
+        // Undo clears dangling selectedElementId when undoing an added element
+        vm.setHasSlideImage(true);
+        vm.setSelectedElementId(QStringLiteral("slideImage"));
+        QCOMPARE(vm.selectedElementId(), QString("slideImage"));
+        vm.undo();
+        QCOMPARE(vm.hasSlideImage(), false);
+        QCOMPARE(vm.selectedElementId(), QString());
+
+        // Locked elements cannot be deleted via removeElement
+        vm.setElementLocked(QStringLiteral("mainText"), true);
+        vm.removeElement(QStringLiteral("mainText"));
+        QCOMPARE(vm.hasMainText(), true);
+        vm.setElementLocked(QStringLiteral("mainText"), false);
+
+        // Safe rename preserves layout and updates name
+        const QString renamed = QStringLiteral("__TestRenamed_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        vm.renameActiveLayout(renamed);
+        QVERIFY(vm.hasActiveLayout());
+        QCOMPARE(vm.layoutName(), renamed);
+    }
+
+    void testLyricsEditorSparseOverlayTextAndEmptyImageDeckReload() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString img1 = tempDir.filePath(QStringLiteral("a.png"));
+        const QString img2 = tempDir.filePath(QStringLiteral("b.png"));
+        const QString img3 = tempDir.filePath(QStringLiteral("c.png"));
+        QImage pix(64, 36, QImage::Format_RGB32);
+        pix.fill(Qt::red);   QVERIFY(pix.save(img1, "PNG"));
+        pix.fill(Qt::green); QVERIFY(pix.save(img2, "PNG"));
+        pix.fill(Qt::blue);  QVERIFY(pix.save(img3, "PNG"));
+
+        const QString deckName = QStringLiteral("__TestSparseImg_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        LyricsEditorViewModel vm;
+        vm.newImageDeck(deckName);
+
+        // 1. Save empty image deck & reload: Audience must retain ImageDefault
+        vm.saveDeck(false);
+        const QString savedFile = vm.currentDeck()->sourceFile();
+        QVERIFY(!savedFile.isEmpty());
+        const auto cleanup = qScopeGuard([&]() {
+            vm.removeLibraryItem(QDir(Library::slidedecksDir()).filePath(savedFile));
+        });
+
+        vm.loadFromLibrary(savedFile);
+        QString audLayout;
+        for (const QVariant& entry : vm.screenLayoutMappings()) {
+            const QVariantMap m = entry.toMap();
+            if (m["screenName"].toString() == "Audience") {
+                audLayout = m["layoutFile"].toString();
+            }
+        }
+        QCOMPARE(audLayout, QString("ImageDefault"));
+
+        // 2. Add 3 slides, set sparse overlay text only on slide 1, verify granular model update (no reset)
+        auto* slidesModel = qobject_cast<QAbstractItemModel*>(vm.imageSlidesModel());
+        QVERIFY(slidesModel != nullptr);
+        vm.addImageSlidesFromUrls({QUrl::fromLocalFile(img1), QUrl::fromLocalFile(img2), QUrl::fromLocalFile(img3)});
+        QCOMPARE(vm.imageSlideCount(), 3);
+        QCOMPARE(slidesModel->rowCount(), 3);
+
+        int resets = 0;
+        int dataChanges = 0;
+        QObject::connect(slidesModel, &QAbstractItemModel::modelReset, [&]() { ++resets; });
+        QObject::connect(slidesModel, &QAbstractItemModel::dataChanged, [&]() { ++dataChanges; });
+
+        vm.setImageSlideText(1, QStringLiteral("Middle Only"));
+        QCOMPARE(resets, 0);
+        QVERIFY(dataChanges >= 1);
+
+        // 3. saveDeck(true) must NOT shift/duplicate overlay text or inject a bogus "Default" arrangement
+        vm.saveDeck(true);
+        const QString fullPath = QDir(Library::slidedecksDir()).filePath(savedFile);
+        std::unique_ptr<SlideDeck> reloaded(ShowSerializer::loadFohdFile(fullPath, static_cast<QObject*>(nullptr)));
+        QVERIFY(reloaded != nullptr);
+        QCOMPARE(reloaded->arrangementCount(), 1);
+        QCOMPARE(reloaded->arrangementAt(0)->name(), QString("Master"));
+
+        const auto slides = reloaded->components().value(QStringLiteral("Images"));
+        QCOMPARE(slides.size(), 3);
+        QCOMPARE(slides[0].lines.join('\n'), QString(""));
+        QCOMPARE(slides[1].lines.join('\n'), QString("Middle Only"));
+        QCOMPARE(slides[2].lines.join('\n'), QString(""));
+
+        // 4. Verify removeLibraryItem cleans up the copied media directory on disk
+        QString safeDeckName = deckName;
+        safeDeckName.replace(QRegularExpression(QStringLiteral("[^a-zA-Z0-9 -]")), QString());
+        const QDir deckMediaDir(QDir(Library::mediaDir()).filePath(safeDeckName.trimmed()));
+        QVERIFY(deckMediaDir.exists());
+        vm.removeLibraryItem(fullPath);
+        QVERIFY(!deckMediaDir.exists());
+    }
+
+    void testStageProtocolOpaquePngAndWebStageMediaHardening() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        // 1. Opaque ARGB32 PNG should encode compactly as JPEG; translucent PNG stays PNG
+        const QString opaquePath = tempDir.filePath(QStringLiteral("opaque.png"));
+        QImage opaqueImg(128, 72, QImage::Format_ARGB32);
+        opaqueImg.fill(QColor(40, 120, 200, 255));
+        QVERIFY(opaqueImg.save(opaquePath, "PNG"));
+
+        const QList<QByteArray> opaqueChunks = StageProtocol::buildMediaChunkPayloads(QStringLiteral("opaque.png"), opaquePath, 1280);
+        QVERIFY(!opaqueChunks.isEmpty());
+        QCOMPARE(QJsonDocument::fromJson(opaqueChunks.first()).object()["mimeType"].toString(), QString("image/jpeg"));
+
+        const QString alphaPath = tempDir.filePath(QStringLiteral("alpha.png"));
+        QImage alphaImg(128, 72, QImage::Format_ARGB32);
+        alphaImg.fill(QColor(40, 120, 200, 128));
+        QVERIFY(alphaImg.save(alphaPath, "PNG"));
+
+        const QList<QByteArray> alphaChunks = StageProtocol::buildMediaChunkPayloads(QStringLiteral("alpha.png"), alphaPath, 1280);
+        QVERIFY(!alphaChunks.isEmpty());
+        QCOMPARE(QJsonDocument::fromJson(alphaChunks.first()).object()["mimeType"].toString(), QString("image/png"));
+
+        // 2. WebStageServer /media/ hardening & streaming (Wait...png, ETag 304, traversal 403, dir.png 404)
+        Library::ensureDirectories();
+        const QString mediaBase = Library::mediaDir();
+        const QString dotsFile = QDir(mediaBase).filePath(QStringLiteral("Wait...test.png"));
+        const QString fakeDir = QDir(mediaBase).filePath(QStringLiteral("FakeDir.png"));
+        QVERIFY(opaqueImg.save(dotsFile, "PNG"));
+        QDir().mkpath(fakeDir);
+        const auto cleanup = qScopeGuard([&]() {
+            QFile::remove(dotsFile);
+            QDir(fakeDir).removeRecursively();
+        });
+
+        WebStageServer server;
+        QVERIFY(server.start(0));
+        const quint16 port = static_cast<quint16>(server.port());
+
+        auto httpGet = [&](const QByteArray& rawReq) -> QByteArray {
+            QTcpSocket sock;
+            sock.connectToHost(QHostAddress::LocalHost, port);
+            if (!sock.waitForConnected(2000)) return {};
+            sock.write(rawReq);
+            sock.flush();
+            QByteArray resp;
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 2000) {
+                QCoreApplication::processEvents();
+                if (sock.waitForReadyRead(20)) {
+                    resp.append(sock.readAll());
+                }
+                if (sock.state() == QAbstractSocket::UnconnectedState) {
+                    resp.append(sock.readAll());
+                    break;
+                }
+            }
+            return resp;
+        };
+
+        // Filename with "..." must succeed (200 OK) with nosniff + no-cache + ETag
+        const QByteArray r1 = httpGet("GET /media/Wait...test.png HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        QVERIFY(r1.startsWith("HTTP/1.1 200 OK\r\n"));
+        QVERIFY(r1.contains("Cache-Control: no-cache\r\n"));
+        QVERIFY(r1.contains("X-Content-Type-Options: nosniff\r\n"));
+        const qsizetype etagIdx = r1.indexOf("ETag: ");
+        QVERIFY(etagIdx > 0);
+        const qsizetype etagEnd = r1.indexOf("\r\n", etagIdx);
+        const QByteArray etagVal = r1.mid(etagIdx + 6, etagEnd - (etagIdx + 6));
+        const qsizetype bodyStart = r1.indexOf("\r\n\r\n");
+        QVERIFY(bodyStart > 0);
+        QCOMPARE(r1.mid(bodyStart + 4).size(), QFileInfo(dotsFile).size());
+
+        // Matching ETag returns 304 Not Modified
+        const QByteArray r304 = httpGet("GET /media/Wait...test.png HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: " + etagVal + "\r\n\r\n");
+        QVERIFY(r304.startsWith("HTTP/1.1 304 Not Modified\r\n"));
+
+        // Path traversal segment returns 403
+        const QByteArray r403 = httpGet("GET /media/../settings.json HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        QVERIFY(r403.startsWith("HTTP/1.1 403 Forbidden\r\n"));
+
+        // Directory named *.png must return 404 (never hang)
+        const QByteArray rDir = httpGet("GET /media/FakeDir.png HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        QVERIFY(rDir.startsWith("HTTP/1.1 404 Not Found\r\n"));
+
+        // 3. MediaImageProvider scaled decode & fill/ expanding mode
+        MediaImageProvider provider;
+        QImage wideImg(600, 200, QImage::Format_RGB32);
+        wideImg.fill(Qt::darkCyan);
+        const QString widePath = tempDir.filePath(QStringLiteral("wide.png"));
+        QVERIFY(wideImg.save(widePath, "PNG"));
+
+        const QString encodedPath = QString::fromLatin1(QUrl::toPercentEncoding(widePath));
+        QSize origSize;
+        const QImage fitThumb = provider.requestImage(encodedPath, &origSize, QSize(120, 120));
+        QCOMPARE(origSize, QSize(600, 200));
+        QCOMPARE(fitThumb.size(), QSize(120, 40));
+
+        const QImage fillThumb = provider.requestImage(QStringLiteral("fill/") + encodedPath, &origSize, QSize(120, 120));
+        QCOMPARE(fillThumb.size(), QSize(360, 120));
     }
 };
 
