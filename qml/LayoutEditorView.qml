@@ -204,7 +204,7 @@ Item {
                 text: swBtn.labelText !== "" ? swBtn.labelText : root.colorHexLabel(swBtn.swatchColor)
                 color: "#e2e2ea"
                 font.pixelSize: 11
-                font.family: "Menlo, Monaco, Consolas, monospace"
+                font.family: AppContext.fixedFontFamily
                 Layout.fillWidth: true
             }
             Label {

@@ -37,6 +37,7 @@ void SettingsManager::applyDefaults() {
     m_arrangementPrefix = "<YYYY>-<MM>-<DD> <LEADER-NAME>";
     m_leaderNames.clear();
     m_servicesZoom = 1.0;
+    m_slideDecksZoom = 0.75;
     m_chromecastAppId = QStringLiteral("059248BC");
     m_chromecastStopOnEnd = true;
     m_webDisplayPort = 8090;
@@ -94,6 +95,9 @@ void SettingsManager::loadSettings() {
         }
         if (root.contains("servicesZoom") && root["servicesZoom"].isDouble()) {
             setServicesZoom(root["servicesZoom"].toDouble(1.0));
+        }
+        if (root.contains("slideDecksZoom") && root["slideDecksZoom"].isDouble()) {
+            setSlideDecksZoom(root["slideDecksZoom"].toDouble(0.75));
         }
         if (root.contains("chromecastAppId")) {
             const QString loadedId = root["chromecastAppId"].toString().trimmed();
@@ -183,6 +187,7 @@ void SettingsManager::saveSettings() {
     root["hidePointer"] = m_hidePointer;
     root["arrangementPrefix"] = m_arrangementPrefix;
     root["servicesZoom"] = m_servicesZoom;
+    root["slideDecksZoom"] = m_slideDecksZoom;
     root["chromecastAppId"] = m_chromecastAppId;
     root["chromecastStopOnEnd"] = m_chromecastStopOnEnd;
     root["webDisplayPort"] = m_webDisplayPort;
@@ -392,6 +397,15 @@ void SettingsManager::setServicesZoom(double zoom) {
     if (!qFuzzyCompare(m_servicesZoom, clamped)) {
         m_servicesZoom = clamped;
         emit servicesZoomChanged();
+        saveSettings();
+    }
+}
+
+void SettingsManager::setSlideDecksZoom(double zoom) {
+    const double clamped = qBound(0.5, zoom, 2.5);
+    if (!qFuzzyCompare(m_slideDecksZoom, clamped)) {
+        m_slideDecksZoom = clamped;
+        emit slideDecksZoomChanged();
         saveSettings();
     }
 }

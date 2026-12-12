@@ -1749,10 +1749,14 @@ Item {
                     }
                     Slider {
                         id: zoomSlider
+                        focusPolicy: Qt.NoFocus
                         Layout.preferredWidth: 200
                         from: 0.5
                         to: 2.5
-                        value: 0.75 // Base size multiplier as requested
+                        value: AppContext.settingsManager.slideDecksZoom
+                        onMoved: {
+                            AppContext.settingsManager.slideDecksZoom = value
+                        }
                     }
                     Label {
                         text: Math.round(zoomSlider.value * 100) + "%"

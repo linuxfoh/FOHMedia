@@ -650,6 +650,13 @@ QVariantList ShowViewModel::getAvailableDecks() const {
         QVariantMap map;
         map["title"] = pair.first;
         map["path"] = pair.second;
+        bool isImg = false;
+        QFile f(pair.second);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray bytes = f.readAll();
+            isImg = bytes.contains("\"foreground_image\"") || bytes.contains("\"Images\":");
+        }
+        map["isImageDeck"] = isImg;
         list.append(map);
     }
     return list;

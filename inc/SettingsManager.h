@@ -22,6 +22,7 @@ class SettingsManager : public QObject {
     Q_PROPERTY(QString arrangementPrefix READ arrangementPrefix WRITE setArrangementPrefix NOTIFY arrangementPrefixChanged)
     Q_PROPERTY(QStringList leaderNames READ leaderNames WRITE setLeaderNames NOTIFY leaderNamesChanged)
     Q_PROPERTY(double servicesZoom READ servicesZoom WRITE setServicesZoom NOTIFY servicesZoomChanged)
+    Q_PROPERTY(double slideDecksZoom READ slideDecksZoom WRITE setSlideDecksZoom NOTIFY slideDecksZoomChanged)
     Q_PROPERTY(QString chromecastAppId READ chromecastAppId WRITE setChromecastAppId NOTIFY chromecastAppIdChanged)
     Q_PROPERTY(bool chromecastStopOnEnd READ chromecastStopOnEnd WRITE setChromecastStopOnEnd NOTIFY chromecastStopOnEndChanged)
     Q_PROPERTY(int webDisplayPort READ webDisplayPort WRITE setWebDisplayPort NOTIFY webDisplayPortChanged)
@@ -94,6 +95,9 @@ public:
 
     double servicesZoom() const { return m_servicesZoom; }
     void setServicesZoom(double zoom);
+
+    double slideDecksZoom() const { return m_slideDecksZoom; }
+    void setSlideDecksZoom(double zoom);
 
     QString chromecastAppId() const { return m_chromecastAppId; }
     void setChromecastAppId(const QString& appId);
@@ -174,6 +178,7 @@ signals:
     void arrangementPrefixChanged();
     void leaderNamesChanged();
     void servicesZoomChanged();
+    void slideDecksZoomChanged();
     void chromecastAppIdChanged();
     void chromecastStopOnEndChanged();
     void webDisplayPortChanged();
@@ -199,6 +204,7 @@ private:
     QString m_arrangementPrefix;
     QStringList m_leaderNames;
     double m_servicesZoom = 1.0;
+    double m_slideDecksZoom = 0.75;
     QString m_chromecastAppId = QStringLiteral("059248BC");
     bool m_chromecastStopOnEnd = true;
     int m_webDisplayPort = 8090;

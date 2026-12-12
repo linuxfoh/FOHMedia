@@ -211,7 +211,7 @@ Item {
                 text: Math.round(root.x) + ", " + Math.round(root.y) + "  \u2022  " + Math.round(root.width) + " \u00D7 " + Math.round(root.height)
                 color: "#f4f4f5"
                 font.pixelSize: 11 * root.invScale
-                font.family: "Menlo, Monaco, Consolas, monospace"
+                font.family: AppContext.fixedFontFamily
             }
         }
 

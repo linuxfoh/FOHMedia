@@ -260,7 +260,7 @@ SplitView {
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
                         FohToolTip {
                             visible: parent.hovered
-                            text: "Add Lyrics"
+                            text: "Add Slide Deck"
                             shortcut: "Ctrl+D"
                         }
                         onClicked: servicesView.openAddLyricsDialog()
@@ -721,41 +721,91 @@ SplitView {
 
             Dialog {
                 id: loadLyricsDialog
-                title: "Load Lyrics"
+                title: "Add Slide Deck"
                 standardButtons: Dialog.Close
                 width: 400
-                height: 500
+                height: 520
                 parent: Overlay.overlay
                 anchors.centerIn: parent
                 focus: true
 
                 property var allDecks: []
                 property var filteredDecks: []
+                property string deckFilter: "all" // "all" | "lyrics" | "images"
 
                 onOpened: {
+                    deckFilter = "all"
+                    lyricsSearchInput.text = ""
                     allDecks = AppContext.showModel.getAvailableDecks()
                     filterDecks()
+                    loadLyricsList.currentIndex = -1
                     Qt.callLater(function() {
                         lyricsSearchInput.forceActiveFocus()
                     })
                 }
 
                 function filterDecks() {
-                    let term = lyricsSearchInput.text.toLowerCase()
-                    if (term === "") {
-                        filteredDecks = allDecks
-                    } else {
-                        filteredDecks = allDecks.filter(d => d.title.toLowerCase().includes(term))
-                    }
+                    let term = lyricsSearchInput.text.toLowerCase().trim()
+                    filteredDecks = allDecks.filter(function(d) {
+                        if (deckFilter === "images" && !d.isImageDeck) return false
+                        if (deckFilter === "lyrics" && d.isImageDeck) return false
+                        if (term !== "" && !d.title.toLowerCase().includes(term)) return false
+                        return true
+                    })
                 }
 
                 ColumnLayout {
                     anchors.fill: parent
-                    
+                    spacing: 8
+
+                    // Filter Chips (All / Lyrics / Images) — matches Slide Decks view
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        Repeater {
+                            model: [
+                                { key: "all", label: "All" },
+                                { key: "lyrics", label: "Lyrics" },
+                                { key: "images", label: "Images" }
+                            ]
+                            delegate: AbstractButton {
+                                id: dlgFilterChip
+                                Layout.fillWidth: true
+                                implicitHeight: 24
+                                focusPolicy: Qt.NoFocus
+                                property bool isActive: loadLyricsDialog.deckFilter === modelData.key
+                                onClicked: {
+                                    loadLyricsDialog.deckFilter = modelData.key
+                                    loadLyricsDialog.filterDecks()
+                                    loadLyricsList.currentIndex = -1
+                                    lyricsSearchInput.forceActiveFocus()
+                                }
+                                background: Rectangle {
+                                    radius: 4
+                                    color: dlgFilterChip.isActive
+                                           ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.22)
+                                           : (dlgFilterChip.hovered ? "#2a2a30" : "#202024")
+                                    border.color: dlgFilterChip.isActive ? palette.highlight : "#32323a"
+                                    border.width: 1
+                                }
+                                contentItem: Label {
+                                    text: modelData.label
+                                    font.pixelSize: 11
+                                    font.bold: dlgFilterChip.isActive
+                                    color: dlgFilterChip.isActive ? "#ffffff" : "#a0a0ac"
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
+                    }
+
                     TextField {
                         id: lyricsSearchInput
                         Layout.fillWidth: true
-                        placeholderText: "Search lyrics..."
+                        placeholderText: "Search library..."
+                        selectByMouse: true
                         onTextChanged: {
                             loadLyricsDialog.filterDecks()
                             loadLyricsList.currentIndex = -1
@@ -792,12 +842,57 @@ SplitView {
                         model: loadLyricsDialog.filteredDecks
                         clip: true
                         currentIndex: -1
+                        onModelChanged: currentIndex = -1
+
+                        ScrollBar.vertical: ScrollBar {
+                            id: loadLyricsScrollBar
+                            policy: ScrollBar.AsNeeded
+                            width: 8
+                            hoverEnabled: true
+                            active: loadLyricsList.moving || hovered || pressed
+
+                            contentItem: Rectangle {
+                                implicitWidth: 6
+                                radius: width / 2
+                                color: loadLyricsScrollBar.pressed ? palette.highlight : (loadLyricsScrollBar.hovered ? "#888888" : "#555555")
+                                opacity: loadLyricsScrollBar.active ? 0.8 : (loadLyricsScrollBar.size < 1.0 ? 0.35 : 0.0)
+                                Behavior on opacity { NumberAnimation { duration: 200 } }
+                            }
+                            background: Rectangle {
+                                implicitWidth: 8
+                                color: "transparent"
+                            }
+                        }
+
                         delegate: ItemDelegate {
                             width: ListView.view.width
                             text: modelData.title
+                            leftPadding: 15
+                            rightPadding: modelData.isImageDeck ? 54 : 15
                             highlighted: ListView.isCurrentItem
                             onClicked: {
                                 AppContext.showModel.addDeck(modelData.path)
+                            }
+
+                            Rectangle {
+                                visible: modelData.isImageDeck === true
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                radius: 3
+                                color: "#163022"
+                                border.color: "#22c55e"
+                                border.width: 1
+                                implicitWidth: dlgImgBadgeLbl.implicitWidth + 8
+                                implicitHeight: 16
+                                Label {
+                                    id: dlgImgBadgeLbl
+                                    anchors.centerIn: parent
+                                    text: "IMG"
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    color: "#86efac"
+                                }
                             }
                         }
                     }
