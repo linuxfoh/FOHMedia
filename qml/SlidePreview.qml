@@ -21,6 +21,13 @@ Rectangle {
 
     property bool _isDisabled: root.layoutName === "Disabled"
 
+    // True when no foreground slide image is needed or the active slide image has finished decoding.
+    readonly property bool foregroundImageReady:
+        !slideImageBox.visible ||
+        slideImageItem.source.toString() === "" ||
+        slideImageItem.status === Image.Ready ||
+        slideImageItem.status === Image.Error
+
     // Reactive revision counter so layoutSaved refreshes layoutProps WITHOUT breaking the layoutName binding
     property int layoutRevision: 0
     property var layoutProps: {
@@ -31,8 +38,8 @@ Rectangle {
     Connections {
         target: AppContext.layoutEditorModel
         function onLayoutSaved(savedLayoutName) {
-            let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "");
-            let normCur = (root.layoutName || "").replace(/\.fohl$/i, "");
+            let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "").toLowerCase();
+            let normCur = (root.layoutName || "").replace(/\.fohl$/i, "").toLowerCase();
             if (normSaved === normCur) {
                 root.layoutRevision++;
             }
@@ -186,9 +193,23 @@ Rectangle {
                 sourceSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 asynchronous: true
                 smooth: true
-                // Zero FBO overhead when cornerRadius === 0
+                // Zero FBO overhead when cornerRadius === 0 or hidden; cap FBO to decoded pixel size
+                property bool hasLoadedFrame: false
+                onStatusChanged: {
+                    if (status === Image.Ready) {
+                        hasLoadedFrame = true;
+                    } else if (status === Image.Null || status === Image.Error) {
+                        hasLoadedFrame = false;
+                    }
+                }
+                onSourceChanged: {
+                    if (source.toString() === "") {
+                        hasLoadedFrame = false;
+                    }
+                }
                 visible: slideImageBox.cornerRadius === 0
-                layer.enabled: slideImageBox.cornerRadius > 0
+                layer.enabled: slideImageBox.visible && slideImageBox.cornerRadius > 0
+                layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 layer.smooth: true
             }
 
@@ -198,7 +219,8 @@ Rectangle {
                 radius: slideImageBox.cornerRadius
                 color: "white"
                 visible: false
-                layer.enabled: slideImageBox.cornerRadius > 0
+                layer.enabled: slideImageBox.visible && slideImageBox.cornerRadius > 0
+                layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 layer.smooth: true
             }
 
@@ -207,7 +229,8 @@ Rectangle {
                 source: slideImageItem
                 maskEnabled: true
                 maskSource: slideImageMask
-                visible: slideImageBox.cornerRadius > 0 && slideImageItem.status === Image.Ready
+                visible: slideImageBox.visible && slideImageBox.cornerRadius > 0 &&
+                         (slideImageItem.status === Image.Ready || (slideImageItem.status === Image.Loading && slideImageItem.hasLoadedFrame))
             }
 
             Rectangle {

@@ -251,6 +251,8 @@
     }
 
     _initKeepAwake() {
+      if (this._keepAwakeInitialized) return;
+      this._keepAwakeInitialized = true;
       // Layer 1: Screen Wake Lock API (maps to Android FLAG_KEEP_SCREEN_ON in Chromium)
       this._wakeLock = null;
       this._requestWakeLock = async () => {
@@ -854,7 +856,6 @@
     options.customNamespaces[STAGE_NAMESPACE] = window.cast.framework.system.MessageType.JSON;
 
     context.start(options);
-    renderer.useHttpMedia = true;
     renderer._initKeepAwake();
   }
 
@@ -895,8 +896,7 @@
 
     if (fsBtn) {
       fsBtn.addEventListener("click", () => {
-        renderer.useHttpMedia = true;
-    renderer._initKeepAwake();
+        renderer._pulseKeepAwake();
         const el = document.documentElement;
         if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
         else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();

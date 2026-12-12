@@ -3,6 +3,7 @@
 #include "../inc/FontFileResolver.h"
 #include "../inc/Library.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -127,20 +128,29 @@ void ChromecastDisplayOutput::updateState(const QByteArray& compactStateJsonUtf8
         }
     }
 
-    if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
-        if (fgChanged) {
-            // Latest-wins preemption: drop queued chunks for superseded slide images
-            for (auto& entry : m_clients) {
-                QQueue<PendingChunk> kept;
-                while (!entry.pendingPayloads.isEmpty()) {
-                    PendingChunk c = entry.pendingPayloads.dequeue();
-                    if (!c.isSlideImage || c.mediaId == m_lastForegroundImage) {
-                        kept.enqueue(std::move(c));
-                    }
+    if (fgChanged || !m_lastLayout.hasSlideImageWidget || m_lastForegroundImage.isEmpty()) {
+        // Latest-wins preemption: drop queued chunks for superseded slide images
+        // and remove aborted mediaIds from uploadedMediaOrder so revisiting them re-uploads cleanly.
+        const QString activeSlideMedia = m_lastLayout.hasSlideImageWidget ? m_lastForegroundImage : QString();
+        for (auto& entry : m_clients) {
+            QQueue<PendingChunk> kept;
+            QSet<QString> droppedSlideMedia;
+            while (!entry.pendingPayloads.isEmpty()) {
+                PendingChunk c = entry.pendingPayloads.dequeue();
+                if (!c.isSlideImage || (!activeSlideMedia.isEmpty() && c.mediaId == activeSlideMedia)) {
+                    kept.enqueue(std::move(c));
+                } else if (!c.mediaId.isEmpty()) {
+                    droppedSlideMedia.insert(c.mediaId);
                 }
-                entry.pendingPayloads = std::move(kept);
+            }
+            entry.pendingPayloads = std::move(kept);
+            for (const QString& droppedId : droppedSlideMedia) {
+                entry.uploadedMediaOrder.removeAll(droppedId);
             }
         }
+    }
+
+    if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
         ensureMediaEnqueued(m_lastForegroundImage, true);
     }
 }
@@ -257,12 +267,15 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
     if (mediaId.isEmpty() || !m_running) return;
 
     bool anyNeeds = false;
-    for (const auto& entry : m_clients) {
+    for (auto& entry : m_clients) {
         if (!entry.client || !entry.client->isReady()) continue;
         if (onlyClient && entry.client != onlyClient) continue;
         if (!entry.uploadedMediaOrder.contains(mediaId)) {
             anyNeeds = true;
-            break;
+        } else {
+            // Keep sender LRU order aligned with receiver LRU touch on cache hit
+            entry.uploadedMediaOrder.removeAll(mediaId);
+            entry.uploadedMediaOrder.append(mediaId);
         }
     }
     if (!anyNeeds) return;
@@ -297,8 +310,9 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
     QPointer<ChromecastDisplayOutput> guard(this);
     QThreadPool::globalInstance()->start([guard, cacheKey, mediaId, fullPath, isSlideImage]() {
         const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads(mediaId, fullPath, 1280);
-        if (!guard) return;
-        QMetaObject::invokeMethod(guard, [guard, cacheKey, mediaId, isSlideImage, chunks]() {
+        QCoreApplication* app = QCoreApplication::instance();
+        if (!app) return;
+        QMetaObject::invokeMethod(app, [guard, cacheKey, mediaId, isSlideImage, chunks]() {
             if (!guard) return;
             guard->m_encodingInFlight.remove(cacheKey);
             if (chunks.isEmpty() || !guard->m_running) return;
@@ -311,11 +325,13 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
                 guard->m_encodedMediaCache.remove(evicted);
             }
 
-            if (isSlideImage && guard->m_lastForegroundImage != mediaId) return;
-            if (!isSlideImage && guard->m_lastLayout.backgroundImage != mediaId) return;
+            const bool matchesSlide = guard->m_lastLayout.hasSlideImageWidget && guard->m_lastForegroundImage == mediaId;
+            const bool matchesBg = guard->m_lastLayout.backgroundImage == mediaId;
+            if (!matchesSlide && !matchesBg) return;
 
+            const bool effectiveIsSlide = isSlideImage ? matchesSlide : !matchesBg;
             for (auto& entry : guard->m_clients) {
-                guard->enqueueMediaChunksForClient(entry, mediaId, chunks, isSlideImage);
+                guard->enqueueMediaChunksForClient(entry, mediaId, chunks, effectiveIsSlide);
             }
         }, Qt::QueuedConnection);
     });

@@ -455,9 +455,13 @@ void DisplayEngine::pushChromecastState() {
 
     // Serialize the live state JSON EXACTLY ONCE and share bytes across all Chromecasts & Web viewers
     const QByteArray stateUtf8 = StageProtocol::serializeCompactJson(buildChromecastStateJson());
+    const QString currentForegroundImage =
+        (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < static_cast<int>(m_deck.size()))
+            ? m_deck[m_currentSlideIndex].foregroundImage
+            : QString();
     for (const auto& item : m_screenViews) {
         if (item.chromecastOutput) {
-            item.chromecastOutput->updateState(stateUtf8);
+            item.chromecastOutput->updateState(stateUtf8, currentForegroundImage);
         }
     }
     if (m_webStageServer) {

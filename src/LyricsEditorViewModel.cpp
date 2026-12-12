@@ -312,19 +312,39 @@ void LyricsEditorViewModel::loadFromLibrary(const QString& filename) {
     static_cast<ArrangementViewModel*>(m_arrangementModel)->setDeck(m_currentDeck);
     m_previewDeckModel->setDeck(m_currentDeck);
     
-    // Extract layouts from the loaded deck
+    // Extract layouts from the first non-empty slide in component order
     m_screenLayouts.clear();
-    auto comps = m_currentDeck->components();
-    if (!comps.isEmpty() && !comps.first().isEmpty()) {
-        m_screenLayouts = comps.first().first().layouts;
-        for (auto it = m_screenLayouts.begin(); it != m_screenLayouts.end(); ++it) {
-            if (it.value().endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
-                it.value().chop(5);
-            }
+    const auto comps = m_currentDeck->components();
+    QStringList searchOrder = m_currentDeck->componentOrder();
+    for (auto it = comps.constBegin(); it != comps.constEnd(); ++it) {
+        if (!searchOrder.contains(it.key())) {
+            searchOrder.append(it.key());
         }
     }
-    if (!m_screenLayouts.contains("Audience")) m_screenLayouts["Audience"] = "Default";
-    if (!m_screenLayouts.contains("Stage")) m_screenLayouts["Stage"] = "StageDefault";
+    for (const QString& compName : searchOrder) {
+        const auto& slides = comps.value(compName);
+        if (!slides.isEmpty()) {
+            m_screenLayouts = slides.first().layouts;
+            for (auto it = m_screenLayouts.begin(); it != m_screenLayouts.end(); ++it) {
+                if (it.value().endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+                    it.value().chop(5);
+                }
+            }
+            break;
+        }
+    }
+    if (!m_screenLayouts.contains("Audience")) {
+        if (isCurrentDeckImageDeck()) {
+            QString imgLayout = Library::ensureDefaultImageLayout();
+            if (imgLayout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+                imgLayout.chop(5);
+            }
+            m_screenLayouts["Audience"] = imgLayout.isEmpty() ? QStringLiteral("ImageDefault") : imgLayout;
+        } else {
+            m_screenLayouts["Audience"] = QStringLiteral("Default");
+        }
+    }
+    if (!m_screenLayouts.contains("Stage")) m_screenLayouts["Stage"] = QStringLiteral("StageDefault");
     
     updateRawTextFromDeck();
     
@@ -377,20 +397,29 @@ void LyricsEditorViewModel::importProFiles(const QVariantList& fileUrls) {
 }
 
 void LyricsEditorViewModel::removeLibraryItem(const QString& filename) {
-    QString fullPath = QDir(Library::slidedecksDir()).filePath(filename);
-    QString deckName = Library::getDeckTitle(filename);
+    const QString fullPath = QDir(Library::slidedecksDir()).filePath(filename);
+    const QString relFileName = QFileInfo(fullPath).fileName();
+    const QString deckName = Library::getDeckTitle(relFileName);
     
+    static const QRegularExpression kNonAlnumSpaceDash(QStringLiteral("[^a-zA-Z0-9 -]"));
     QString safeDeckName = deckName;
-    safeDeckName.replace(QRegularExpression("[^a-zA-Z0-9 -]"), "");
-    if (safeDeckName.isEmpty()) safeDeckName = "Deck";
+    safeDeckName.replace(kNonAlnumSpaceDash, QString());
+    safeDeckName = safeDeckName.trimmed();
+    if (safeDeckName.isEmpty()) safeDeckName = QStringLiteral("Deck");
+
+    const bool deletingCurrentDeck =
+        m_currentDeck && !m_currentDeck->sourceFile().isEmpty() &&
+        QFileInfo(QDir(Library::slidedecksDir()).filePath(m_currentDeck->sourceFile())).canonicalFilePath()
+            == QFileInfo(fullPath).canonicalFilePath();
 
     if (QFile::remove(fullPath)) {
         bool otherDecksShareName = false;
         auto decks = Library::listDecksWithTitles();
         for (const auto& pair : decks) {
             QString otherSafeName = pair.first;
-            otherSafeName.replace(QRegularExpression("[^a-zA-Z0-9 -]"), "");
-            if (otherSafeName.isEmpty()) otherSafeName = "Deck";
+            otherSafeName.replace(kNonAlnumSpaceDash, QString());
+            otherSafeName = otherSafeName.trimmed();
+            if (otherSafeName.isEmpty()) otherSafeName = QStringLiteral("Deck");
             
             if (otherSafeName == safeDeckName) {
                 otherDecksShareName = true;
@@ -405,6 +434,9 @@ void LyricsEditorViewModel::removeLibraryItem(const QString& filename) {
             }
         }
 
+        if (deletingCurrentDeck) {
+            newDeck();
+        }
         refreshLibrary();
     }
 }
@@ -522,30 +554,20 @@ void LyricsEditorViewModel::updateDeckFromRawText() {
             }
         }
 
-        if (components[compName].isEmpty()) {
-            if (hasOldImages) {
-                // Preserve all image slides in this component and apply the updated screen layouts
-                QList<SlideData> preserved = oldSlides;
-                for (auto& s : preserved) {
-                    s.layouts = m_screenLayouts;
-                }
-                components[compName] = preserved;
-            } else {
+        if (hasOldImages) {
+            // Keep image components authoritative so blank overlay lines cannot shift or duplicate text
+            // across slide indices during raw-text round-trips. Apply updated screen layouts in-place.
+            QList<SlideData> preserved = oldSlides;
+            for (auto& s : preserved) {
+                s.layouts = m_screenLayouts;
+            }
+            components[compName] = preserved;
+        } else if (components[compName].isEmpty()) {
+            // Do not fabricate a phantom blank slide for an empty Images component
+            if (compName != QLatin1String("Images")) {
                 SlideData data;
                 data.layouts = m_screenLayouts;
                 components[compName].append(data);
-            }
-        } else if (hasOldImages) {
-            // Preserve foregroundImage per slide index so users can add main text onto image slides
-            auto& parsedSlides = components[compName];
-            for (int idx = 0; idx < oldSlides.size(); ++idx) {
-                if (idx < parsedSlides.size()) {
-                    parsedSlides[idx].foregroundImage = oldSlides[idx].foregroundImage;
-                } else if (!oldSlides[idx].foregroundImage.isEmpty()) {
-                    SlideData preserved = oldSlides[idx];
-                    preserved.layouts = m_screenLayouts;
-                    parsedSlides.append(preserved);
-                }
             }
         }
     }
@@ -553,22 +575,24 @@ void LyricsEditorViewModel::updateDeckFromRawText() {
     m_currentDeck->setComponents(components);
     m_currentDeck->setComponentOrder(componentOrder);
     
-    Arrangement* defaultArr = m_currentDeck->arrangement("Default");
-    if (!defaultArr) {
-        defaultArr = m_currentDeck->appendArrangement("Default");
+    if (m_currentDeck->arrangementCount() == 0) {
+        Arrangement* defaultArr = m_currentDeck->appendArrangement(QStringLiteral("Default"));
         defaultArr->setSequence(componentOrder);
-    } else if (defaultArr->sequence().isEmpty()) {
-        defaultArr->setSequence(componentOrder);
+    } else if (Arrangement* defaultArr = m_currentDeck->arrangement(m_currentDeck->defaultArrangementName())) {
+        if (defaultArr->sequence().isEmpty()) {
+            defaultArr->setSequence(componentOrder);
+        }
     }
     
-    if (m_currentDeck->defaultArrangementName().isEmpty()) {
-        m_currentDeck->setDefaultArrangement("Default");
+    if (m_currentDeck->defaultArrangementName().isEmpty() && m_currentDeck->arrangementCount() > 0) {
+        m_currentDeck->setDefaultArrangement(m_currentDeck->arrangementAt(0)->name());
     }
-    if (m_currentDeck->activeArrangementName().isEmpty()) {
-        m_currentDeck->setActiveArrangement("Default");
+    if (m_currentDeck->activeArrangementName().isEmpty() && m_currentDeck->arrangementCount() > 0) {
+        m_currentDeck->setActiveArrangement(m_currentDeck->defaultArrangementName());
     }
     
     emit availableComponentsChanged();
+    emit imageSlidesChanged();
 }
 
 void LyricsEditorViewModel::addArrangement(const QString& name) {

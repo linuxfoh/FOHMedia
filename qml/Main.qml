@@ -105,7 +105,21 @@ ApplicationWindow {
     readonly property bool isEditingArrangement:
         stackView.currentItem && stackView.currentItem.isEditingArrangement === true
 
+    readonly property bool currentViewHasOpenDialog:
+        stackView.currentItem && stackView.currentItem.hasOpenDialog === true
+
+    readonly property bool currentViewCapturesNavigationKeys:
+        stackView.currentItem && stackView.currentItem.capturesNavigationKeys === true
+
     readonly property bool hasGlobalDialog: confirmStopPresentationDialog.visible
+
+    readonly property bool liveSlideShortcutsEnabled:
+        (AppContext.displayEngine && AppContext.displayEngine.isRunning) &&
+        !window.isEditingText() &&
+        !window.isEditingArrangement &&
+        !window.currentViewHasOpenDialog &&
+        !window.currentViewCapturesNavigationKeys &&
+        !confirmStopPresentationDialog.visible
 
     function togglePresentation() {
         if (!AppContext.displayEngine) return;
@@ -131,35 +145,35 @@ ApplicationWindow {
     Shortcut {
         sequence: "Space"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
+        enabled: window.liveSlideShortcutsEnabled
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Right"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
+        enabled: window.liveSlideShortcutsEnabled
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Down"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
+        enabled: window.liveSlideShortcutsEnabled
         onActivated: window.advanceSlide()
     }
 
     Shortcut {
         sequence: "Left"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
+        enabled: window.liveSlideShortcutsEnabled
         onActivated: window.reverseSlide()
     }
 
     Shortcut {
         sequence: "Up"
         autoRepeat: false
-        enabled: (AppContext.displayEngine && AppContext.displayEngine.isRunning) && !window.isEditingText() && !window.isEditingArrangement && !confirmStopPresentationDialog.visible
+        enabled: window.liveSlideShortcutsEnabled
         onActivated: window.reverseSlide()
     }
 

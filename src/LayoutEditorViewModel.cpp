@@ -8,6 +8,8 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QUrl>
 #include <algorithm>
 
@@ -15,6 +17,25 @@ namespace {
 constexpr int kMaxUndoSteps = 50;
 constexpr int kSaveDebounceMs = 250;
 constexpr qint64 kUndoCoalesceMs = 400;
+
+QString sanitizeLayoutName(const QString& rawName) {
+    QString s = rawName.trimmed();
+    if (s.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+        s.chop(5);
+    }
+    static const QRegularExpression kIllegalChars(QStringLiteral(R"([/\\:*?"<>|\x00-\x1F])"));
+    s.remove(kIllegalChars);
+    while (s.contains(QLatin1String(".."))) {
+        s.replace(QLatin1String(".."), QString());
+    }
+    while (s.startsWith(QLatin1Char('.'))) {
+        s.remove(0, 1);
+    }
+    while (s.endsWith(QLatin1Char('.'))) {
+        s.chop(1);
+    }
+    return s.trimmed();
+}
 } // namespace
 
 LayoutEditorViewModel::LayoutEditorViewModel(QObject* parent)
@@ -32,6 +53,7 @@ LayoutEditorViewModel::LayoutEditorViewModel(QObject* parent)
 }
 
 LayoutEditorViewModel::~LayoutEditorViewModel() {
+    const QSignalBlocker blocker(this);
     flushPendingSave();
 }
 
@@ -47,9 +69,13 @@ void LayoutEditorViewModel::loadLayouts() {
         m_layoutTargetScreens.insert(fn, props.value(QStringLiteral("targetScreen"), QStringLiteral("Audience")).toString());
     }
     m_activeIndex = -1;
+    m_activeLayout = SlideLayout{};
+    m_selectedElementId.clear();
     clearUndoHistory();
     endResetModel();
     emitAllLayoutSignals();
+    emit layoutNameChanged();
+    emit targetScreenChanged();
 }
 
 void LayoutEditorViewModel::refreshLayouts() {
@@ -59,10 +85,18 @@ void LayoutEditorViewModel::refreshLayouts() {
         return;
     }
 
-    flushPendingSave();
     const QString prevActiveFile = (m_activeIndex >= 0 && m_activeIndex < m_layoutFiles.size())
                                        ? m_layoutFiles.at(m_activeIndex)
                                        : QString();
+
+    if (!prevActiveFile.isEmpty() && files.contains(prevActiveFile)) {
+        flushPendingSave();
+    } else {
+        m_dirty = false;
+        if (m_saveDebounceTimer && m_saveDebounceTimer->isActive()) {
+            m_saveDebounceTimer->stop();
+        }
+    }
 
     beginResetModel();
     m_layoutFiles = files;
@@ -72,11 +106,17 @@ void LayoutEditorViewModel::refreshLayouts() {
         m_layoutTargetScreens.insert(fn, props.value(QStringLiteral("targetScreen"), QStringLiteral("Audience")).toString());
     }
     m_activeIndex = prevActiveFile.isEmpty() ? -1 : static_cast<int>(m_layoutFiles.indexOf(prevActiveFile));
+    if (m_activeIndex < 0 && !prevActiveFile.isEmpty()) {
+        m_activeLayout = SlideLayout{};
+        m_selectedElementId.clear();
+        clearUndoHistory();
+    }
     endResetModel();
 
     if (m_activeIndex < 0 && !prevActiveFile.isEmpty()) {
-        clearUndoHistory();
         emitAllLayoutSignals();
+        emit layoutNameChanged();
+        emit targetScreenChanged();
     }
 }
 
@@ -116,37 +156,49 @@ QHash<int, QByteArray> LayoutEditorViewModel::roleNames() const {
 
 void LayoutEditorViewModel::setActiveLayoutIndex(int index) {
     if (index < 0 || index >= m_layoutFiles.size()) return;
+    if (index == m_activeIndex) return;
     flushPendingSave();
 
     const int oldIndex = m_activeIndex;
+    if (!loadLayoutFromFile(m_layoutFiles.at(index))) {
+        return;
+    }
+
     m_activeIndex = index;
 
     if (oldIndex != -1 && oldIndex < m_layoutFiles.size()) {
         emit dataChanged(this->index(oldIndex, 0), this->index(oldIndex, 0), {IsActiveRole});
     }
     emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {IsActiveRole});
-
-    loadLayoutFromFile(m_layoutFiles.at(m_activeIndex));
+    emitAllLayoutSignals();
+    emit targetScreenChanged();
+    emit layoutNameChanged();
 }
 
-void LayoutEditorViewModel::loadLayoutFromFile(const QString& fileName) {
+bool LayoutEditorViewModel::loadLayoutFromFile(const QString& fileName) {
     const QString path = QDir(Library::layoutsDir()).filePath(fileName);
     QFile file(path);
-    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        const QByteArray data = file.readAll();
-        const QJsonDocument doc = QJsonDocument::fromJson(data);
-        if (doc.isObject()) {
-            m_activeLayout = SlideLayout::fromJson(doc.object());
-            if (fileName.endsWith(QLatin1String(".fohl"))) {
-                m_activeLayout.name = fileName.left(fileName.length() - 5);
-            }
-            clearUndoHistory();
-            m_selectedElementId.clear();
-            emitAllLayoutSignals();
-            emit targetScreenChanged();
-            emit layoutNameChanged();
-        }
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        qWarning() << "LayoutEditorViewModel: failed to open layout file:" << path;
+        return false;
     }
+
+    const QByteArray data = file.readAll();
+    const QJsonDocument doc = QJsonDocument::fromJson(data);
+    if (!doc.isObject()) {
+        qWarning() << "LayoutEditorViewModel: invalid JSON in layout file:" << path;
+        return false;
+    }
+
+    SlideLayout loaded = SlideLayout::fromJson(doc.object());
+    if (fileName.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+        loaded.name = fileName.left(fileName.length() - 5);
+    }
+
+    m_activeLayout = std::move(loaded);
+    clearUndoHistory();
+    m_selectedElementId.clear();
+    return true;
 }
 
 void LayoutEditorViewModel::scheduleSave() {
@@ -168,42 +220,40 @@ void LayoutEditorViewModel::flushPendingSave() {
 
 void LayoutEditorViewModel::saveActiveLayout() {
     if (m_activeIndex < 0 || m_activeIndex >= m_layoutFiles.size()) return;
-    m_dirty = false;
     if (m_saveDebounceTimer && m_saveDebounceTimer->isActive()) {
         m_saveDebounceTimer->stop();
     }
 
     const QString fileName = m_layoutFiles.at(m_activeIndex);
-    if (fileName.endsWith(QLatin1String(".fohl"))) {
+    if (fileName.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
         m_activeLayout.name = fileName.left(fileName.length() - 5);
     }
 
-    const QJsonObject layoutObj = m_activeLayout.toJson();
-    const QJsonDocument doc(layoutObj);
     const QString layoutPath = QDir(Library::layoutsDir()).filePath(fileName);
-
-    QFile file(layoutPath);
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(doc.toJson());
-        file.close();
-        Library::invalidateLayoutCache(fileName);
-        m_layoutTargetScreens.insert(fileName, m_activeLayout.targetScreen);
-        emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {TargetScreenRole});
-        emit layoutSaved(m_activeLayout.name);
+    if (!ShowSerializer::saveLayoutToFile(m_activeLayout, layoutPath)) {
+        qWarning() << "LayoutEditorViewModel: failed to save layout file:" << layoutPath;
+        return;
     }
+
+    m_dirty = false;
+    Library::invalidateLayoutCache(fileName);
+    m_layoutTargetScreens.insert(fileName, m_activeLayout.targetScreen);
+    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {TargetScreenRole});
+    emit layoutSaved(m_activeLayout.name);
 }
 
 void LayoutEditorViewModel::createNewLayout(const QString& name, const QString& targetScreen) {
     flushPendingSave();
-    const QString trimmedName = name.trimmed();
+    const QString trimmedName = sanitizeLayoutName(name);
     if (trimmedName.isEmpty()) return;
 
     const QString screen = targetScreen.trimmed().isEmpty() ? QStringLiteral("Audience") : targetScreen.trimmed();
     const QString fileName = trimmedName + QStringLiteral(".fohl");
     const QString destPath = Library::uniqueDestPath(Library::layoutsDir(), fileName);
+    const QFileInfo destInfo(destPath);
 
     SlideLayout newLayout;
-    newLayout.name = trimmedName;
+    newLayout.name = destInfo.completeBaseName();
     newLayout.targetScreen = screen;
     newLayout.width = 1920;
     newLayout.height = 1080;
@@ -223,13 +273,17 @@ void LayoutEditorViewModel::createNewLayout(const QString& name, const QString& 
         newLayout.textBounds = QRect(100, 100, 1720, 880);
     }
 
-    ShowSerializer::saveLayoutToFile(newLayout, destPath);
-    Library::invalidateLayoutCache(QFileInfo(destPath).fileName());
+    if (!ShowSerializer::saveLayoutToFile(newLayout, destPath)) {
+        qWarning() << "LayoutEditorViewModel: failed to create layout file:" << destPath;
+        return;
+    }
+    const QString savedFileName = destInfo.fileName();
+    Library::invalidateLayoutCache(savedFileName);
 
     loadLayouts();
 
     for (int i = 0; i < m_layoutFiles.size(); ++i) {
-        if (QDir(Library::layoutsDir()).filePath(m_layoutFiles.at(i)) == destPath) {
+        if (m_layoutFiles.at(i) == savedFileName) {
             setActiveLayoutIndex(i);
             break;
         }
@@ -250,21 +304,26 @@ void LayoutEditorViewModel::removeActiveLayout() {
 void LayoutEditorViewModel::cloneActiveLayout(const QString& newName) {
     if (m_activeIndex < 0) return;
     flushPendingSave();
-    const QString trimmed = newName.trimmed();
+    const QString trimmed = sanitizeLayoutName(newName);
     if (trimmed.isEmpty()) return;
 
     const QString fileName = trimmed + QStringLiteral(".fohl");
     const QString destPath = Library::uniqueDestPath(Library::layoutsDir(), fileName);
+    const QFileInfo destInfo(destPath);
 
     SlideLayout clonedLayout = m_activeLayout;
-    clonedLayout.name = trimmed;
-    ShowSerializer::saveLayoutToFile(clonedLayout, destPath);
-    Library::invalidateLayoutCache(QFileInfo(destPath).fileName());
+    clonedLayout.name = destInfo.completeBaseName();
+    if (!ShowSerializer::saveLayoutToFile(clonedLayout, destPath)) {
+        qWarning() << "LayoutEditorViewModel: failed to clone layout file:" << destPath;
+        return;
+    }
+    const QString savedFileName = destInfo.fileName();
+    Library::invalidateLayoutCache(savedFileName);
 
     loadLayouts();
 
     for (int i = 0; i < m_layoutFiles.size(); ++i) {
-        if (QDir(Library::layoutsDir()).filePath(m_layoutFiles.at(i)) == destPath) {
+        if (m_layoutFiles.at(i) == savedFileName) {
             setActiveLayoutIndex(i);
             break;
         }
@@ -274,23 +333,58 @@ void LayoutEditorViewModel::cloneActiveLayout(const QString& newName) {
 void LayoutEditorViewModel::renameActiveLayout(const QString& newName) {
     if (m_activeIndex < 0 || m_activeIndex >= m_layoutFiles.size()) return;
     flushPendingSave();
-    const QString trimmed = newName.trimmed();
+    const QString trimmed = sanitizeLayoutName(newName);
     if (trimmed.isEmpty() || trimmed == m_activeLayout.name) return;
 
     const QString oldFn = m_layoutFiles.at(m_activeIndex);
     const QString oldPath = QDir(Library::layoutsDir()).filePath(oldFn);
-    const QString newPath = Library::uniqueDestPath(Library::layoutsDir(), trimmed + QStringLiteral(".fohl"));
+    const QString requestedFn = trimmed + QStringLiteral(".fohl");
+    QString savedFileName;
 
-    m_activeLayout.name = trimmed;
-    ShowSerializer::saveLayoutToFile(m_activeLayout, newPath);
-    QFile::remove(oldPath);
+    if (oldFn.compare(requestedFn, Qt::CaseInsensitive) == 0) {
+        // Case-only rename: handle safely on both case-sensitive and case-insensitive filesystems
+        const QString targetPath = QDir(Library::layoutsDir()).filePath(requestedFn);
+        SlideLayout updated = m_activeLayout;
+        updated.name = trimmed;
+        if (!ShowSerializer::saveLayoutToFile(updated, oldPath)) {
+            qWarning() << "LayoutEditorViewModel: failed to update layout during case rename:" << oldPath;
+            return;
+        }
+        if (oldPath != targetPath) {
+            const QString tmpPath = Library::uniqueDestPath(Library::layoutsDir(), requestedFn + QStringLiteral(".tmp"));
+            if (!QFile::rename(oldPath, tmpPath) || !QFile::rename(tmpPath, targetPath)) {
+                QFile::rename(tmpPath, oldPath);
+                qWarning() << "LayoutEditorViewModel: failed to rename layout file:" << oldPath << "->" << targetPath;
+                return;
+            }
+        }
+        m_activeLayout.name = trimmed;
+        savedFileName = requestedFn;
+    } else {
+        const QString newPath = Library::uniqueDestPath(Library::layoutsDir(), requestedFn);
+        const QFileInfo newInfo(newPath);
+        SlideLayout updated = m_activeLayout;
+        updated.name = newInfo.completeBaseName();
+
+        if (!ShowSerializer::saveLayoutToFile(updated, newPath)) {
+            qWarning() << "LayoutEditorViewModel: failed to save renamed layout file:" << newPath;
+            return;
+        }
+
+        if (QFileInfo(oldPath).canonicalFilePath() != QFileInfo(newPath).canonicalFilePath()) {
+            QFile::remove(oldPath);
+        }
+        m_activeLayout.name = updated.name;
+        savedFileName = newInfo.fileName();
+    }
+
     Library::invalidateLayoutCache(oldFn);
-    Library::invalidateLayoutCache(QFileInfo(newPath).fileName());
+    Library::invalidateLayoutCache(savedFileName);
 
     loadLayouts();
 
     for (int i = 0; i < m_layoutFiles.size(); ++i) {
-        if (QDir(Library::layoutsDir()).filePath(m_layoutFiles.at(i)) == newPath) {
+        if (m_layoutFiles.at(i) == savedFileName) {
             setActiveLayoutIndex(i);
             break;
         }

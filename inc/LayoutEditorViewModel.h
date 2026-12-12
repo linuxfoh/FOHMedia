@@ -261,7 +261,7 @@ signals:
     void undoRedoChanged();
 
 private:
-    void loadLayoutFromFile(const QString& filePath);
+    bool loadLayoutFromFile(const QString& fileName);
     void scheduleSave();
     void pushUndoState(const QString& coalesceKey = QString());
     void clearUndoHistory();

@@ -90,8 +90,8 @@ Rectangle {
     Connections {
         target: AppContext.layoutEditorModel
         function onLayoutSaved(savedLayoutName) {
-            let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "");
-            let normCur = (root.layoutName || "").replace(/\.fohl$/i, "");
+            let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "").toLowerCase();
+            let normCur = (root.layoutName || "").replace(/\.fohl$/i, "").toLowerCase();
             if (normSaved === normCur) {
                 root.layoutRevision++;
             }
@@ -117,9 +117,10 @@ Rectangle {
     readonly property Item inactiveLayer: activeIsA ? slideLayerB : slideLayerA
 
     property bool dissolving: false
+    property bool pendingDissolve: false
     property bool useShaderDissolve: false
     readonly property bool twoPhaseRunning: fadeAnim.running || slideXAnim.running || slideYAnim.running
-    readonly property bool anyTransitionRunning: dissolving || twoPhaseRunning
+    readonly property bool anyTransitionRunning: dissolving || pendingDissolve || twoPhaseRunning
 
     property real slideOutOffset: 0
     property real slideInStartOffset: 0
@@ -149,13 +150,54 @@ Rectangle {
     }
 
     function stopAllTransitions() {
+        dissolveReadyTimeout.stop();
         dissolveShaderAnim.stop();
         dissolveFallbackAnim.stop();
         fadeAnim.stop();
         slideXAnim.stop();
         slideYAnim.stop();
+        root.pendingDissolve = false;
         root.dissolving = false;
         root.useShaderDissolve = false;
+    }
+
+    function beginDissolveAnimation() {
+        root.pendingDissolve = false;
+        dissolveReadyTimeout.stop();
+
+        // Flip ping-pong buffer so the prepared incoming layer becomes active on top.
+        root.activeIsA = !root.activeIsA;
+        let incoming = root.activeLayer;
+
+        if (dissolveEffect.status !== ShaderEffect.Error) {
+            incoming.opacity = 1.0;
+            dissolveEffect.progress = 0.0;
+            root.useShaderDissolve = true;
+            root.dissolving = true;
+            dissolveShaderAnim.start();
+        } else {
+            // Graceful fallback: render-thread OpacityAnimator cross-dissolve
+            incoming.opacity = 0.0;
+            root.useShaderDissolve = false;
+            root.dissolving = true;
+            fallbackAnimA.from = root.activeIsA ? 0.0 : 1.0;
+            fallbackAnimA.to   = root.activeIsA ? 1.0 : 0.0;
+            fallbackAnimB.from = root.activeIsA ? 1.0 : 0.0;
+            fallbackAnimB.to   = root.activeIsA ? 0.0 : 1.0;
+            dissolveFallbackAnim.start();
+        }
+    }
+
+    function startPendingDissolve() {
+        if (!root.pendingDissolve) return;
+        beginDissolveAnimation();
+    }
+
+    Timer {
+        id: dissolveReadyTimeout
+        interval: 300
+        repeat: false
+        onTriggered: root.startPendingDissolve()
     }
 
     function finishDissolve() {
@@ -206,7 +248,7 @@ Rectangle {
             // and ShaderEffectSource.live is true, so edits reflect immediately.
             if (!root.twoPhaseRunning) {
                 syncDisplayedFromTarget();
-                setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                setLayerContent(root.pendingDissolve ? currentInactive : currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
             }
             return;
         }
@@ -253,32 +295,21 @@ Rectangle {
             outgoing.opacity = 1.0;
             outgoing.visible = true;
 
-            // Flip ping-pong buffer so the alternate layer becomes the incoming slide on top.
-            root.activeIsA = !root.activeIsA;
-            let incoming = root.activeLayer;
-
+            // Prepare incoming content on the alternate layer before starting the dissolve.
+            let incoming = currentInactive;
             syncDisplayedFromTarget();
             setLayerContent(incoming, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
             incoming.x = 0;
             incoming.y = 0;
+            incoming.opacity = 0.0;
             incoming.visible = true;
 
-            if (dissolveEffect.status !== ShaderEffect.Error) {
-                incoming.opacity = 1.0;
-                dissolveEffect.progress = 0.0;
-                root.useShaderDissolve = true;
-                root.dissolving = true;
-                dissolveShaderAnim.start();
+            if (incoming.foregroundImageReady) {
+                beginDissolveAnimation();
             } else {
-                // Graceful fallback: render-thread OpacityAnimator cross-dissolve
-                incoming.opacity = 0.0;
-                root.useShaderDissolve = false;
-                root.dissolving = true;
-                fallbackAnimA.from = root.activeIsA ? 0.0 : 1.0;
-                fallbackAnimA.to   = root.activeIsA ? 1.0 : 0.0;
-                fallbackAnimB.from = root.activeIsA ? 1.0 : 0.0;
-                fallbackAnimB.to   = root.activeIsA ? 0.0 : 1.0;
-                dissolveFallbackAnim.start();
+                // Wait briefly for asynchronous foreground image decode so Dissolve doesn't dip/pop.
+                root.pendingDissolve = true;
+                dissolveReadyTimeout.restart();
             }
             return;
         }
@@ -360,10 +391,11 @@ Rectangle {
         visible: root.hasGlobalVideo
     }
 
-    // Layer 1: Stationary Slide Content (Background and Timers)
+    // Layer 1: Stationary Slide Background (below animated slide layers)
     SlidePreview {
         id: stationarySlide
         anchors.fill: parent
+        z: 0
         layoutName: root.layoutName
         slideText: ""
         nextSlideText: ""
@@ -371,7 +403,7 @@ Rectangle {
         showBackground: !root.isTransparentLayout && !root.hasGlobalVideo
 
         renderBackground: !root.isTransparentLayout && !root.hasGlobalVideo
-        renderTimers: true
+        renderTimers: false
         renderText: false
     }
 
@@ -404,6 +436,12 @@ Rectangle {
 
         quickEditEnabled: false
         textRenderType: TextEdit.QtRendering
+
+        onForegroundImageReadyChanged: {
+            if (root.pendingDissolve && root.inactiveLayer === slideLayerA && foregroundImageReady) {
+                root.startPendingDissolve();
+            }
+        }
     }
 
     SlidePreview {
@@ -429,6 +467,28 @@ Rectangle {
 
         quickEditEnabled: false
         textRenderType: TextEdit.QtRendering
+
+        onForegroundImageReadyChanged: {
+            if (root.pendingDissolve && root.inactiveLayer === slideLayerB && foregroundImageReady) {
+                root.startPendingDissolve();
+            }
+        }
+    }
+
+    // Layer 4: Stationary Timers Overlay (above slide images & transitions so timers remain visible)
+    SlidePreview {
+        id: stationaryTimers
+        anchors.fill: parent
+        z: 4
+        layoutName: root.layoutName
+        slideText: ""
+        nextSlideText: ""
+        globalBackgroundMedia: ""
+        showBackground: false
+
+        renderBackground: false
+        renderTimers: true
+        renderText: false
     }
 
     // GPU #2: Native physical-pixel GPU FBO texture captures for Dissolve.

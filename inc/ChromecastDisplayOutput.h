@@ -42,7 +42,7 @@ public:
     void updateLayout(const StageProtocol::LayoutPayload& payload);
 
     /// Broadcast a pre-serialized compact UTF-8 state snapshot (+ paced slide image if needed) to all ready Chromecasts.
-    void updateState(const QByteArray& compactStateJsonUtf8, const QString& foregroundImage = QString());
+    void updateState(const QByteArray& compactStateJsonUtf8, const QString& foregroundImage);
 
     /// Send an identify overlay banner to a specific target device (if connected).
     bool identifyDevice(const QString& host, quint16 port);

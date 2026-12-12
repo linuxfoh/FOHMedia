@@ -151,7 +151,7 @@ QString getShowTitle(const QString& filename) {
 }
 
 QString getDeckTitle(const QString& filename) {
-    QFile file(slidedecksDir() + "/" + filename);
+    QFile file(QDir(slidedecksDir()).filePath(filename));
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return filename;
     QByteArray data = file.readAll();
     QJsonDocument doc = QJsonDocument::fromJson(data);

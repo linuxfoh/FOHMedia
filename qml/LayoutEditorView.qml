@@ -8,6 +8,9 @@ Item {
     id: root
     focus: true
 
+    // Prevent Main.qml live presentation shortcuts from hijacking canvas Space-pan & Arrow-nudge
+    readonly property bool capturesNavigationKeys: true
+
     property string selectedItemId: ""
     property string layoutSearchText: ""
 

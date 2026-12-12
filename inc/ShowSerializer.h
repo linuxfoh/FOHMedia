@@ -28,6 +28,6 @@ public:
     /// Load a SlideLayout from a .fohl file
     static class SlideLayout loadLayoutFile(const QString& filePath);
 
-    /// Save a SlideLayout to a .fohl file
-    static void saveLayoutToFile(const class SlideLayout& layout, const QString& filePath);
+    /// Save a SlideLayout to a .fohl file atomically; returns true on success.
+    static bool saveLayoutToFile(const class SlideLayout& layout, const QString& filePath);
 };

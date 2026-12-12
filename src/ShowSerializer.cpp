@@ -6,6 +6,7 @@
 #include "../inc/Library.h"
 
 #include <QFile>
+#include <QSaveFile>
 #include <QTextStream>
 #include <QFileInfo>
 #include <QDir>
@@ -495,13 +496,20 @@ SlideLayout ShowSerializer::loadLayoutFile(const QString& filePath) {
     return SlideLayout::fromJson(doc.object());
 }
 
-void ShowSerializer::saveLayoutToFile(const SlideLayout& layout, const QString& filePath) {
-    QFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        return;
+bool ShowSerializer::saveLayoutToFile(const SlideLayout& layout, const QString& filePath) {
+    if (filePath.isEmpty()) {
+        return false;
     }
-    
-    QJsonDocument doc(layout.toJson());
-    file.write(doc.toJson(QJsonDocument::Indented));
-    file.close();
+
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return false;
+    }
+
+    const QByteArray payload = QJsonDocument(layout.toJson()).toJson(QJsonDocument::Indented);
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
 }
