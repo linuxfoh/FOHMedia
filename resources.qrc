@@ -24,6 +24,13 @@
     <file alias="display-plus.svg">Media/icons/display-plus.svg</file>
     <file alias="image-import.svg">Media/icons/image-import.svg</file>
     <file alias="video-import.svg">Media/icons/video-import.svg</file>
+    <file alias="monitor.svg">Media/icons/monitor.svg</file>
+    <file alias="virtual-display.svg">Media/icons/virtual-display.svg</file>
+    <file alias="cast.svg">Media/icons/cast.svg</file>
+    <file alias="globe.svg">Media/icons/globe.svg</file>
+    <file alias="refresh.svg">Media/icons/refresh.svg</file>
+    <file alias="lock.svg">Media/icons/lock.svg</file>
+    <file alias="identify.svg">Media/icons/identify.svg</file>
 </qresource>
 <qresource prefix="/fohmedia/fonts">
     <file alias="BebasNeue-Regular.ttf">Media/BebasNeue-Regular.ttf</file>
