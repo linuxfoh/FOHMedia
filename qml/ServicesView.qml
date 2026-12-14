@@ -1267,211 +1267,447 @@ SplitView {
                 }
             }
 
-            // Editable Arrangement Editor
-            GroupBox {
+            // Editable Arrangement Editor (matches Slide Deck Editor's Arrangement Studio)
+            Rectangle {
                 id: arrangementGroup
                 Layout.fillWidth: true
                 visible: servicesView.isEditingArrangement
-                
-                label: RowLayout {
-                    spacing: 8
-                    
-                    Label {
-                        text: "Arrangement Editor"
-                        font.bold: true
-                    }
-                    Rectangle {
-                        width: 1
-                        height: 24
-                        color: Qt.rgba(1, 1, 1, 0.2)
-                        Layout.alignment: Qt.AlignVCenter
-                        Layout.leftMargin: 8
-                        Layout.rightMargin: 8
-                    }
+                implicitHeight: arrInnerCol.implicitHeight + 24
+                radius: 8
+                color: "#222226"
+                border.color: "#303038"
+                border.width: 1
 
-                    ToolButton {
-                        id: insertSlideBtn
-                        focusPolicy: Qt.NoFocus
-                        text: "+"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
+                property bool isDraggingFromAvailable: false
+                property bool isDraggingSequence: false
 
-                            visible: parent.hovered
+                // Compute insertion index when entering with a NEW component (not yet in model)
+                function findNewInsertIndex(dropX, dropY) {
+                    let pt = sequenceDropZone.mapToItem(sequenceFlow, dropX, dropY)
+                    let n = sequenceRepeater.count
+                    if (n === 0) return 0
 
-                            text: "Insert Blank Slide"
-
+                    let lastRowIdx = -1
+                    for (let i = 0; i < n; i++) {
+                        let item = sequenceRepeater.itemAt(i)
+                        if (!item) continue
+                        if (pt.y < item.y - 3) {
+                            return i
                         }
-                        onClicked: {
-                            if (slideGrid.currentIndex >= 0) {
-                                AppContext.slideDeckModel.insertBlankSlideAfter(slideGrid.currentIndex)
+                        if (pt.y >= item.y - 3 && pt.y <= item.y + item.height + 3) {
+                            lastRowIdx = i
+                            if (pt.x < item.x + item.width * 0.5) {
+                                return i
                             }
                         }
                     }
-                    
-                    ToolButton {
-                        id: removeSlideBtn
-                        focusPolicy: Qt.NoFocus
-                        text: "-"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-
-                            visible: parent.hovered
-
-                            text: "Remove Slide"
-
-                        }
-                        onClicked: {
-                            if (slideGrid.currentIndex >= 0) {
-                                AppContext.slideDeckModel.removeSlideAndSave(slideGrid.currentIndex)
-                            }
-                        }
-                    }
-                    
-                    Button {
-                        id: changeComponentBtn
-                        focusPolicy: Qt.NoFocus
-                        text: "Change Component ▾"
-                        FohToolTip {
-
-                            visible: parent.hovered
-
-                            text: "Split into new component group"
-
-                        }
-                        enabled: slideGrid.currentIndex >= 0
-                        onClicked: {
-                            changeComponentMenu.open()
-                        }
-
-                        Menu {
-                            id: changeComponentMenu
-                            y: changeComponentBtn.height
-
-                            Instantiator {
-                                model: AppContext.slideDeckModel.availableComponentNames
-                                onObjectAdded: function(index, object) {
-                                    changeComponentMenu.insertItem(index, object)
-                                }
-                                onObjectRemoved: function(index, object) {
-                                    changeComponentMenu.removeItem(object)
-                                }
-                                delegate: MenuItem {
-                                    id: menuItem
-                                    text: modelData
-                                    contentItem: Row {
-                                        spacing: 8
-                                        Rectangle {
-                                            width: 12
-                                            height: 12
-                                            color: window.getComponentColor(modelData)
-                                            border.color: "#222"
-                                            anchors.verticalCenter: parent.verticalCenter
-                                        }
-                                        Text {
-                                            text: menuItem.text
-                                            color: menuItem.enabled ? palette.text : palette.mid
-                                            font: menuItem.font
-                                            anchors.verticalCenter: parent.verticalCenter
-                                        }
-                                    }
-                                    onClicked: {
-                                        changeComponentMenu.close()
-                                        if (slideGrid.currentIndex >= 0) {
-                                            AppContext.slideDeckModel.splitComponentGroup(slideGrid.currentIndex, modelData)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    if (lastRowIdx !== -1) return lastRowIdx + 1
+                    return n
                 }
-                
+
+                // Compute target index when moving an EXISTING item at fromIndex (with same-row hysteresis to prevent jitter)
+                function findMoveTargetIndex(fromIndex, dropX, dropY) {
+                    let pt = sequenceDropZone.mapToItem(sequenceFlow, dropX, dropY)
+                    let n = sequenceRepeater.count
+                    if (n <= 1 || fromIndex < 0 || fromIndex >= n) return fromIndex
+
+                    let fromItem = sequenceRepeater.itemAt(fromIndex)
+                    let rowMatched = false
+                    let lastInRow = -1
+
+                    for (let i = 0; i < n; i++) {
+                        let item = sequenceRepeater.itemAt(i)
+                        if (!item) continue
+
+                        if (pt.y < item.y - 3) {
+                            return i <= fromIndex ? i : Math.max(0, i - 1)
+                        }
+
+                        if (pt.y >= item.y - 3 && pt.y <= item.y + item.height + 3) {
+                            rowMatched = true
+                            lastInRow = i
+                            if (i === fromIndex) continue
+
+                            let sameRow = fromItem && Math.abs(item.y - fromItem.y) <= 8
+
+                            if (pt.x >= item.x && pt.x <= item.x + item.width) {
+                                if (sameRow) {
+                                    if (i < fromIndex && pt.x < item.x + item.width * 0.65) return i
+                                    if (i > fromIndex && pt.x > item.x + item.width * 0.35) return i
+                                    return fromIndex
+                                } else {
+                                    if (pt.x < item.x + item.width * 0.5) {
+                                        return i > fromIndex ? (i - 1) : i
+                                    } else {
+                                        return i > fromIndex ? i : Math.min(n - 1, i + 1)
+                                    }
+                                }
+                            }
+                            if (pt.x < item.x) {
+                                return i < fromIndex ? i : Math.max(0, i - 1)
+                            }
+                        }
+                    }
+
+                    if (rowMatched && lastInRow !== -1) {
+                        return lastInRow
+                    }
+                    return n - 1
+                }
+
                 ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 8
-                
-                Label {
-                    text: "Available Components"
-                    font.bold: true
-                }
-                
-                Flow {
-                    id: availableFlow
-                    Layout.fillWidth: true
-                    spacing: 4
+                    id: arrInnerCol
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.margins: 12
+                    spacing: 10
 
-                    move: Transition {
-                        NumberAnimation { properties: "x,y"; duration: 250; easing.type: Easing.OutQuad }
-                    }
-                    add: Transition {
-                        NumberAnimation { properties: "x,y"; duration: 250; easing.type: Easing.OutQuad }
-                    }
-                    
-                    Repeater {
-                        model: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.componentNames : []
-                        delegate: Item {
-                            id: availableWrapper
-                            property bool isDragging: false
-                            property int calculatedWidth: availableLabel.implicitWidth + 32
-                            width: calculatedWidth
-                            height: 32
-                            property string dragText: modelData
-                            
-                            Rectangle {
-                                id: availablePill
-                                width: availableWrapper.calculatedWidth
-                                height: 32
-                                radius: 2
-                                color: window.getComponentColor(modelData)
-                                border.color: Qt.lighter(color, 1.2)
-                                border.width: 1
-                                z: availableWrapper.isDragging ? 100 : 1
-                                
-                                Label {
-                                    id: availableLabel
-                                    text: modelData
-                                    anchors.centerIn: parent
-                                    font.bold: true
-                                    color: availablePill.color.hslLightness > 0.5 ? "black" : "white"
+                    // Header Toolbar Row
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Label {
+                            text: "ARRANGEMENT EDITOR"
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.9
+                            color: "#9a9ca8"
+                        }
+
+                        Rectangle {
+                            width: 1
+                            height: 16
+                            color: "#343440"
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.leftMargin: 4
+                            Layout.rightMargin: 4
+                        }
+
+                        FohIconButton {
+                            id: insertSlideBtn
+                            iconName: "plus"
+                            iconSize: 15
+                            implicitWidth: 28
+                            implicitHeight: 28
+                            tooltipText: "Insert Blank Slide"
+                            onClicked: {
+                                if (slideGrid.currentIndex >= 0) {
+                                    AppContext.slideDeckModel.insertBlankSlideAfter(slideGrid.currentIndex)
                                 }
-                                
-                                Drag.active: availableMouseArea.drag.active
-                                Drag.supportedActions: Qt.CopyAction
-                                Drag.source: availableWrapper
-                                Drag.hotSpot.x: width / 2
-                                Drag.hotSpot.y: height / 2
-                                
-                                states: [
-                                    State {
-                                        when: availableWrapper.isDragging
-                                        ParentChange { target: availablePill; parent: arrangementGroup }
+                            }
+                        }
+
+                        FohIconButton {
+                            id: removeSlideBtn
+                            iconName: "trash"
+                            iconSize: 15
+                            implicitWidth: 28
+                            implicitHeight: 28
+                            destructive: true
+                            tooltipText: "Remove Slide"
+                            onClicked: {
+                                if (slideGrid.currentIndex >= 0) {
+                                    AppContext.slideDeckModel.removeSlideAndSave(slideGrid.currentIndex)
+                                }
+                            }
+                        }
+
+                        AbstractButton {
+                            id: changeComponentBtn
+                            focusPolicy: Qt.NoFocus
+                            padding: 0
+                            implicitHeight: 26
+                            implicitWidth: chgCompRow.implicitWidth + 16
+                            enabled: slideGrid.currentIndex >= 0
+                            opacity: enabled ? 1.0 : 0.4
+                            onClicked: changeComponentMenu.open()
+
+                            background: Rectangle {
+                                radius: 5
+                                color: changeComponentMenu.visible
+                                       ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                       : (changeComponentBtn.hovered ? "#2c2c36" : "#18181d")
+                                border.color: changeComponentMenu.visible || changeComponentBtn.hovered
+                                              ? palette.highlight
+                                              : "#32323c"
+                                border.width: 1
+                                Behavior on border.color { ColorAnimation { duration: 100 } }
+                            }
+
+                            contentItem: Item {
+                                RowLayout {
+                                    id: chgCompRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    Image {
+                                        source: "qrc:/fohmedia/icons/component-tag-menu.svg"
+                                        sourceSize: Qt.size(14, 14)
+                                        width: 14; height: 14
                                     }
-                                ]
-                                
+                                    Label {
+                                        text: "Change Component"
+                                        font.pixelSize: 11
+                                        color: "#dce0ea"
+                                    }
+                                }
+                            }
+
+                            FohToolTip {
+                                visible: parent.hovered
+                                text: "Split into new component group"
+                            }
+
+                            Menu {
+                                id: changeComponentMenu
+                                y: changeComponentBtn.height + 2
+
+                                Instantiator {
+                                    model: AppContext.slideDeckModel.availableComponentNames
+                                    onObjectAdded: function(index, object) {
+                                        changeComponentMenu.insertItem(index, object)
+                                    }
+                                    onObjectRemoved: function(index, object) {
+                                        changeComponentMenu.removeItem(object)
+                                    }
+                                    delegate: MenuItem {
+                                        id: menuItem
+                                        text: modelData
+                                        contentItem: Row {
+                                            spacing: 8
+                                            Rectangle {
+                                                width: 12
+                                                height: 12
+                                                radius: 2
+                                                color: window.getComponentColor(modelData)
+                                                border.color: "#222"
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+                                            Text {
+                                                text: menuItem.text
+                                                color: menuItem.enabled ? palette.text : palette.mid
+                                                font: menuItem.font
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+                                        }
+                                        onClicked: {
+                                            changeComponentMenu.close()
+                                            if (slideGrid.currentIndex >= 0) {
+                                                AppContext.slideDeckModel.splitComponentGroup(slideGrid.currentIndex, modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: "#2d2d36"
+                    }
+
+                    // ── AVAILABLE COMPONENTS PALETTE ─────────────────────────
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: "AVAILABLE COMPONENTS"
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.8
+                            color: "#8a8c98"
+                            Layout.fillWidth: true
+                        }
+                        Label {
+                            text: "Click to append or drag into sequence"
+                            font.pixelSize: 10
+                            color: "#686a78"
+                        }
+                    }
+
+                    Flow {
+                        id: availableFlow
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        move: Transition {
+                            NumberAnimation { properties: "x,y"; duration: 180; easing.type: Easing.OutCubic }
+                        }
+                        add: Transition {
+                            NumberAnimation { properties: "x,y"; duration: 180; easing.type: Easing.OutCubic }
+                        }
+
+                        Repeater {
+                            model: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.componentNames : []
+                            delegate: Item {
+                                id: availableWrapper
+                                property string dragText: modelData
+                                property bool isDragging: false
+                                property bool dragMoved: false
+                                readonly property color rawColor: window.getComponentColor(modelData)
+                                readonly property bool isDarkColor: rawColor.hslLightness < 0.14
+                                readonly property int calculatedWidth: availableLabel.implicitWidth + 28
+                                width: calculatedWidth
+                                height: 30
+
+                                // Static source pill (dims cleanly as ghost while dragging)
+                                Rectangle {
+                                    id: staticAvailablePill
+                                    anchors.fill: parent
+                                    radius: 6
+                                    color: availableWrapper.isDarkColor
+                                           ? (availableMouseArea.containsMouse ? "#2c2e38" : "#22232b")
+                                           : Qt.rgba(availableWrapper.rawColor.r, availableWrapper.rawColor.g, availableWrapper.rawColor.b,
+                                                     availableMouseArea.containsMouse ? 0.34 : 0.22)
+                                    border.color: availableWrapper.isDarkColor
+                                                  ? (availableMouseArea.containsMouse ? "#6a6d7e" : "#484a58")
+                                                  : Qt.rgba(availableWrapper.rawColor.r, availableWrapper.rawColor.g, availableWrapper.rawColor.b,
+                                                            availableMouseArea.containsMouse ? 0.95 : 0.72)
+                                    border.width: 1
+                                    opacity: availableWrapper.isDragging ? 0.35 : 1.0
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                    Behavior on opacity { NumberAnimation { duration: 100 } }
+
+                                    Rectangle {
+                                        width: 4
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        anchors.margins: 1
+                                        topLeftRadius: 5
+                                        bottomLeftRadius: 5
+                                        color: availableWrapper.isDarkColor ? "#6a6d7e" : availableWrapper.rawColor
+                                    }
+
+                                    Label {
+                                        id: availableLabel
+                                        text: modelData
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 13
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        color: "#f0f2f8"
+                                    }
+                                }
+
+                                // Floating drag proxy (opaque elevated pill lifted cleanly above Arrangements)
+                                Rectangle {
+                                    id: availableDragProxy
+                                    width: availableWrapper.calculatedWidth
+                                    height: 30
+                                    radius: 6
+                                    visible: availableWrapper.isDragging
+                                    scale: availableWrapper.isDragging ? 1.04 : 1.0
+                                    z: 200
+                                    color: "#1e2028"
+                                    border.color: palette.highlight
+                                    border.width: 1.5
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        anchors.margins: 1.5
+                                        radius: 4.5
+                                        color: availableWrapper.isDarkColor
+                                               ? "#2b2d38"
+                                               : Qt.rgba(availableWrapper.rawColor.r, availableWrapper.rawColor.g, availableWrapper.rawColor.b, 0.34)
+                                    }
+
+                                    Rectangle {
+                                        width: 4
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        anchors.margins: 1.5
+                                        topLeftRadius: 4.5
+                                        bottomLeftRadius: 4.5
+                                        color: availableWrapper.isDarkColor ? "#8a8d9e" : availableWrapper.rawColor
+                                    }
+
+                                    Label {
+                                        text: modelData
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 13
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        color: "#ffffff"
+                                    }
+
+                                    Drag.active: availableWrapper.isDragging
+                                    Drag.supportedActions: Qt.CopyAction
+                                    Drag.dragType: Drag.Internal
+                                    Drag.source: availableWrapper
+                                    Drag.hotSpot.x: width / 2
+                                    Drag.hotSpot.y: height / 2
+
+                                    states: [
+                                        State {
+                                            when: availableWrapper.isDragging
+                                            ParentChange { target: availableDragProxy; parent: arrangementGroup }
+                                        }
+                                    ]
+                                }
+
                                 MouseArea {
                                     id: availableMouseArea
                                     anchors.fill: parent
-                                    drag.target: availablePill
-                                    cursorShape: Qt.OpenHandCursor
-                                    
+                                    hoverEnabled: true
+                                    drag.target: availableDragProxy
+                                    drag.threshold: 6
+                                    cursorShape: availableWrapper.isDragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+                                    drag.onActiveChanged: {
+                                        if (drag.active) {
+                                            availableWrapper.dragMoved = true
+                                            availableWrapper.isDragging = true
+                                            arrangementGroup.isDraggingFromAvailable = true
+                                        }
+                                    }
+
                                     onPressed: {
-                                        cursorShape = Qt.ClosedHandCursor
-                                        availableWrapper.isDragging = true
+                                        availableWrapper.dragMoved = false
+                                        availableDragProxy.x = 0
+                                        availableDragProxy.y = 0
                                     }
+
+                                    onClicked: {
+                                        if (!availableWrapper.dragMoved) {
+                                            servicesView.triggerAutoSave()
+                                            AppContext.arrangementModel.appendComponent(modelData)
+                                        }
+                                    }
+
                                     onReleased: {
-                                        cursorShape = Qt.OpenHandCursor
-                                        availablePill.Drag.drop()
-                                        availableWrapper.isDragging = false
-                                        releaseTimer.start()
+                                        if (availableWrapper.isDragging) {
+                                            availableDragProxy.Drag.drop()
+                                            availableWrapper.isDragging = false
+                                            arrangementGroup.isDraggingFromAvailable = false
+                                            availableDragProxy.x = 0
+                                            availableDragProxy.y = 0
+                                            releaseCleanupTimer.restart()
+                                        }
                                     }
-                                    
+
+                                    onCanceled: {
+                                        availableWrapper.isDragging = false
+                                        arrangementGroup.isDraggingFromAvailable = false
+                                        availableDragProxy.x = 0
+                                        availableDragProxy.y = 0
+                                        releaseCleanupTimer.restart()
+                                    }
+
                                     Timer {
-                                        id: releaseTimer
-                                        interval: 10
+                                        id: releaseCleanupTimer
+                                        interval: 20
                                         onTriggered: {
                                             if (servicesView.activeInsertIndex !== -1) {
-                                                AppContext.arrangementModel.removeComponent(servicesView.activeInsertIndex);
-                                                servicesView.activeInsertIndex = -1;
+                                                AppContext.arrangementModel.removeComponent(servicesView.activeInsertIndex)
+                                                servicesView.activeInsertIndex = -1
                                             }
                                         }
                                     }
@@ -1479,188 +1715,320 @@ SplitView {
                             }
                         }
                     }
-                }
-                
-                Rectangle {
-                    Layout.fillWidth: true
-                    height: 1
-                    color: window.palette.mid
-                }
-                
-                Label {
-                    text: "Current Arrangement Sequence"
-                    font.bold: true
-                }
-                
-                Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(40, sequenceFlow.implicitHeight)
-                    DropArea {
-                        id: sequenceOuterDropArea
-                        anchors.fill: parent
-                        
-                        onEntered: (drag) => {
-                            if (drag.source && drag.source.parent === availableFlow) {
-                                let text = drag.source.dragText;
-                                if (servicesView.activeInsertIndex === -1 && text) {
-                                    AppContext.arrangementModel.appendComponent(text);
-                                    servicesView.activeInsertIndex = AppContext.arrangementModel.rowCount() - 1;
-                                }
+
+                    // ── CURRENT SEQUENCE DROP ZONE ───────────────────────────
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 2
+                        spacing: 8
+
+                        Label {
+                            text: "CURRENT SEQUENCE"
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.8
+                            color: "#8a8c98"
+                            Layout.fillWidth: true
+                        }
+
+                        Rectangle {
+                            radius: 9
+                            color: "#18181d"
+                            border.color: "#2e2e38"
+                            border.width: 1
+                            implicitHeight: 18
+                            implicitWidth: seqCountLbl.implicitWidth + 12
+                            Label {
+                                id: seqCountLbl
+                                anchors.centerIn: parent
+                                text: sequenceRepeater.count + (sequenceRepeater.count === 1 ? " section" : " sections")
+                                font.pixelSize: 10
+                                color: "#9a9ca8"
                             }
                         }
-                        
-                        onExited: {
-                            // Only remove if we actually left the DropArea entirely.
-                            // The release timer handles drops outside the window.
-                        }
-                        
-                        onDropped: (drop) => {
-                            if (servicesView.activeInsertIndex !== -1) {
-                                servicesView.activeInsertIndex = -1; // Commit!
-                                drop.accept();
-                                servicesView.triggerAutoSave();
-                            } else if (drop.source && drop.source.dragText) {
-                                let text = drop.source.dragText;
-                                if (text) {
-                                    servicesView.triggerAutoSave();
-                                    AppContext.arrangementModel.appendComponent(text);
-                                }
-                                drop.accept();
-                            }
-                        }
-                        
-                        Flow {
-                            id: sequenceFlow
+                    }
+
+                    // Recessed Studio Drop Container (single unified DropArea — zero flicker!)
+                    Rectangle {
+                        id: sequenceZoneFrame
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(180, Math.max(54, sequenceFlow.implicitHeight + 22))
+                        radius: 7
+                        readonly property bool highlightZone: sequenceDropZone.containsDrag || arrangementGroup.isDraggingSequence
+                        color: highlightZone
+                               ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.06)
+                               : "#16161b"
+                        border.color: highlightZone
+                                      ? palette.highlight
+                                      : "#2b2b34"
+                        border.width: highlightZone ? 1.5 : 1
+                        clip: true
+                        Behavior on border.color { ColorAnimation { duration: 120 } }
+                        Behavior on color { ColorAnimation { duration: 120 } }
+
+                        DropArea {
+                            id: sequenceDropZone
                             anchors.fill: parent
-                            spacing: 4
-                            
-                            move: Transition {
-                                NumberAnimation { properties: "x,y"; duration: 250; easing.type: Easing.OutQuad }
+
+                            onEntered: (drag) => {
+                                if (drag.source && drag.source.parent === availableFlow) {
+                                    let text = drag.source.dragText
+                                    if (servicesView.activeInsertIndex === -1 && text) {
+                                        let idx = arrangementGroup.findNewInsertIndex(drag.x, drag.y)
+                                        AppContext.arrangementModel.insertComponent(idx, text)
+                                        servicesView.activeInsertIndex = idx
+                                    }
+                                }
                             }
-                            add: Transition {
-                                NumberAnimation { properties: "x,y"; duration: 250; easing.type: Easing.OutQuad }
-                            }
-                            
-                            Repeater {
-                                model: AppContext.arrangementModel
-                                delegate: Item {
-                                    id: sequenceWrapper
-                                    property int itemIndex: index
-                                    property int calculatedWidth: sequenceLabel.implicitWidth + 48
-                                    width: calculatedWidth
-                                    height: 32
-                                    
-                                    Rectangle {
-                                        id: sequencePill
-                                        height: 32
-                                        width: sequenceWrapper.calculatedWidth
-                                        radius: 2
-                                        opacity: index === servicesView.activeInsertIndex ? 0 : 1
-                                        color: window.getComponentColor(model.componentName)
-                                        border.color: Qt.lighter(color, 1.2)
-                                        border.width: 1
-                                        z: sequenceMouseArea.drag.active ? 100 : 1
-                                        
-                                        Label {
-                                            id: sequenceLabel
-                                            text: model.componentName
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.left: parent.left
-                                            anchors.leftMargin: 16
-                                            font.bold: true
-                                            color: sequencePill.color.hslLightness > 0.5 ? "black" : "white"
-                                        }
-                                        
-                                        ToolButton {
-                                            anchors.right: parent.right
-                                            anchors.rightMargin: 4
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 24
-                                            height: 24
-                                            padding: 0
-                                            text: "✕"
-                                            font.pixelSize: 12
-                                            onClicked: {
-                                                servicesView.triggerAutoSave();
-                                                AppContext.arrangementModel.removeComponent(index);
-                                            }
-                                        }
-                                        
-                                        Drag.active: sequenceMouseArea.drag.active
-                                        Drag.supportedActions: Qt.MoveAction
-                                        Drag.source: sequenceWrapper
-                                        Drag.hotSpot.x: width / 2
-                                        Drag.hotSpot.y: height / 2
-                                        
-                                        states: [
-                                            State {
-                                                when: sequenceMouseArea.drag.active
-                                                ParentChange { target: sequencePill; parent: arrangementGroup }
-                                            }
-                                        ]
-                                        
-                                        MouseArea {
-                                            id: sequenceMouseArea
-                                            anchors.fill: parent
-                                            anchors.rightMargin: 32
-                                            drag.target: sequencePill
-                                            cursorShape: Qt.OpenHandCursor
-                                            
-                                            onPressed: cursorShape = Qt.ClosedHandCursor
-                                            onReleased: {
-                                                cursorShape = Qt.OpenHandCursor
-                                                servicesView.triggerAutoSave();
-                                            }
+
+                            onPositionChanged: (drag) => {
+                                if (!drag.source) return
+                                if (drag.source.parent === availableFlow) {
+                                    let text = drag.source.dragText
+                                    if (servicesView.activeInsertIndex === -1 && text) {
+                                        let idx = arrangementGroup.findNewInsertIndex(drag.x, drag.y)
+                                        AppContext.arrangementModel.insertComponent(idx, text)
+                                        servicesView.activeInsertIndex = idx
+                                    } else if (servicesView.activeInsertIndex !== -1) {
+                                        let fromIdx = servicesView.activeInsertIndex
+                                        let toIdx = arrangementGroup.findMoveTargetIndex(fromIdx, drag.x, drag.y)
+                                        if (toIdx !== fromIdx) {
+                                            servicesView.triggerAutoSave()
+                                            AppContext.arrangementModel.moveComponent(fromIdx, toIdx)
+                                            servicesView.activeInsertIndex = toIdx
                                         }
                                     }
-                                    
-                                    DropArea {
-                                        id: sequenceDropArea
-                                        anchors.fill: parent
-                                        
-                                        onPositionChanged: (drag) => {
-                                            let sourceIsAvailable = (drag.source && drag.source.parent === availableFlow);
-                                            let sourceIsSequence = (drag.source && drag.source.parent === sequenceFlow);
-                                            
-                                            if (sourceIsAvailable && servicesView.activeInsertIndex !== -1) {
-                                                let insertIndex = drag.x < width / 2 ? index : index + 1;
-                                                let fromIndex = servicesView.activeInsertIndex;
-                                                
-                                                if (fromIndex !== insertIndex) {
-                                                    if (fromIndex < insertIndex) insertIndex--;
-                                                    if (fromIndex !== insertIndex) {
-                                                        servicesView.triggerAutoSave();
-                                                        AppContext.arrangementModel.moveComponent(fromIndex, insertIndex);
-                                                        servicesView.activeInsertIndex = insertIndex;
-                                                    }
-                                                }
-                                            } else if (sourceIsSequence) {
-                                                let fromIndex = drag.source.itemIndex;
-                                                let insertIndex = drag.x < width / 2 ? index : index + 1;
-                                                
-                                                if (fromIndex !== insertIndex) {
-                                                    if (fromIndex < insertIndex) insertIndex--;
-                                                    if (fromIndex !== insertIndex) {
-                                                        servicesView.triggerAutoSave();
-                                                        AppContext.arrangementModel.moveComponent(fromIndex, insertIndex);
-                                                    }
+                                } else if (drag.source.parent === sequenceFlow) {
+                                    let fromIdx = drag.source.itemIndex
+                                    let toIdx = arrangementGroup.findMoveTargetIndex(fromIdx, drag.x, drag.y)
+                                    if (toIdx !== fromIdx) {
+                                        servicesView.triggerAutoSave()
+                                        AppContext.arrangementModel.moveComponent(fromIdx, toIdx)
+                                    }
+                                }
+                            }
+
+                            onExited: {
+                                if (arrangementGroup.isDraggingFromAvailable && servicesView.activeInsertIndex !== -1) {
+                                    AppContext.arrangementModel.removeComponent(servicesView.activeInsertIndex)
+                                    servicesView.activeInsertIndex = -1
+                                }
+                            }
+
+                            onDropped: (drop) => {
+                                if (servicesView.activeInsertIndex !== -1) {
+                                    servicesView.activeInsertIndex = -1
+                                    drop.accept()
+                                    servicesView.triggerAutoSave()
+                                } else if (drop.source && drop.source.parent === availableFlow && drop.source.dragText) {
+                                    let idx = arrangementGroup.findNewInsertIndex(drop.x, drop.y)
+                                    servicesView.triggerAutoSave()
+                                    AppContext.arrangementModel.insertComponent(idx, drop.source.dragText)
+                                    drop.accept()
+                                } else if (drop.source && drop.source.parent === sequenceFlow) {
+                                    drop.accept()
+                                    servicesView.triggerAutoSave()
+                                }
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                width: parent.width - 32
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                visible: sequenceRepeater.count === 0
+                                text: "Click any component above or drag it here to build the arrangement sequence."
+                                font.pixelSize: 11
+                                font.italic: true
+                                color: "#6a6c7a"
+                            }
+
+                            ScrollView {
+                                id: seqScroll
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                clip: true
+                                contentWidth: availableWidth
+                                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                                ScrollBar.vertical: ScrollBar {
+                                    id: seqVScroll
+                                    policy: ScrollBar.AsNeeded
+                                    width: 6
+                                    contentItem: Rectangle {
+                                        implicitWidth: 4
+                                        radius: 2
+                                        color: seqVScroll.pressed ? palette.highlight : "#4c4c58"
+                                        opacity: seqVScroll.active ? 0.85 : 0.35
+                                    }
+                                }
+
+                                Flow {
+                                    id: sequenceFlow
+                                    width: seqScroll.availableWidth
+                                    spacing: 6
+
+                                    move: Transition {
+                                        NumberAnimation { properties: "x,y"; duration: 160; easing.type: Easing.OutCubic }
+                                    }
+                                    add: Transition {
+                                        NumberAnimation { properties: "x,y"; duration: 160; easing.type: Easing.OutCubic }
+                                    }
+
+                                    Repeater {
+                                        id: sequenceRepeater
+                                        model: AppContext.arrangementModel
+                                        delegate: Item {
+                                            id: sequenceWrapper
+                                            property int itemIndex: index
+                                            readonly property color rawColor: window.getComponentColor(model.componentName)
+                                            readonly property bool isDarkColor: rawColor.hslLightness < 0.14
+                                            readonly property bool isInsertSlot: index === servicesView.activeInsertIndex
+                                            readonly property int calculatedWidth: sequenceLabel.implicitWidth + 56
+                                            width: calculatedWidth
+                                            height: 32
+
+                                            // Glowing amber target slot placeholder while dragging/inserting
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                radius: 6
+                                                visible: sequenceWrapper.isInsertSlot || sequenceMouseArea.drag.active
+                                                color: Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.14)
+                                                border.color: palette.highlight
+                                                border.width: 1
+
+                                                Label {
+                                                    anchors.centerIn: parent
+                                                    text: model.componentName
+                                                    font.pixelSize: 11
+                                                    font.bold: true
+                                                    color: palette.highlight
+                                                    opacity: 0.75
                                                 }
                                             }
-                                        }
-                                        
-                                        onDropped: (drop) => {
-                                            if (servicesView.activeInsertIndex !== -1) {
-                                                servicesView.activeInsertIndex = -1;
-                                                drop.accept();
-                                                servicesView.triggerAutoSave();
-                                            } else if (drop.source && drop.source.dragText) {
-                                                let text = drop.source.dragText;
-                                                let insertIndex = drop.x < width / 2 ? index : index + 1;
-                                                if (text) {
-                                                    servicesView.triggerAutoSave();
-                                                    AppContext.arrangementModel.insertComponent(insertIndex, text);
+
+                                            // Interactive Sequence Component Pill (opaque dark base when lifted)
+                                            Rectangle {
+                                                id: sequencePill
+                                                height: 32
+                                                width: sequenceWrapper.calculatedWidth
+                                                radius: 6
+                                                visible: !sequenceWrapper.isInsertSlot
+                                                scale: sequenceMouseArea.drag.active ? 1.04 : 1.0
+                                                color: sequenceMouseArea.drag.active
+                                                       ? "#1e2028"
+                                                       : (sequenceWrapper.isDarkColor
+                                                          ? (sequenceMouseArea.containsMouse ? "#2c2e38" : "#22232b")
+                                                          : Qt.rgba(sequenceWrapper.rawColor.r, sequenceWrapper.rawColor.g, sequenceWrapper.rawColor.b,
+                                                                    sequenceMouseArea.containsMouse ? 0.34 : 0.24))
+                                                border.color: sequenceMouseArea.drag.active
+                                                              ? palette.highlight
+                                                              : (sequenceWrapper.isDarkColor
+                                                                 ? (sequenceMouseArea.containsMouse ? "#6a6d7e" : "#484a58")
+                                                                 : Qt.rgba(sequenceWrapper.rawColor.r, sequenceWrapper.rawColor.g, sequenceWrapper.rawColor.b,
+                                                                           sequenceMouseArea.containsMouse ? 0.95 : 0.78))
+                                                border.width: sequenceMouseArea.drag.active ? 1.5 : 1
+                                                z: sequenceMouseArea.drag.active ? 200 : 1
+
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 1.5
+                                                    radius: 4.5
+                                                    visible: sequenceMouseArea.drag.active
+                                                    color: sequenceWrapper.isDarkColor
+                                                           ? "#2b2d38"
+                                                           : Qt.rgba(sequenceWrapper.rawColor.r, sequenceWrapper.rawColor.g, sequenceWrapper.rawColor.b, 0.34)
                                                 }
-                                                drop.accept();
+
+                                                Rectangle {
+                                                    width: 4
+                                                    anchors.left: parent.left
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    anchors.margins: sequenceMouseArea.drag.active ? 1.5 : 1
+                                                    topLeftRadius: 4.5
+                                                    bottomLeftRadius: 4.5
+                                                    color: sequenceWrapper.isDarkColor ? "#6a6d7e" : sequenceWrapper.rawColor
+                                                }
+
+                                                Image {
+                                                    id: seqGrip
+                                                    anchors.left: parent.left
+                                                    anchors.leftMargin: 8
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    source: "qrc:/fohmedia/icons/grip-vertical.svg"
+                                                    sourceSize: Qt.size(12, 12)
+                                                    width: 12; height: 12
+                                                    opacity: sequenceMouseArea.drag.active ? 0.9 : 0.45
+                                                }
+
+                                                Label {
+                                                    id: sequenceLabel
+                                                    text: model.componentName
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    anchors.left: seqGrip.right
+                                                    anchors.leftMargin: 4
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                    color: "#f2f3f8"
+                                                }
+
+                                                FohIconButton {
+                                                    id: removeSeqBtn
+                                                    iconName: "close"
+                                                    iconSize: 10
+                                                    implicitWidth: 20
+                                                    implicitHeight: 20
+                                                    destructive: true
+                                                    normalColor: "#b8bac6"
+                                                    anchors.right: parent.right
+                                                    anchors.rightMargin: 5
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    z: 2
+                                                    tooltipText: "Remove from sequence"
+                                                    onClicked: {
+                                                        servicesView.triggerAutoSave()
+                                                        AppContext.arrangementModel.removeComponent(index)
+                                                    }
+                                                }
+
+                                                Drag.active: sequenceMouseArea.drag.active
+                                                Drag.supportedActions: Qt.MoveAction
+                                                Drag.dragType: Drag.Internal
+                                                Drag.source: sequenceWrapper
+                                                Drag.hotSpot.x: width / 2
+                                                Drag.hotSpot.y: height / 2
+
+                                                states: [
+                                                    State {
+                                                        when: sequenceMouseArea.drag.active
+                                                        ParentChange { target: sequencePill; parent: arrangementGroup }
+                                                    }
+                                                ]
+
+                                                MouseArea {
+                                                    id: sequenceMouseArea
+                                                    anchors.fill: parent
+                                                    anchors.rightMargin: 28
+                                                    hoverEnabled: true
+                                                    drag.target: sequencePill
+                                                    drag.threshold: 4
+                                                    cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+                                                    drag.onActiveChanged: {
+                                                        arrangementGroup.isDraggingSequence = drag.active
+                                                        if (!drag.active) {
+                                                            sequencePill.x = 0
+                                                            sequencePill.y = 0
+                                                        }
+                                                    }
+
+                                                    onReleased: {
+                                                        arrangementGroup.isDraggingSequence = false
+                                                        sequencePill.x = 0
+                                                        sequencePill.y = 0
+                                                        servicesView.triggerAutoSave()
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1669,51 +2037,83 @@ SplitView {
                         }
                     }
                 }
-            }
             }
 
-            // Read-only Arrangement Chips
+            // Read-only Arrangement Chips (matches studio Arrangement Editor pill theme)
             Flow {
                 id: arrangementList
                 Layout.fillWidth: true
                 visible: !servicesView.isEditingArrangement
-                spacing: 4
+                spacing: 6
                 clip: true
-                bottomPadding: 17
-                
+                bottomPadding: 14
+
                 Repeater {
                     model: AppContext.arrangementModel
                     delegate: Rectangle {
-                        width: componentText.implicitWidth + 32
-                        height: 32
-                        radius: 2
-                    color: window.getComponentColor(componentName)
-                    border.color: isActive ? window.palette.highlight : Qt.lighter(color, 1.2)
-                    border.width: isActive ? 2 : 1
-                    
-                    Label {
-                        id: componentText
-                        anchors.centerIn: parent
-                        text: componentName
-                        font.bold: true
-                        color: parent.color.hslLightness > 0.5 ? "black" : "white"
-                    }
-                    
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            AppContext.arrangementModel.setActiveComponentIndex(index)
-                            // Jump to the specific occurrence in the arrangement
-                            let slideIndex = AppContext.slideDeckModel.firstSlideIndexOfArrangementIndex(index)
-                            if (slideIndex !== -1) {
-                                slideGrid.positionViewAtIndex(slideIndex, GridView.Beginning)
-                                slideGrid.currentIndex = slideIndex
-                                AppContext.displayEngine.jumpToSlide(slideIndex)
+                        id: readonlyChip
+                        readonly property color rawColor: window.getComponentColor(componentName)
+                        readonly property bool isDarkColor: rawColor.hslLightness < 0.14
+                        width: componentText.implicitWidth + 28
+                        height: 30
+                        radius: 6
+                        color: {
+                            if (isDarkColor) {
+                                if (isActive) return "#2f313d"
+                                return chipMouse.containsMouse ? "#2c2e38" : "#22232b"
+                            }
+                            let alpha = isActive ? 0.36 : (chipMouse.containsMouse ? 0.32 : 0.22)
+                            return Qt.rgba(rawColor.r, rawColor.g, rawColor.b, alpha)
+                        }
+                        border.color: {
+                            if (isActive) return window.palette.highlight
+                            if (isDarkColor) return chipMouse.containsMouse ? "#6a6d7e" : "#484a58"
+                            return Qt.rgba(rawColor.r, rawColor.g, rawColor.b, chipMouse.containsMouse ? 0.95 : 0.72)
+                        }
+                        border.width: isActive ? 2 : 1
+                        Behavior on color { ColorAnimation { duration: 100 } }
+                        Behavior on border.color { ColorAnimation { duration: 100 } }
+
+                        // Solid left color accent rail
+                        Rectangle {
+                            width: 4
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.margins: isActive ? 2 : 1
+                            topLeftRadius: isActive ? 4 : 5
+                            bottomLeftRadius: isActive ? 4 : 5
+                            color: readonlyChip.isDarkColor ? "#6a6d7e" : readonlyChip.rawColor
+                        }
+
+                        Label {
+                            id: componentText
+                            text: componentName
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: 13
+                            font.pixelSize: 12
+                            font.bold: true
+                            color: isActive ? "#ffffff" : "#f0f2f8"
+                        }
+
+                        MouseArea {
+                            id: chipMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                AppContext.arrangementModel.setActiveComponentIndex(index)
+                                // Jump to the specific occurrence in the arrangement
+                                let slideIndex = AppContext.slideDeckModel.firstSlideIndexOfArrangementIndex(index)
+                                if (slideIndex !== -1) {
+                                    slideGrid.positionViewAtIndex(slideIndex, GridView.Beginning)
+                                    slideGrid.currentIndex = slideIndex
+                                    AppContext.displayEngine.jumpToSlide(slideIndex)
+                                }
                             }
                         }
                     }
-                }
                 }
             }
             DropArea {

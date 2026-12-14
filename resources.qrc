@@ -38,6 +38,7 @@
     <file alias="sliders.svg">Media/icons/sliders.svg</file>
     <file alias="palette.svg">Media/icons/palette.svg</file>
     <file alias="reset.svg">Media/icons/reset.svg</file>
+    <file alias="plus.svg">Media/icons/plus.svg</file>
 </qresource>
 <qresource prefix="/fohmedia/fonts">
     <file alias="BebasNeue-Regular.ttf">Media/BebasNeue-Regular.ttf</file>

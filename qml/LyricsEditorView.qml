@@ -639,10 +639,12 @@ Item {
                         }
                     }
 
-                    Button {
-                        text: "Save"
-                        highlighted: true
+                    AbstractButton {
+                        id: saveDeckBtn
+                        focusPolicy: Qt.NoFocus
+                        padding: 0
                         implicitHeight: 28
+                        implicitWidth: saveDeckLbl.implicitWidth + 24
                         onClicked: {
                             if (root.editorMode === "images") {
                                 AppContext.lyricsModel.saveDeck(false)
@@ -650,6 +652,26 @@ Item {
                                 AppContext.lyricsModel.rawLyricsText = lyricsEditor.text
                                 AppContext.lyricsModel.saveDeck(true)
                             }
+                        }
+                        background: Rectangle {
+                            radius: 5
+                            color: saveDeckBtn.down
+                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.36)
+                                   : (saveDeckBtn.hovered
+                                      ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.28)
+                                      : Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18))
+                            border.color: palette.highlight
+                            border.width: 1
+                            Behavior on color { ColorAnimation { duration: 100 } }
+                        }
+                        contentItem: Label {
+                            id: saveDeckLbl
+                            text: "Save"
+                            font.pixelSize: 12
+                            font.bold: true
+                            color: "#ffffff"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
                         }
                     }
                 }
@@ -1028,423 +1050,931 @@ Item {
             }
         }
 
-        // Middle Pane: Metadata and Arrangement
-        Item {
-            SplitView.preferredWidth: 600
-            SplitView.minimumWidth: 200
+        // Middle Pane: Song Properties, Display Layouts, and Arrangement Studio
+        Rectangle {
+            id: middlePane
+            SplitView.preferredWidth: 520
+            SplitView.minimumWidth: 320
+            color: "#1a1a1e"
             clip: true
+
+            property bool propertiesExpanded: true
+            property bool layoutsExpanded: true
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 8
-                spacing: 16
+                anchors.margins: 10
+                spacing: 10
 
-            GroupBox {
-                label: Label {
-                    text: "Properties"
-                    font.bold: true
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                    topPadding: 10
-                }
-                Layout.fillWidth: true
+                // ── 1. SONG PROPERTIES CARD (Collapsible) ────────────────────
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: propsOuterCol.implicitHeight + 2
+                    radius: 8
+                    color: "#222226"
+                    border.color: "#303038"
+                    border.width: 1
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 8
+                    ColumnLayout {
+                        id: propsOuterCol
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.margins: 1
+                        spacing: 0
 
-                    TextField {
-                        id: titleField
-                        placeholderText: "Title"
-                        Layout.fillWidth: true
-                        text: AppContext.lyricsModel.currentTitle
-                        onTextEdited: AppContext.lyricsModel.currentTitle = text
-                    }
-
-                    TextField {
-                        id: artistField
-                        placeholderText: "Artist(s)"
-                        Layout.fillWidth: true
-                        text: AppContext.lyricsModel.currentArtists
-                        onTextEdited: AppContext.lyricsModel.currentArtists = text
-                    }
-
-                    TextField {
-                        id: copyrightField
-                        placeholderText: "Copyright"
-                        Layout.fillWidth: true
-                        text: AppContext.lyricsModel.currentCopyright
-                        onTextEdited: AppContext.lyricsModel.currentCopyright = text
-                    }
-
-                    TextField {
-                        id: ccliField
-                        placeholderText: "CCLI Number"
-                        Layout.fillWidth: true
-                        text: AppContext.lyricsModel.currentCcli
-                        onTextEdited: AppContext.lyricsModel.currentCcli = text
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        TextField {
-                            id: keyField
-                            placeholderText: "Key"
+                        // Collapsible Card Header
+                        Rectangle {
                             Layout.fillWidth: true
-                            text: AppContext.lyricsModel.currentKey
-                            onTextEdited: AppContext.lyricsModel.currentKey = text
-                        }
+                            Layout.preferredHeight: 34
+                            topLeftRadius: 7
+                            topRightRadius: 7
+                            bottomLeftRadius: middlePane.propertiesExpanded ? 0 : 7
+                            bottomRightRadius: middlePane.propertiesExpanded ? 0 : 7
+                            color: propsHeaderHover.containsMouse ? "#292930" : "transparent"
 
-                        TextField {
-                            id: tempoField
-                            placeholderText: "Tempo"
-                            Layout.fillWidth: true
-                            text: AppContext.lyricsModel.currentTempo
-                            onTextEdited: AppContext.lyricsModel.currentTempo = text
-                        }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                spacing: 7
 
-                        TextField {
-                            id: themeField
-                            placeholderText: "Theme"
-                            Layout.fillWidth: true
-                            text: AppContext.lyricsModel.currentTheme
-                            onTextEdited: AppContext.lyricsModel.currentTheme = text
-                        }
-                    }
-                }
-            }
-
-            GroupBox {
-                label: Label {
-                    text: "Screen Layouts"
-                    font.bold: true
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                    topPadding: 10
-                }
-                Layout.fillWidth: true
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 8
-
-                    Repeater {
-                        model: AppContext.lyricsModel.screenLayoutMappings
-
-                        RowLayout {
-                            Layout.fillWidth: true
-
-                            Label {
-                                text: modelData.screenName
-                                Layout.preferredWidth: 100
+                                Label {
+                                    text: middlePane.propertiesExpanded ? "\u25BE" : "\u25B8"
+                                    color: "#8a8c98"
+                                    font.pixelSize: 11
+                                }
+                                Label {
+                                    text: "SONG PROPERTIES"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    font.letterSpacing: 0.9
+                                    color: "#9a9ca8"
+                                }
+                                Label {
+                                    visible: !middlePane.propertiesExpanded
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    horizontalAlignment: Text.AlignRight
+                                    font.pixelSize: 11
+                                    color: "#767886"
+                                    text: {
+                                        let parts = []
+                                        if (AppContext.lyricsModel.currentTitle) parts.push(AppContext.lyricsModel.currentTitle)
+                                        if (AppContext.lyricsModel.currentArtists) parts.push(AppContext.lyricsModel.currentArtists)
+                                        if (AppContext.lyricsModel.currentKey) parts.push("Key " + AppContext.lyricsModel.currentKey)
+                                        return parts.join(" · ")
+                                    }
+                                }
+                                Item {
+                                    Layout.fillWidth: true
+                                    visible: middlePane.propertiesExpanded
+                                }
                             }
-                            ComboBox {
-                                id: layoutCombo
+
+                            MouseArea {
+                                id: propsHeaderHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: middlePane.propertiesExpanded = !middlePane.propertiesExpanded
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#2d2d36"
+                            visible: middlePane.propertiesExpanded
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 11
+                            spacing: 7
+                            visible: middlePane.propertiesExpanded
+
+                            TextField {
+                                id: titleField
+                                placeholderText: "Song / Deck Title"
                                 Layout.fillWidth: true
-                                model: AppContext.lyricsModel.availableLayouts
-                                currentIndex: {
-                                    let list = AppContext.lyricsModel.availableLayouts
-                                    if (!list || list.length === 0) return -1
-                                    let target = (modelData.layoutFile || "").replace(/\.fohl$/i, "")
-                                    let idx = list.indexOf(target)
-                                    if (idx >= 0) return idx
-                                    return list.indexOf(modelData.layoutFile || "")
+                                font.bold: true
+                                font.pixelSize: 13
+                                text: AppContext.lyricsModel.currentTitle
+                                onTextEdited: AppContext.lyricsModel.currentTitle = text
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 7
+
+                                TextField {
+                                    id: artistField
+                                    placeholderText: "Artist(s)"
+                                    Layout.fillWidth: true
+                                    text: AppContext.lyricsModel.currentArtists
+                                    onTextEdited: AppContext.lyricsModel.currentArtists = text
                                 }
 
-                                onActivated: function(idx) {
-                                    let chosen = textAt(idx)
-                                    if (chosen !== "") {
-                                        AppContext.lyricsModel.setScreenLayoutMapping(modelData.screenName, chosen)
-                                    }
+                                TextField {
+                                    id: ccliField
+                                    placeholderText: "CCLI #"
+                                    Layout.preferredWidth: 115
+                                    font.family: AppContext.fixedFontFamily
+                                    text: AppContext.lyricsModel.currentCcli
+                                    onTextEdited: AppContext.lyricsModel.currentCcli = text
                                 }
                             }
-                            ToolButton {
-                                text: "❌"
-                                visible: modelData.screenName !== "Audience" && modelData.screenName !== "Stage"
-                                FohToolTip {
 
-                                    visible: parent.hovered
+                            TextField {
+                                id: copyrightField
+                                placeholderText: "Copyright"
+                                Layout.fillWidth: true
+                                text: AppContext.lyricsModel.currentCopyright
+                                onTextEdited: AppContext.lyricsModel.currentCopyright = text
+                            }
 
-                                    text: "Remove layout mapping"
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 7
 
+                                TextField {
+                                    id: keyField
+                                    placeholderText: "Key"
+                                    Layout.fillWidth: true
+                                    text: AppContext.lyricsModel.currentKey
+                                    onTextEdited: AppContext.lyricsModel.currentKey = text
                                 }
-                                onClicked: {
-                                    deleteMappingDialog.screenName = modelData.screenName
-                                    deleteMappingDialog.open()
+
+                                TextField {
+                                    id: tempoField
+                                    placeholderText: "Tempo"
+                                    Layout.fillWidth: true
+                                    text: AppContext.lyricsModel.currentTempo
+                                    onTextEdited: AppContext.lyricsModel.currentTempo = text
+                                }
+
+                                TextField {
+                                    id: themeField
+                                    placeholderText: "Theme"
+                                    Layout.fillWidth: true
+                                    text: AppContext.lyricsModel.currentTheme
+                                    onTextEdited: AppContext.lyricsModel.currentTheme = text
                                 }
                             }
                         }
                     }
+                }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Button {
-                            text: "Add Screen Layout..."
-                            onClicked: addScreenLayoutMenu.open()
+                // ── 2. DISPLAY LAYOUTS & BACKGROUND CARD (Collapsible) ───────
+                Rectangle {
+                    id: layoutsCard
+                    Layout.fillWidth: true
+                    implicitHeight: layoutsOuterCol.implicitHeight + 2
+                    radius: 8
+                    color: "#222226"
+                    border.color: "#303038"
+                    border.width: 1
 
-                            Menu {
-                                id: addScreenLayoutMenu
-                                y: parent.height
+                    readonly property var unmappedScreens: {
+                        let currentMappings = AppContext.lyricsModel.screenLayoutMappings.map(m => m.screenName)
+                        let allScreens = AppContext.screenModel.getScreenNames()
+                        return allScreens.filter(s => currentMappings.indexOf(s) === -1)
+                    }
+                    readonly property string bgVideoPath: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
 
-                                Instantiator {
-                                    model: {
-                                        let currentMappings = AppContext.lyricsModel.screenLayoutMappings.map(m => m.screenName)
-                                        let allScreens = AppContext.screenModel.getScreenNames()
-                                        return allScreens.filter(s => currentMappings.indexOf(s) === -1)
+                    ColumnLayout {
+                        id: layoutsOuterCol
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.margins: 1
+                        spacing: 0
+
+                        // Collapsible Card Header
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            topLeftRadius: 7
+                            topRightRadius: 7
+                            bottomLeftRadius: middlePane.layoutsExpanded ? 0 : 7
+                            bottomRightRadius: middlePane.layoutsExpanded ? 0 : 7
+                            color: layoutsHeaderHover.containsMouse ? "#292930" : "transparent"
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 8
+                                spacing: 7
+
+                                Label {
+                                    text: middlePane.layoutsExpanded ? "\u25BE" : "\u25B8"
+                                    color: "#8a8c98"
+                                    font.pixelSize: 11
+                                }
+                                Label {
+                                    text: "DISPLAY LAYOUTS & MEDIA"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    font.letterSpacing: 0.9
+                                    color: "#9a9ca8"
+                                    Layout.fillWidth: true
+                                }
+
+                                // Sleek chip button to add unmapped screen layout
+                                AbstractButton {
+                                    id: addLayoutChipBtn
+                                    visible: middlePane.layoutsExpanded
+                                    enabled: layoutsCard.unmappedScreens.length > 0
+                                    focusPolicy: Qt.NoFocus
+                                    padding: 0
+                                    implicitHeight: 24
+                                    implicitWidth: addLayRow.implicitWidth + 14
+                                    opacity: enabled ? 1.0 : 0.4
+                                    onClicked: addScreenLayoutMenu.open()
+
+                                    background: Rectangle {
+                                        radius: 5
+                                        color: addLayoutChipBtn.hovered ? "#2e2e38" : "#18181d"
+                                        border.color: addLayoutChipBtn.hovered ? palette.highlight : "#32323c"
+                                        border.width: 1
+                                        Behavior on border.color { ColorAnimation { duration: 100 } }
                                     }
-                                    onObjectAdded: function(index, object) { addScreenLayoutMenu.insertItem(index, object) }
-                                    onObjectRemoved: function(index, object) { addScreenLayoutMenu.removeItem(object) }
-                                    delegate: MenuItem {
-                                        text: modelData
-                                        onTriggered: {
-                                            AppContext.lyricsModel.addScreenLayoutMapping(modelData, "Default.fohl")
+                                    contentItem: Item {
+                                        RowLayout {
+                                            id: addLayRow
+                                            anchors.centerIn: parent
+                                            spacing: 5
+                                            Image {
+                                                source: "qrc:/fohmedia/icons/display-plus.svg"
+                                                sourceSize: Qt.size(13, 13)
+                                                width: 13; height: 13
+                                            }
+                                            Label {
+                                                text: "Add Display"
+                                                font.pixelSize: 11
+                                                color: "#d8dae4"
+                                            }
+                                        }
+                                    }
+                                    FohToolTip {
+                                        visible: parent.hovered
+                                        text: layoutsCard.unmappedScreens.length > 0
+                                              ? "Map an additional display layout to this deck"
+                                              : "All configured displays are already mapped"
+                                    }
+
+                                    Menu {
+                                        id: addScreenLayoutMenu
+                                        y: parent.height + 2
+
+                                        Instantiator {
+                                            model: layoutsCard.unmappedScreens
+                                            onObjectAdded: function(index, object) { addScreenLayoutMenu.insertItem(index, object) }
+                                            onObjectRemoved: function(index, object) { addScreenLayoutMenu.removeItem(object) }
+                                            delegate: MenuItem {
+                                                text: modelData
+                                                onTriggered: {
+                                                    AppContext.lyricsModel.addScreenLayoutMapping(modelData, "Default.fohl")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    visible: !middlePane.layoutsExpanded
+                                    font.pixelSize: 11
+                                    color: "#767886"
+                                    text: AppContext.lyricsModel.screenLayoutMappings.length + " displays" + (layoutsCard.bgVideoPath !== "" ? " · BG Video" : "")
+                                }
+                            }
+
+                            MouseArea {
+                                id: layoutsHeaderHover
+                                anchors.fill: parent
+                                anchors.rightMargin: middlePane.layoutsExpanded ? (addLayoutChipBtn.implicitWidth + 14) : 0
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: middlePane.layoutsExpanded = !middlePane.layoutsExpanded
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#2d2d36"
+                            visible: middlePane.layoutsExpanded
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 11
+                            spacing: 8
+                            visible: middlePane.layoutsExpanded
+
+                            Repeater {
+                                model: AppContext.lyricsModel.screenLayoutMappings
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Image {
+                                        source: "qrc:/fohmedia/icons/monitor.svg"
+                                        sourceSize: Qt.size(14, 14)
+                                        width: 14; height: 14
+                                        opacity: 0.65
+                                    }
+
+                                    Label {
+                                        text: modelData.screenName
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                        color: "#d4d6e0"
+                                        Layout.preferredWidth: 82
+                                        elide: Text.ElideRight
+                                    }
+
+                                    ComboBox {
+                                        id: layoutCombo
+                                        Layout.fillWidth: true
+                                        model: AppContext.lyricsModel.availableLayouts
+                                        onActivated: function(idx) {
+                                            let chosen = textAt(idx)
+                                            if (chosen !== "") {
+                                                AppContext.lyricsModel.setScreenLayoutMapping(modelData.screenName, chosen)
+                                            }
+                                        }
+                                    }
+                                    Binding {
+                                        target: layoutCombo
+                                        property: "currentIndex"
+                                        value: {
+                                            let list = AppContext.lyricsModel.availableLayouts
+                                            if (!list || list.length === 0) return -1
+                                            let target = (modelData.layoutFile || "").replace(/\.fohl$/i, "")
+                                            let idx = list.indexOf(target)
+                                            if (idx >= 0) return idx
+                                            return list.indexOf(modelData.layoutFile || "")
+                                        }
+                                    }
+
+                                    FohIconButton {
+                                        iconName: "trash"
+                                        iconSize: 14
+                                        implicitWidth: 28
+                                        implicitHeight: 28
+                                        destructive: true
+                                        visible: modelData.screenName !== "Audience" && modelData.screenName !== "Stage"
+                                        tooltipText: "Remove layout mapping"
+                                        onClicked: {
+                                            deleteMappingDialog.screenName = modelData.screenName
+                                            deleteMappingDialog.open()
                                         }
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        
-                        Label {
-                            text: "Background Video:"
-                        }
-                        
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 4
-                            
-                            ToolButton {
-                                id: bgVideoBtn
-                                text: "🎥"
-                                font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                                FohToolTip {
-
-                                    visible: parent.hovered
-
-                                    text: AppContext.lyricsModel.currentDeck && AppContext.lyricsModel.currentDeck.globalBackgroundMedia !== "" ? "Change Background Video\nCurrent: " + AppContext.lyricsModel.currentDeck.globalBackgroundMedia : "Set Background Video"
-
-                                }
-                                onClicked: bgVideoDialog.open()
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 1
+                                color: "#2b2b34"
+                                Layout.topMargin: 2
                             }
-                            
-                            ToolButton {
-                                id: clearBgVideoBtn
-                                text: "❌"
-                                font.pixelSize: 12
-                                visible: AppContext.lyricsModel.currentDeck && AppContext.lyricsModel.currentDeck.globalBackgroundMedia !== ""
-                                FohToolTip {
 
-                                    visible: parent.hovered
+                            // Sleek Background Video Picker Row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
 
-                                    text: "Remove Background Video"
-
+                                Label {
+                                    text: "Background"
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                    color: "#b4b6c2"
+                                    Layout.preferredWidth: 104
                                 }
-                                onClicked: {
+
+                                Rectangle {
+                                    id: bgVideoChip
+                                    Layout.fillWidth: true
+                                    implicitHeight: 32
+                                    radius: 6
+                                    color: bgChipHover.containsMouse ? "#24242d" : "#18181d"
+                                    border.color: layoutsCard.bgVideoPath !== ""
+                                                  ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.5)
+                                                  : (bgChipHover.containsMouse ? "#424452" : "#2d2d36")
+                                    border.width: 1
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 9
+                                        anchors.rightMargin: 4
+                                        spacing: 7
+
+                                        Image {
+                                            source: "qrc:/fohmedia/icons/video.svg"
+                                            sourceSize: Qt.size(14, 14)
+                                            width: 14; height: 14
+                                            opacity: layoutsCard.bgVideoPath !== "" ? 1.0 : 0.55
+                                        }
+
+                                        Label {
+                                            text: layoutsCard.bgVideoPath !== ""
+                                                  ? layoutsCard.bgVideoPath.split('/').pop()
+                                                  : "None — click to choose video..."
+                                            elide: Text.ElideMiddle
+                                            Layout.fillWidth: true
+                                            font.pixelSize: 12
+                                            color: layoutsCard.bgVideoPath !== "" ? "#eceef4" : "#747684"
+                                            font.italic: layoutsCard.bgVideoPath === ""
+                                        }
+
+                                        FohIconButton {
+                                            id: clearBgVideoBtn
+                                            iconName: "close"
+                                            iconSize: 12
+                                            implicitWidth: 24
+                                            implicitHeight: 24
+                                            destructive: true
+                                            visible: layoutsCard.bgVideoPath !== ""
+                                            tooltipText: "Remove Background Video"
+                                            z: 2
+                                            onClicked: {
+                                                if (AppContext.lyricsModel.currentDeck) {
+                                                    AppContext.lyricsModel.currentDeck.globalBackgroundMedia = ""
+                                                    AppContext.lyricsModel.saveDeck(false)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: bgChipHover
+                                        anchors.fill: parent
+                                        anchors.rightMargin: clearBgVideoBtn.visible ? 30 : 0
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: bgVideoDialog.open()
+                                    }
+
+                                    FohToolTip {
+                                        visible: bgChipHover.containsMouse && !clearBgVideoBtn.hovered
+                                        text: layoutsCard.bgVideoPath !== ""
+                                              ? ("Change Background Video\nCurrent: " + layoutsCard.bgVideoPath)
+                                              : "Select Background Video"
+                                    }
+                                }
+                            }
+
+                            MediaPickerDialog {
+                                id: bgVideoDialog
+                                mediaType: "video"
+                                onFileSelected: function(filePath, fileUrl) {
                                     if (AppContext.lyricsModel.currentDeck) {
-                                        AppContext.lyricsModel.currentDeck.globalBackgroundMedia = ""
+                                        AppContext.lyricsModel.currentDeck.globalBackgroundMedia = filePath
                                         AppContext.lyricsModel.saveDeck(false)
                                     }
                                 }
                             }
-                            
-                            Label {
-                                text: AppContext.lyricsModel.currentDeck && AppContext.lyricsModel.currentDeck.globalBackgroundMedia !== "" ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia.split('/').pop() : "None"
-                                elide: Text.ElideLeft
-                                Layout.fillWidth: true
-                                color: "#888"
-                                font.italic: true
-                            }
-                        }
-                    }
-
-                    MediaPickerDialog {
-                        id: bgVideoDialog
-                        mediaType: "video"
-                        onFileSelected: function(filePath, fileUrl) {
-                            if (AppContext.lyricsModel.currentDeck) {
-                                AppContext.lyricsModel.currentDeck.globalBackgroundMedia = filePath
-                                AppContext.lyricsModel.saveDeck(false)
-                            }
                         }
                     }
                 }
-            }
 
-            GroupBox {
-                id: arrangementGroup
-                label: Label {
-                    text: "Arrangements"
-                    font.bold: true
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                }
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                property int activeInsertIndex: -1
+                // ── 3. ARRANGEMENTS STUDIO CARD ──────────────────────────────
+                Rectangle {
+                    id: arrangementGroup
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: 8
+                    color: "#222226"
+                    border.color: "#303038"
+                    border.width: 1
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 16
+                    property int activeInsertIndex: -1
+                    property bool isDraggingFromAvailable: false
+                    property bool isDraggingSequence: false
 
-                    RowLayout {
-                        Layout.fillWidth: true
+                    // Compute insertion index when entering with a NEW component (not yet in model)
+                    function findNewInsertIndex(dropX, dropY) {
+                        let pt = sequenceDropZone.mapToItem(sequenceFlow, dropX, dropY)
+                        let n = sequenceRepeater.count
+                        if (n === 0) return 0
 
-                        Label {
-                            text: "Default Arrangement:"
-                        }
-                        ComboBox {
-                            Layout.fillWidth: true
-                            model: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.arrangementNames : []
-                            currentIndex: {
-                                if (!AppContext.lyricsModel.currentDeck) return -1;
-                                return find(AppContext.lyricsModel.currentDeck.defaultArrangementName);
+                        let lastRowIdx = -1
+                        for (let i = 0; i < n; i++) {
+                            let item = sequenceRepeater.itemAt(i)
+                            if (!item) continue
+                            if (pt.y < item.y - 3) {
+                                return i
                             }
-                            onActivated: function(index) {
-                                if (AppContext.lyricsModel.currentDeck && index >= 0) {
-                                    AppContext.lyricsModel.setDefaultArrangementName(AppContext.lyricsModel.currentDeck.arrangementNames[index]);
+                            if (pt.y >= item.y - 3 && pt.y <= item.y + item.height + 3) {
+                                lastRowIdx = i
+                                if (pt.x < item.x + item.width * 0.5) {
+                                    return i
                                 }
                             }
                         }
+                        if (lastRowIdx !== -1) return lastRowIdx + 1
+                        return n
                     }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        
-                        Label {
-                            text: "Active:"
-                        }
-                        
-                        ComboBox {
-                            Layout.fillWidth: true
-                            model: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.arrangementNames : []
-                            currentIndex: {
-                                if (!AppContext.lyricsModel.currentDeck) return -1;
-                                return find(AppContext.lyricsModel.currentDeck.activeArrangementName);
-                            }
-                            onActivated: function(index) {
-                                if (AppContext.lyricsModel.currentDeck && index >= 0) {
-                                    AppContext.lyricsModel.setActiveArrangementName(AppContext.lyricsModel.currentDeck.arrangementNames[index]);
-                                    arrangementAutoSaveTimer.restart();
-                                }
-                            }
-                        }
-                        
-                        Button {
-                            text: "New"
-                            onClicked: newArrangementDialog.open()
-                        }
-                        
-                        Button {
-                            text: "Clone"
-                            onClicked: cloneArrangementDialog.open()
-                        }
-                        
-                        Button {
-                            text: "Rename"
-                            enabled: AppContext.lyricsModel.currentDeck && AppContext.lyricsModel.currentDeck.activeArrangementName !== ""
-                            onClicked: {
-                                renameArrangementDialog.oldName = AppContext.lyricsModel.currentDeck.activeArrangementName;
-                                renameArrangementDialog.open();
-                            }
-                        }
-                        
-                        Button {
-                            text: "Delete"
-                            enabled: (AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.arrangementNames.length : 0) > 1
-                            onClicked: {
-                                if (AppContext.lyricsModel.currentDeck) {
-                                    AppContext.lyricsModel.removeArrangement(AppContext.lyricsModel.currentDeck.activeArrangementName)
-                                    arrangementAutoSaveTimer.restart()
-                                }
-                            }
-                        }
-                    }
-                    
-                    Label {
-                        text: "Available Components"
-                        font.bold: true
-                    }
-                    
-                    Flow {
-                        id: availableFlow
-                        Layout.fillWidth: true
-                        spacing: 4
+                    // Compute target index when moving an EXISTING item at fromIndex (with same-row hysteresis to prevent jitter)
+                    function findMoveTargetIndex(fromIndex, dropX, dropY) {
+                        let pt = sequenceDropZone.mapToItem(sequenceFlow, dropX, dropY)
+                        let n = sequenceRepeater.count
+                        if (n <= 1 || fromIndex < 0 || fromIndex >= n) return fromIndex
 
-                        move: Transition {
-                            NumberAnimation { properties: "x,y"; duration: 250; easing.type: Easing.OutQuad }
-                        }
-                        add: Transition {
-                            NumberAnimation { properties: "x,y"; duration: 250; easing.type: Easing.OutQuad }
-                        }
+                        let fromItem = sequenceRepeater.itemAt(fromIndex)
+                        let rowMatched = false
+                        let lastInRow = -1
 
-                        Repeater {
-                            model: AppContext.lyricsModel.availableComponents
-                            delegate: Item {
-                                id: availableWrapper
-                                property string dragText: modelData
-                                property bool isDragging: false
-                                property int calculatedWidth: availableLabel.implicitWidth + 32
-                                width: calculatedWidth
-                                height: 32
-                                
-                                Rectangle {
-                                    id: availablePill
-                                    height: 32
-                                    width: availableWrapper.calculatedWidth
-                                    radius: 2
-                                    color: window.getComponentColor(modelData)
-                                    border.color: Qt.lighter(color, 1.2)
-                                    border.width: 1
-                                    z: availableWrapper.isDragging ? 100 : 1
-                                    
-                                    Label {
-                                        id: availableLabel
-                                        text: modelData
-                                        anchors.centerIn: parent
-                                        font.bold: true
-                                        color: availablePill.color.hslLightness > 0.5 ? "black" : "white"
-                                    }
-                                    
-                                    Drag.active: availableMouseArea.drag.active
-                                    Drag.supportedActions: Qt.CopyAction
-                                    Drag.dragType: Drag.Internal
-                                    Drag.source: availableWrapper
-                                    Drag.hotSpot.x: width / 2
-                                    Drag.hotSpot.y: height / 2
-                                    
-                                    states: [
-                                        State {
-                                            when: availableWrapper.isDragging
-                                            ParentChange { target: availablePill; parent: arrangementGroup }
+                        for (let i = 0; i < n; i++) {
+                            let item = sequenceRepeater.itemAt(i)
+                            if (!item) continue
+
+                            // Cursor is above this row
+                            if (pt.y < item.y - 3) {
+                                return i <= fromIndex ? i : Math.max(0, i - 1)
+                            }
+
+                            // Cursor is vertically within this row
+                            if (pt.y >= item.y - 3 && pt.y <= item.y + item.height + 3) {
+                                rowMatched = true
+                                lastInRow = i
+                                if (i === fromIndex) continue
+
+                                let sameRow = fromItem && Math.abs(item.y - fromItem.y) <= 8
+
+                                if (pt.x >= item.x && pt.x <= item.x + item.width) {
+                                    if (sameRow) {
+                                        if (i < fromIndex && pt.x < item.x + item.width * 0.65) return i
+                                        if (i > fromIndex && pt.x > item.x + item.width * 0.35) return i
+                                        return fromIndex
+                                    } else {
+                                        if (pt.x < item.x + item.width * 0.5) {
+                                            return i > fromIndex ? (i - 1) : i
+                                        } else {
+                                            return i > fromIndex ? i : Math.min(n - 1, i + 1)
                                         }
-                                    ]
-                                    
+                                    }
+                                }
+                                if (pt.x < item.x) {
+                                    return i < fromIndex ? i : Math.max(0, i - 1)
+                                }
+                            }
+                        }
+
+                        if (rowMatched && lastInRow !== -1) {
+                            return lastInRow
+                        }
+                        return n - 1
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 11
+
+                        // Header Row
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                text: "ARRANGEMENTS"
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 0.9
+                                color: "#9a9ca8"
+                                Layout.fillWidth: true
+                            }
+
+                            // Compact icon action toolbar matching ServicesView
+                            RowLayout {
+                                spacing: 2
+
+                                FohIconButton {
+                                    iconName: "plus"
+                                    iconSize: 16
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    tooltipText: "New Arrangement"
+                                    onClicked: newArrangementDialog.open()
+                                }
+                                FohIconButton {
+                                    iconName: "copy"
+                                    iconSize: 16
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    tooltipText: "Clone Arrangement"
+                                    onClicked: cloneArrangementDialog.open()
+                                }
+                                FohIconButton {
+                                    iconName: "rename"
+                                    iconSize: 16
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    enabled: Boolean(AppContext.lyricsModel.currentDeck && AppContext.lyricsModel.currentDeck.activeArrangementName !== "")
+                                    tooltipText: "Rename Arrangement"
+                                    onClicked: {
+                                        renameArrangementDialog.oldName = AppContext.lyricsModel.currentDeck.activeArrangementName
+                                        renameArrangementDialog.open()
+                                    }
+                                }
+                                FohIconButton {
+                                    iconName: "trash"
+                                    iconSize: 15
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    destructive: true
+                                    enabled: (AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.arrangementNames.length : 0) > 1
+                                    tooltipText: "Delete Arrangement"
+                                    onClicked: {
+                                        if (AppContext.lyricsModel.currentDeck) {
+                                            AppContext.lyricsModel.removeArrangement(AppContext.lyricsModel.currentDeck.activeArrangementName)
+                                            arrangementAutoSaveTimer.restart()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact Default & Active Arrangement Selectors
+                        GridLayout {
+                            columns: 2
+                            rowSpacing: 7
+                            columnSpacing: 10
+                            Layout.fillWidth: true
+
+                            Label {
+                                text: "Default"
+                                font.pixelSize: 12
+                                color: "#9a9ca8"
+                            }
+                            ComboBox {
+                                id: defaultArrCombo
+                                Layout.fillWidth: true
+                                model: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.arrangementNames : []
+                                onActivated: function(idx) {
+                                    if (AppContext.lyricsModel.currentDeck && idx >= 0) {
+                                        AppContext.lyricsModel.setDefaultArrangementName(AppContext.lyricsModel.currentDeck.arrangementNames[idx])
+                                    }
+                                }
+                            }
+                            Binding {
+                                target: defaultArrCombo
+                                property: "currentIndex"
+                                value: {
+                                    if (!AppContext.lyricsModel.currentDeck) return -1
+                                    return defaultArrCombo.find(AppContext.lyricsModel.currentDeck.defaultArrangementName)
+                                }
+                            }
+
+                            Label {
+                                text: "Active"
+                                font.pixelSize: 12
+                                font.bold: true
+                                color: "#e2e4ec"
+                            }
+                            ComboBox {
+                                id: activeArrCombo
+                                Layout.fillWidth: true
+                                model: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.arrangementNames : []
+                                onActivated: function(idx) {
+                                    if (AppContext.lyricsModel.currentDeck && idx >= 0) {
+                                        AppContext.lyricsModel.setActiveArrangementName(AppContext.lyricsModel.currentDeck.arrangementNames[idx])
+                                        arrangementAutoSaveTimer.restart()
+                                    }
+                                }
+                            }
+                            Binding {
+                                target: activeArrCombo
+                                property: "currentIndex"
+                                value: {
+                                    if (!AppContext.lyricsModel.currentDeck) return -1
+                                    return activeArrCombo.find(AppContext.lyricsModel.currentDeck.activeArrangementName)
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#2d2d36"
+                        }
+
+                        // ── AVAILABLE COMPONENTS PALETTE ─────────────────────
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: "AVAILABLE COMPONENTS"
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 0.8
+                                color: "#8a8c98"
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: "Click to append or drag into sequence"
+                                font.pixelSize: 10
+                                color: "#686a78"
+                            }
+                        }
+
+                        // Empty Available Components hint
+                        Label {
+                            visible: AppContext.lyricsModel.availableComponents.length === 0
+                            text: "Add [Verse 1], [Chorus], etc. in the lyrics editor to create components."
+                            font.pixelSize: 11
+                            font.italic: true
+                            color: "#707280"
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        Flow {
+                            id: availableFlow
+                            Layout.fillWidth: true
+                            visible: AppContext.lyricsModel.availableComponents.length > 0
+                            spacing: 6
+
+                            move: Transition {
+                                NumberAnimation { properties: "x,y"; duration: 180; easing.type: Easing.OutCubic }
+                            }
+                            add: Transition {
+                                NumberAnimation { properties: "x,y"; duration: 180; easing.type: Easing.OutCubic }
+                            }
+
+                            Repeater {
+                                model: AppContext.lyricsModel.availableComponents
+                                delegate: Item {
+                                    id: availableWrapper
+                                    property string dragText: modelData
+                                    property bool isDragging: false
+                                    property bool dragMoved: false
+                                    readonly property color rawColor: window.getComponentColor(modelData)
+                                    readonly property bool isDarkColor: rawColor.hslLightness < 0.14
+                                    readonly property int calculatedWidth: availableLabel.implicitWidth + 28
+                                    width: calculatedWidth
+                                    height: 30
+
+                                    // Static source pill (stays visible as subtle ghost while dragging!)
+                                    Rectangle {
+                                        id: staticAvailablePill
+                                        anchors.fill: parent
+                                        radius: 6
+                                        color: availableWrapper.isDarkColor
+                                               ? (availableMouseArea.containsMouse ? "#2c2e38" : "#22232b")
+                                               : Qt.rgba(availableWrapper.rawColor.r, availableWrapper.rawColor.g, availableWrapper.rawColor.b,
+                                                         availableMouseArea.containsMouse ? 0.34 : 0.22)
+                                        border.color: availableWrapper.isDarkColor
+                                                      ? (availableMouseArea.containsMouse ? "#6a6d7e" : "#484a58")
+                                                      : Qt.rgba(availableWrapper.rawColor.r, availableWrapper.rawColor.g, availableWrapper.rawColor.b,
+                                                                availableMouseArea.containsMouse ? 0.95 : 0.72)
+                                        border.width: 1
+                                        opacity: availableWrapper.isDragging ? 0.35 : 1.0
+                                        Behavior on color { ColorAnimation { duration: 100 } }
+                                        Behavior on opacity { NumberAnimation { duration: 100 } }
+
+                                        // Solid left color accent rail
+                                        Rectangle {
+                                            width: 4
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.margins: 1
+                                            topLeftRadius: 5
+                                            bottomLeftRadius: 5
+                                            color: availableWrapper.isDarkColor ? "#6a6d7e" : availableWrapper.rawColor
+                                        }
+
+                                        Label {
+                                            id: availableLabel
+                                            text: modelData
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 13
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: "#f0f2f8"
+                                        }
+                                    }
+
+                                    // Floating drag proxy (opaque elevated pill lifted cleanly above Arrangements)
+                                    Rectangle {
+                                        id: availableDragProxy
+                                        width: availableWrapper.calculatedWidth
+                                        height: 30
+                                        radius: 6
+                                        visible: availableWrapper.isDragging
+                                        scale: availableWrapper.isDragging ? 1.04 : 1.0
+                                        z: 200
+                                        color: "#1e2028"
+                                        border.color: palette.highlight
+                                        border.width: 1.5
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            anchors.margins: 1.5
+                                            radius: 4.5
+                                            color: availableWrapper.isDarkColor
+                                                   ? "#2b2d38"
+                                                   : Qt.rgba(availableWrapper.rawColor.r, availableWrapper.rawColor.g, availableWrapper.rawColor.b, 0.34)
+                                        }
+
+                                        Rectangle {
+                                            width: 4
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.margins: 1.5
+                                            topLeftRadius: 4.5
+                                            bottomLeftRadius: 4.5
+                                            color: availableWrapper.isDarkColor ? "#8a8d9e" : availableWrapper.rawColor
+                                        }
+
+                                        Label {
+                                            text: modelData
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 13
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: "#ffffff"
+                                        }
+
+                                        Drag.active: availableWrapper.isDragging
+                                        Drag.supportedActions: Qt.CopyAction
+                                        Drag.dragType: Drag.Internal
+                                        Drag.source: availableWrapper
+                                        Drag.hotSpot.x: width / 2
+                                        Drag.hotSpot.y: height / 2
+
+                                        states: [
+                                            State {
+                                                when: availableWrapper.isDragging
+                                                ParentChange { target: availableDragProxy; parent: arrangementGroup }
+                                            }
+                                        ]
+                                    }
+
                                     MouseArea {
                                         id: availableMouseArea
                                         anchors.fill: parent
-                                        drag.target: availablePill
-                                        cursorShape: Qt.OpenHandCursor
-                                        
+                                        hoverEnabled: true
+                                        drag.target: availableDragProxy
+                                        drag.threshold: 6
+                                        cursorShape: availableWrapper.isDragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+                                        drag.onActiveChanged: {
+                                            if (drag.active) {
+                                                availableWrapper.dragMoved = true
+                                                availableWrapper.isDragging = true
+                                                arrangementGroup.isDraggingFromAvailable = true
+                                            }
+                                        }
+
                                         onPressed: {
-                                            cursorShape = Qt.ClosedHandCursor
-                                            availableWrapper.isDragging = true
+                                            availableWrapper.dragMoved = false
+                                            availableDragProxy.x = 0
+                                            availableDragProxy.y = 0
                                         }
+
+                                        onClicked: {
+                                            if (!availableWrapper.dragMoved) {
+                                                AppContext.lyricsModel.arrangementModel.appendComponent(modelData)
+                                            }
+                                        }
+
                                         onReleased: {
-                                            cursorShape = Qt.OpenHandCursor
-                                            availablePill.Drag.drop()
-                                            availableWrapper.isDragging = false
-                                            releaseTimer.start()
+                                            if (availableWrapper.isDragging) {
+                                                availableDragProxy.Drag.drop()
+                                                availableWrapper.isDragging = false
+                                                arrangementGroup.isDraggingFromAvailable = false
+                                                availableDragProxy.x = 0
+                                                availableDragProxy.y = 0
+                                                releaseCleanupTimer.restart()
+                                            }
                                         }
-                                        
+
+                                        onCanceled: {
+                                            availableWrapper.isDragging = false
+                                            arrangementGroup.isDraggingFromAvailable = false
+                                            availableDragProxy.x = 0
+                                            availableDragProxy.y = 0
+                                            releaseCleanupTimer.restart()
+                                        }
+
                                         Timer {
-                                            id: releaseTimer
-                                            interval: 10
+                                            id: releaseCleanupTimer
+                                            interval: 20
                                             onTriggered: {
                                                 if (arrangementGroup.activeInsertIndex !== -1) {
-                                                    AppContext.lyricsModel.arrangementModel.removeComponent(arrangementGroup.activeInsertIndex);
-                                                    arrangementGroup.activeInsertIndex = -1;
+                                                    AppContext.lyricsModel.arrangementModel.removeComponent(arrangementGroup.activeInsertIndex)
+                                                    arrangementGroup.activeInsertIndex = -1
                                                 }
                                             }
                                         }
@@ -1452,171 +1982,316 @@ Item {
                                 }
                             }
                         }
-                    }
-                    
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 1
-                        color: palette.mid
-                    }
-                    
-                    Label {
-                        text: "Current Sequence"
-                        font.bold: true
-                    }
-                    
-                    DropArea {
-                        id: sequenceOuterDropArea
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        
-                        onEntered: (drag) => {
-                            if (drag.source && drag.source.parent === availableFlow) {
-                                let text = drag.source.dragText;
-                                if (arrangementGroup.activeInsertIndex === -1 && text) {
-                                    AppContext.lyricsModel.arrangementModel.appendComponent(text);
-                                    arrangementGroup.activeInsertIndex = AppContext.lyricsModel.arrangementModel.rowCount() - 1;
+
+                        // ── CURRENT SEQUENCE DROP ZONE ───────────────────────
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 2
+                            spacing: 8
+
+                            Label {
+                                text: "CURRENT SEQUENCE"
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 0.8
+                                color: "#8a8c98"
+                                Layout.fillWidth: true
+                            }
+
+                            Rectangle {
+                                radius: 9
+                                color: "#18181d"
+                                border.color: "#2e2e38"
+                                border.width: 1
+                                implicitHeight: 18
+                                implicitWidth: seqCountLbl.implicitWidth + 12
+                                Label {
+                                    id: seqCountLbl
+                                    anchors.centerIn: parent
+                                    text: sequenceRepeater.count + (sequenceRepeater.count === 1 ? " section" : " sections")
+                                    font.pixelSize: 10
+                                    color: "#9a9ca8"
                                 }
                             }
                         }
-                        
-                        onExited: {
-                            // Only remove if we actually left the DropArea entirely.
-                            // The release timer handles drops outside the window.
-                        }
-                        
-                        onDropped: (drop) => {
-                            if (arrangementGroup.activeInsertIndex !== -1) {
-                                arrangementGroup.activeInsertIndex = -1; // Commit!
-                                drop.accept();
-                            } else if (drop.source && drop.source.dragText) {
-                                let text = drop.source.dragText;
-                                if (text) AppContext.lyricsModel.arrangementModel.appendComponent(text);
-                                drop.accept();
-                            }
-                        }
-                        
-                        Flow {
-                            id: sequenceFlow
-                            anchors.fill: parent
-                            spacing: 4
-                            
-                            move: Transition {
-                                NumberAnimation { properties: "x,y"; duration: 250; easing.type: Easing.OutQuad }
-                            }
-                            add: Transition {
-                                NumberAnimation { properties: "x,y"; duration: 250; easing.type: Easing.OutQuad }
-                            }
-                            
-                            Repeater {
-                                model: AppContext.lyricsModel.arrangementModel
-                                delegate: Item {
-                                    id: sequenceWrapper
-                                    property int itemIndex: index
-                                    property int calculatedWidth: sequenceLabel.implicitWidth + 48
-                                    width: calculatedWidth
-                                    height: 32
-                                    
-                                    Rectangle {
-                                        id: sequencePill
-                                        height: 32
-                                        width: sequenceWrapper.calculatedWidth
-                                        radius: 2
-                                        opacity: index === arrangementGroup.activeInsertIndex ? 0 : 1
-                                        color: window.getComponentColor(model.componentName)
-                                        border.color: Qt.lighter(color, 1.2)
-                                        border.width: 1
-                                        z: sequenceMouseArea.drag.active ? 100 : 1
-                                        
-                                        Label {
-                                            id: sequenceLabel
-                                            text: model.componentName
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            anchors.left: parent.left
-                                            anchors.leftMargin: 16
-                                            font.bold: true
-                                            color: sequencePill.color.hslLightness > 0.5 ? "black" : "white"
-                                        }
-                                        
-                                        ToolButton {
-                                            anchors.right: parent.right
-                                            anchors.rightMargin: 4
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 24
-                                            height: 24
-                                            padding: 0
-                                            text: "✕"
-                                            font.pixelSize: 12
-                                            onClicked: AppContext.lyricsModel.arrangementModel.removeComponent(index)
-                                        }
-                                        
-                                        Drag.active: sequenceMouseArea.drag.active
-                                        Drag.supportedActions: Qt.MoveAction
-                                        Drag.dragType: Drag.Internal
-                                        Drag.source: sequenceWrapper
-                                        Drag.hotSpot.x: width / 2
-                                        Drag.hotSpot.y: height / 2
-                                        
-                                        states: [
-                                            State {
-                                                when: sequenceMouseArea.drag.active
-                                                ParentChange { target: sequencePill; parent: arrangementGroup }
-                                            }
-                                        ]
-                                        
-                                        MouseArea {
-                                            id: sequenceMouseArea
-                                            anchors.fill: parent
-                                            anchors.rightMargin: 32
-                                            drag.target: sequencePill
-                                            cursorShape: Qt.OpenHandCursor
-                                            
-                                            onPressed: cursorShape = Qt.ClosedHandCursor
-                                            onReleased: cursorShape = Qt.OpenHandCursor
+
+                        // Recessed Studio Drop Container (single unified DropArea — zero child DropArea flicker!)
+                        Rectangle {
+                            id: sequenceZoneFrame
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: 7
+                            readonly property bool highlightZone: sequenceDropZone.containsDrag || arrangementGroup.isDraggingSequence
+                            color: highlightZone
+                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.06)
+                                   : "#16161b"
+                            border.color: highlightZone
+                                          ? palette.highlight
+                                          : "#2b2b34"
+                            border.width: highlightZone ? 1.5 : 1
+                            clip: true
+                            Behavior on border.color { ColorAnimation { duration: 120 } }
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            DropArea {
+                                id: sequenceDropZone
+                                anchors.fill: parent
+
+                                onEntered: (drag) => {
+                                    if (drag.source && drag.source.parent === availableFlow) {
+                                        let text = drag.source.dragText
+                                        if (arrangementGroup.activeInsertIndex === -1 && text) {
+                                            let idx = arrangementGroup.findNewInsertIndex(drag.x, drag.y)
+                                            AppContext.lyricsModel.arrangementModel.insertComponent(idx, text)
+                                            arrangementGroup.activeInsertIndex = idx
                                         }
                                     }
-                                    
-                                    DropArea {
-                                        id: sequenceDropArea
-                                        anchors.fill: parent
-                                        
-                                        onPositionChanged: (drag) => {
-                                            let sourceIsAvailable = (drag.source && drag.source.parent === availableFlow);
-                                            let sourceIsSequence = (drag.source && drag.source.parent === sequenceFlow);
-                                            
-                                            if (sourceIsAvailable && arrangementGroup.activeInsertIndex !== -1) {
-                                                let insertIndex = drag.x < width / 2 ? index : index + 1;
-                                                let fromIndex = arrangementGroup.activeInsertIndex;
-                                                
-                                                if (fromIndex !== insertIndex) {
-                                                    if (fromIndex < insertIndex) insertIndex--;
-                                                    if (fromIndex !== insertIndex) {
-                                                        AppContext.lyricsModel.arrangementModel.moveComponent(fromIndex, insertIndex);
-                                                        arrangementGroup.activeInsertIndex = insertIndex;
-                                                    }
-                                                }
-                                            } else if (sourceIsSequence) {
-                                                let fromIndex = drag.source.itemIndex;
-                                                let insertIndex = drag.x < width / 2 ? index : index + 1;
-                                                
-                                                if (fromIndex !== insertIndex) {
-                                                    if (fromIndex < insertIndex) insertIndex--;
-                                                    if (fromIndex !== insertIndex) {
-                                                        AppContext.lyricsModel.arrangementModel.moveComponent(fromIndex, insertIndex);
-                                                    }
-                                                }
+                                }
+
+                                onPositionChanged: (drag) => {
+                                    if (!drag.source) return
+                                    if (drag.source.parent === availableFlow) {
+                                        let text = drag.source.dragText
+                                        if (arrangementGroup.activeInsertIndex === -1 && text) {
+                                            let idx = arrangementGroup.findNewInsertIndex(drag.x, drag.y)
+                                            AppContext.lyricsModel.arrangementModel.insertComponent(idx, text)
+                                            arrangementGroup.activeInsertIndex = idx
+                                        } else if (arrangementGroup.activeInsertIndex !== -1) {
+                                            let fromIdx = arrangementGroup.activeInsertIndex
+                                            let toIdx = arrangementGroup.findMoveTargetIndex(fromIdx, drag.x, drag.y)
+                                            if (toIdx !== fromIdx) {
+                                                AppContext.lyricsModel.arrangementModel.moveComponent(fromIdx, toIdx)
+                                                arrangementGroup.activeInsertIndex = toIdx
                                             }
                                         }
-                                        
-                                        onDropped: (drop) => {
-                                            if (arrangementGroup.activeInsertIndex !== -1) {
-                                                arrangementGroup.activeInsertIndex = -1;
-                                                drop.accept();
-                                            } else if (drop.source && drop.source.dragText) {
-                                                let text = drop.source.dragText;
-                                                let insertIndex = drop.x < width / 2 ? index : index + 1;
-                                                if (text) AppContext.lyricsModel.arrangementModel.insertComponent(insertIndex, text);
-                                                drop.accept();
+                                    } else if (drag.source.parent === sequenceFlow) {
+                                        let fromIdx = drag.source.itemIndex
+                                        let toIdx = arrangementGroup.findMoveTargetIndex(fromIdx, drag.x, drag.y)
+                                        if (toIdx !== fromIdx) {
+                                            AppContext.lyricsModel.arrangementModel.moveComponent(fromIdx, toIdx)
+                                        }
+                                    }
+                                }
+
+                                onExited: {
+                                    if (arrangementGroup.isDraggingFromAvailable && arrangementGroup.activeInsertIndex !== -1) {
+                                        AppContext.lyricsModel.arrangementModel.removeComponent(arrangementGroup.activeInsertIndex)
+                                        arrangementGroup.activeInsertIndex = -1
+                                    }
+                                }
+
+                                onDropped: (drop) => {
+                                    if (arrangementGroup.activeInsertIndex !== -1) {
+                                        arrangementGroup.activeInsertIndex = -1
+                                        drop.accept()
+                                    } else if (drop.source && drop.source.parent === availableFlow && drop.source.dragText) {
+                                        let idx = arrangementGroup.findNewInsertIndex(drop.x, drop.y)
+                                        AppContext.lyricsModel.arrangementModel.insertComponent(idx, drop.source.dragText)
+                                        drop.accept()
+                                    } else if (drop.source && drop.source.parent === sequenceFlow) {
+                                        drop.accept()
+                                    }
+                                }
+
+                                // Empty sequence hint
+                                Label {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 32
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.WordWrap
+                                    visible: sequenceRepeater.count === 0
+                                    text: "Click any component above or drag it here to build the arrangement sequence."
+                                    font.pixelSize: 11
+                                    font.italic: true
+                                    color: "#6a6c7a"
+                                }
+
+                                ScrollView {
+                                    id: seqScroll
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    clip: true
+                                    contentWidth: availableWidth
+                                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                                    ScrollBar.vertical: ScrollBar {
+                                        id: seqVScroll
+                                        policy: ScrollBar.AsNeeded
+                                        width: 6
+                                        contentItem: Rectangle {
+                                            implicitWidth: 4
+                                            radius: 2
+                                            color: seqVScroll.pressed ? palette.highlight : "#4c4c58"
+                                            opacity: seqVScroll.active ? 0.85 : 0.35
+                                        }
+                                    }
+
+                                    Flow {
+                                        id: sequenceFlow
+                                        width: seqScroll.availableWidth
+                                        spacing: 6
+
+                                        move: Transition {
+                                            NumberAnimation { properties: "x,y"; duration: 160; easing.type: Easing.OutCubic }
+                                        }
+                                        add: Transition {
+                                            NumberAnimation { properties: "x,y"; duration: 160; easing.type: Easing.OutCubic }
+                                        }
+
+                                        Repeater {
+                                            id: sequenceRepeater
+                                            model: AppContext.lyricsModel.arrangementModel
+                                            delegate: Item {
+                                                id: sequenceWrapper
+                                                property int itemIndex: index
+                                                readonly property color rawColor: window.getComponentColor(model.componentName)
+                                                readonly property bool isDarkColor: rawColor.hslLightness < 0.14
+                                                readonly property bool isInsertSlot: index === arrangementGroup.activeInsertIndex
+                                                readonly property int calculatedWidth: sequenceLabel.implicitWidth + 56
+                                                width: calculatedWidth
+                                                height: 32
+
+                                                // Glowing amber target slot placeholder while dragging/inserting
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    radius: 6
+                                                    visible: sequenceWrapper.isInsertSlot || sequenceMouseArea.drag.active
+                                                    color: Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.14)
+                                                    border.color: palette.highlight
+                                                    border.width: 1
+
+                                                    Label {
+                                                        anchors.centerIn: parent
+                                                        text: model.componentName
+                                                        font.pixelSize: 11
+                                                        font.bold: true
+                                                        color: palette.highlight
+                                                        opacity: 0.75
+                                                    }
+                                                }
+
+                                                // Interactive Sequence Component Pill (opaque dark base when lifted so underlying text never bleeds through)
+                                                Rectangle {
+                                                    id: sequencePill
+                                                    height: 32
+                                                    width: sequenceWrapper.calculatedWidth
+                                                    radius: 6
+                                                    visible: !sequenceWrapper.isInsertSlot
+                                                    scale: sequenceMouseArea.drag.active ? 1.04 : 1.0
+                                                    color: sequenceMouseArea.drag.active
+                                                           ? "#1e2028"
+                                                           : (sequenceWrapper.isDarkColor
+                                                              ? (sequenceMouseArea.containsMouse ? "#2c2e38" : "#22232b")
+                                                              : Qt.rgba(sequenceWrapper.rawColor.r, sequenceWrapper.rawColor.g, sequenceWrapper.rawColor.b,
+                                                                        sequenceMouseArea.containsMouse ? 0.34 : 0.24))
+                                                    border.color: sequenceMouseArea.drag.active
+                                                                  ? palette.highlight
+                                                                  : (sequenceWrapper.isDarkColor
+                                                                     ? (sequenceMouseArea.containsMouse ? "#6a6d7e" : "#484a58")
+                                                                     : Qt.rgba(sequenceWrapper.rawColor.r, sequenceWrapper.rawColor.g, sequenceWrapper.rawColor.b,
+                                                                               sequenceMouseArea.containsMouse ? 0.95 : 0.78))
+                                                    border.width: sequenceMouseArea.drag.active ? 1.5 : 1
+                                                    z: sequenceMouseArea.drag.active ? 200 : 1
+
+                                                    // Inner color tint when lifted over the opaque base
+                                                    Rectangle {
+                                                        anchors.fill: parent
+                                                        anchors.margins: 1.5
+                                                        radius: 4.5
+                                                        visible: sequenceMouseArea.drag.active
+                                                        color: sequenceWrapper.isDarkColor
+                                                               ? "#2b2d38"
+                                                               : Qt.rgba(sequenceWrapper.rawColor.r, sequenceWrapper.rawColor.g, sequenceWrapper.rawColor.b, 0.34)
+                                                    }
+
+                                                    // Left solid color accent rail
+                                                    Rectangle {
+                                                        width: 4
+                                                        anchors.left: parent.left
+                                                        anchors.top: parent.top
+                                                        anchors.bottom: parent.bottom
+                                                        anchors.margins: sequenceMouseArea.drag.active ? 1.5 : 1
+                                                        topLeftRadius: 4.5
+                                                        bottomLeftRadius: 4.5
+                                                        color: sequenceWrapper.isDarkColor ? "#6a6d7e" : sequenceWrapper.rawColor
+                                                    }
+
+                                                    // Subtle drag grip dots
+                                                    Image {
+                                                        id: seqGrip
+                                                        anchors.left: parent.left
+                                                        anchors.leftMargin: 8
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        source: "qrc:/fohmedia/icons/grip-vertical.svg"
+                                                        sourceSize: Qt.size(12, 12)
+                                                        width: 12; height: 12
+                                                        opacity: sequenceMouseArea.drag.active ? 0.9 : 0.45
+                                                    }
+
+                                                    Label {
+                                                        id: sequenceLabel
+                                                        text: model.componentName
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        anchors.left: seqGrip.right
+                                                        anchors.leftMargin: 4
+                                                        font.pixelSize: 12
+                                                        font.bold: true
+                                                        color: "#f2f3f8"
+                                                    }
+
+                                                    FohIconButton {
+                                                        id: removeSeqBtn
+                                                        iconName: "close"
+                                                        iconSize: 10
+                                                        implicitWidth: 20
+                                                        implicitHeight: 20
+                                                        destructive: true
+                                                        normalColor: "#b8bac6"
+                                                        anchors.right: parent.right
+                                                        anchors.rightMargin: 5
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        z: 2
+                                                        tooltipText: "Remove from sequence"
+                                                        onClicked: AppContext.lyricsModel.arrangementModel.removeComponent(index)
+                                                    }
+
+                                                    Drag.active: sequenceMouseArea.drag.active
+                                                    Drag.supportedActions: Qt.MoveAction
+                                                    Drag.dragType: Drag.Internal
+                                                    Drag.source: sequenceWrapper
+                                                    Drag.hotSpot.x: width / 2
+                                                    Drag.hotSpot.y: height / 2
+
+                                                    states: [
+                                                        State {
+                                                            when: sequenceMouseArea.drag.active
+                                                            ParentChange { target: sequencePill; parent: arrangementGroup }
+                                                        }
+                                                    ]
+
+                                                    MouseArea {
+                                                        id: sequenceMouseArea
+                                                        anchors.fill: parent
+                                                        anchors.rightMargin: 28
+                                                        hoverEnabled: true
+                                                        drag.target: sequencePill
+                                                        drag.threshold: 4
+                                                        cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+                                                        drag.onActiveChanged: {
+                                                            arrangementGroup.isDraggingSequence = drag.active
+                                                            if (!drag.active) {
+                                                                sequencePill.x = 0
+                                                                sequencePill.y = 0
+                                                            }
+                                                        }
+
+                                                        onReleased: {
+                                                            arrangementGroup.isDraggingSequence = false
+                                                            sequencePill.x = 0
+                                                            sequencePill.y = 0
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1626,7 +2301,6 @@ Item {
                     }
                 }
             }
-        }
         }
 
         // Fourth Pane: Arrangement Preview
