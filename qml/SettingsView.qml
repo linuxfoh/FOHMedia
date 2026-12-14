@@ -6,1000 +6,1670 @@ import QtQuick.Dialogs
 
 Item {
     id: root
+    width: StackView.view ? StackView.view.width : (parent ? parent.width : 0)
+    height: StackView.view ? StackView.view.height : (parent ? parent.height : 0)
 
-    ColorDialog {
-        id: introColorDialog
-        title: "Select Intro Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.introComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: verseColorDialog
-        title: "Select Verse Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.verseComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: prechorusColorDialog
-        title: "Select PreChorus Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.prechorusComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: chorusColorDialog
-        title: "Select Chorus Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.chorusComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: bridgeColorDialog
-        title: "Select Bridge Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.bridgeComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: tagColorDialog
-        title: "Select Tag Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.tagComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: interludeColorDialog
-        title: "Select Interlude Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.interludeComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: refrainColorDialog
-        title: "Select Refrain Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.refrainComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: instrumentalColorDialog
-        title: "Select Instrumental Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.instrumentalComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: vampColorDialog
-        title: "Select Vamp Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.vampComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: turnaroundColorDialog
-        title: "Select Turnaround Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.turnaroundComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: passthroughColorDialog
-        title: "Select Passthrough Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.passthroughComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: endingColorDialog
-        title: "Select Ending Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.endingComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: outroColorDialog
-        title: "Select Outro Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.outroComponentColor = selectedColor
-    }
-    ColorDialog {
-        id: blankColorDialog
-        title: "Select Blank Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: AppContext.settingsManager.blankComponentColor = selectedColor
+    property int activeSection: 0 // 0=Playback, 1=Network & Cast, 2=Services & Leaders, 3=Lyrics Editor, 4=Component Colors
+    property int colorRev: 0
+
+    onActiveSectionChanged: {
+        if (settingsScroll.contentItem) {
+            settingsScroll.contentItem.contentY = 0
+        }
     }
 
-    ColumnLayout {
+    readonly property bool hasOpenDialog: compColorDialog.visible
+
+    readonly property int defaultLyricsFontSize: (Qt.platform.os === "osx" || Qt.platform.os === "macos") ? 12 : 14
+    readonly property string effectiveLyricsFontFamily: AppContext.settingsManager.lyricsEditorFontFamily !== ""
+                                                        ? AppContext.settingsManager.lyricsEditorFontFamily
+                                                        : AppContext.fixedFontFamily
+    readonly property int effectiveLyricsFontSize: AppContext.settingsManager.lyricsEditorFontSize > 0
+                                                   ? AppContext.settingsManager.lyricsEditorFontSize
+                                                   : defaultLyricsFontSize
+
+    readonly property var componentColorDefs: [
+        { label: "Intro",        prop: "introComponentColor",        def: "#BDB76B" },
+        { label: "Verse",        prop: "verseComponentColor",        def: "#0072C6" },
+        { label: "PreChorus",    prop: "prechorusComponentColor",    def: "#E75480" },
+        { label: "Chorus",       prop: "chorusComponentColor",       def: "#D8005A" },
+        { label: "Bridge",       prop: "bridgeComponentColor",       def: "#8A2BE2" },
+        { label: "Tag",          prop: "tagComponentColor",          def: "#FF0000" },
+        { label: "Interlude",    prop: "interludeComponentColor",    def: "#32CD32" },
+        { label: "Refrain",      prop: "refrainComponentColor",      def: "#1db825" },
+        { label: "Instrumental", prop: "instrumentalComponentColor", def: "#f1df2c" },
+        { label: "Vamp",         prop: "vampComponentColor",         def: "#32CD32" },
+        { label: "Turnaround",   prop: "turnaroundComponentColor",   def: "#32CD32" },
+        { label: "Passthrough",  prop: "passthroughComponentColor",  def: "#000000" },
+        { label: "Ending",       prop: "endingComponentColor",       def: "#BDB76B" },
+        { label: "Outro",        prop: "outroComponentColor",        def: "#777132" },
+        { label: "Blank",        prop: "blankComponentColor",        def: "#000000" }
+    ]
+
+    Connections {
+        target: AppContext.settingsManager
+        function onLyricsColorChanged() {
+            root.colorRev++
+        }
+    }
+
+    function getComponentColorValue(propName) {
+        let _ = root.colorRev
+        return AppContext.settingsManager[propName]
+    }
+
+    function resetComponentColors() {
+        for (let i = 0; i < componentColorDefs.length; i++) {
+            let item = componentColorDefs[i]
+            AppContext.settingsManager[item.prop] = item.def
+        }
+    }
+
+    function previewArrangementPrefix(tmpl) {
+        if (!tmpl || tmpl.trim() === "") return "(empty — defaults to arrangement name)"
+        let d = new Date()
+        let yyyy = Qt.formatDate(d, "yyyy")
+        let mm = Qt.formatDate(d, "MM")
+        let dd = Qt.formatDate(d, "dd")
+        let leaders = AppContext.settingsManager.leaderNames
+        let leader = (leaders && leaders.length > 0) ? leaders[0] : "Jordan"
+        return tmpl.replace("<YYYY>", yyyy).replace("<MM>", mm).replace("<DD>", dd).replace("<LEADER-NAME>", leader).trim()
+    }
+
+    // Single reusable ColorDialog for all 15 component swatches
+    ColorDialog {
+        id: compColorDialog
+        property string targetProp: ""
+        property string targetLabel: ""
+        title: "Select " + targetLabel + " Component Color"
+        options: ColorDialog.ShowAlphaChannel
+        onAccepted: {
+            if (targetProp !== "") {
+                AppContext.settingsManager[targetProp] = selectedColor
+            }
+        }
+    }
+
+    // Reusable sleek studio switch component
+    component StudioSwitch: Switch {
+        id: sw
+        padding: 0
+        focusPolicy: Qt.NoFocus
+        indicator: Rectangle {
+            implicitWidth: 38
+            implicitHeight: 20
+            radius: 10
+            color: sw.checked ? palette.highlight : "#3a3a44"
+            border.color: sw.checked ? Qt.lighter(palette.highlight, 1.15) : "#4a4a56"
+            border.width: 1
+            Behavior on color { ColorAnimation { duration: 120 } }
+
+            Rectangle {
+                x: sw.checked ? parent.width - width - 2 : 2
+                y: 2
+                width: 16
+                height: 16
+                radius: 8
+                color: "#ffffff"
+                Behavior on x { NumberAnimation { duration: 130; easing.type: Easing.OutQuad } }
+            }
+        }
+    }
+
+    // ── MAIN SETTINGS CONSOLE ────────────────────────────────────────────────
+    Rectangle {
         anchors.fill: parent
-        anchors.margins: 20
-        spacing: 15
+        color: "#1a1a1e"
 
-        TabBar {
-            id: tabBar
-            Layout.fillWidth: true
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
 
-            TabButton {
-                text: qsTr("Global Settings")
-                width: implicitWidth
-                leftPadding: 25
-                rightPadding: 25
-                topPadding: 12
-                bottomPadding: 12
-            }
-            TabButton {
-                text: qsTr("Lyrics Settings")
-                width: implicitWidth
-                leftPadding: 25
-                rightPadding: 25
-                topPadding: 12
-                bottomPadding: 12
-            }
-        }
-
-        StackLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            currentIndex: tabBar.currentIndex
-
-            ScrollView {
+            // ── TOP STUDIO HEADER BAR ────────────────────────────────────────
+            Rectangle {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                contentWidth: availableWidth
-                ScrollBar.vertical.policy: ScrollBar.AsNeeded
-
-                ColumnLayout {
-                    width: Math.min(parent.width * 0.9, 800)
-                    Layout.alignment: Qt.AlignTop | Qt.AlignLeft
-                    spacing: 20
-
-        Label {
-            text: "Transitions";
-            font.bold: true;
-            color: palette.highlight;
-            padding: 10;
-        }
-
-        GroupBox {
-            Layout.fillWidth: true
-
-            GridLayout {
-                columns: 2
-                rowSpacing: 15
-                columnSpacing: 20
-                anchors.fill: parent
-
-                Label {
-                    text: "Default Transition Type:"
-                }
-
-                ComboBox {
-                    id: transitionTypeCombo
-                    Layout.fillWidth: true
-                    model: ["Cut", "Dissolve", "Fade", "Slide Left", "Slide Right", "Slide Up", "Slide Down"]
-                    currentIndex: {
-                        let idx = model.indexOf(AppContext.settingsManager.transitionType)
-                        return idx >= 0 ? idx : 0
-                    }
-
-                    onActivated: {
-                        AppContext.settingsManager.selectTransitionType(currentValue)
-                    }
-                }
-
-                Label {
-                    text: "Transition Duration (ms):"
-                }
+                Layout.preferredHeight: 54
+                color: "#1e1e22"
 
                 RowLayout {
-                    Layout.fillWidth: true
+                    anchors.fill: parent
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 18
+                    spacing: 12
 
-                    Slider {
-                        id: transitionDurationSlider
-                        Layout.fillWidth: true
-                        from: 0
-                        to: 3000
-                        stepSize: 100
-                        value: AppContext.settingsManager.transitionDurationMs
-
-                        onMoved: {
-                            AppContext.settingsManager.transitionDurationMs = Math.round(value)
-                        }
-                    }
-
-                    Label {
-                        text: Math.round(transitionDurationSlider.value) + " ms"
-                        Layout.minimumWidth: 60
-                    }
-                }
-            }
-        }
-
-        Label {
-            text: "Performance";
-            font.bold: true;
-            color: palette.highlight;
-            padding: 10;
-            bottomPadding: 0
-        }
-
-        GroupBox {
-            padding: 0
-            Layout.fillWidth: true
-
-            ColumnLayout {
-                anchors.fill: parent
-
-                Switch {
-                    id: disableHWVideoDecodeSwitch
-                    text: "Disable Hardware Video Decoding (Requires Restart)"
-                    leftPadding: 10
-                    checked: AppContext.settingsManager.disableHwVideo
-                    onCheckedChanged: {
-                        if (AppContext.settingsManager.disableHwVideo !== checked) {
-                            AppContext.settingsManager.disableHwVideo = checked
-                        }
-                    }
-
-                    indicator: Rectangle {
-                        implicitWidth: 40
-                        implicitHeight: 22
-                        x: disableHWVideoDecodeSwitch.leftPadding
-                        y: parent.height / 2 - height / 2
-                        radius: 11
-                        color: disableHWVideoDecodeSwitch.checked ? palette.highlight : palette.mid
-                        border.color: Qt.darker(color, 1.2)
-                        border.width: 1
-
-                        Rectangle {
-                            x: disableHWVideoDecodeSwitch.checked ? parent.width - width - 2 : 2
-                            y: 2
-                            width: 16
-                            height: 16
-                            radius: 8
-                            color: "white"
-
-                            Behavior on x {
-                                NumberAnimation { duration: 150; easing.type: Easing.OutQuad }
-                            }
-                        }
-                    }
-
-                    contentItem: Label {
-                        text: disableHWVideoDecodeSwitch.text
-                        font: disableHWVideoDecodeSwitch.font
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: disableHWVideoDecodeSwitch.indicator.width + disableHWVideoDecodeSwitch.spacing
-                    }
-                }
-
-                Switch {
-                    id: disableSplashSwitch
-                    text: "Disable Splash Screen"
-                    leftPadding: 10
-                    checked: AppContext.settingsManager.disableSplash
-                    onCheckedChanged: {
-                        if (AppContext.settingsManager.disableSplash !== checked) {
-                            AppContext.settingsManager.disableSplash = checked
-                        }
-                    }
-
-                    indicator: Rectangle {
-                        implicitWidth: 40
-                        implicitHeight: 22
-                        x: disableSplashSwitch.leftPadding
-                        y: parent.height / 2 - height / 2
-                        radius: 11
-                        color: disableSplashSwitch.checked ? palette.highlight : palette.mid
-                        border.color: Qt.darker(color, 1.2)
-                        border.width: 1
-
-                        Rectangle {
-                            x: disableSplashSwitch.checked ? parent.width - width - 2 : 2
-                            y: 2
-                            width: 16
-                            height: 16
-                            radius: 8
-                            color: "white"
-
-                            Behavior on x {
-                                NumberAnimation { duration: 150; easing.type: Easing.OutQuad }
-                            }
-                        }
-                    }
-
-                    contentItem: Label {
-                        text: disableSplashSwitch.text
-                        font: disableSplashSwitch.font
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: disableSplashSwitch.indicator.width + disableSplashSwitch.spacing
-                    }
-                }
-
-                Switch {
-                    id: hidePointerSwitch
-                    text: "Hide Pointer"
-                    leftPadding: 10
-                    checked: AppContext.settingsManager.hidePointer
-                    onCheckedChanged: {
-                        if (AppContext.settingsManager.hidePointer !== checked) {
-                            AppContext.settingsManager.hidePointer = checked
-                        }
-                    }
-
-                    indicator: Rectangle {
-                        implicitWidth: 40
-                        implicitHeight: 22
-                        x: hidePointerSwitch.leftPadding
-                        y: parent.height / 2 - height / 2
-                        radius: 11
-                        color: hidePointerSwitch.checked ? palette.highlight : palette.mid
-                        border.color: Qt.darker(color, 1.2)
-                        border.width: 1
-
-                        Rectangle {
-                            x: hidePointerSwitch.checked ? parent.width - width - 2 : 2
-                            y: 2
-                            width: 16
-                            height: 16
-                            radius: 8
-                            color: "white"
-
-                            Behavior on x {
-                                NumberAnimation { duration: 150; easing.type: Easing.OutQuad }
-                            }
-                        }
-                    }
-
-                    contentItem: Label {
-                        text: hidePointerSwitch.text
-                        font: hidePointerSwitch.font
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: hidePointerSwitch.indicator.width + hidePointerSwitch.spacing
-                    }
-                }
-            }
-        }
-
-        Label {
-            text: "Practice / Simulation";
-            font.bold: true;
-            color: palette.highlight;
-            padding: 10;
-            bottomPadding: 0
-        }
-
-        GroupBox {
-            Layout.fillWidth: true
-
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 8
-
-                GridLayout {
-                    columns: 2
-                    rowSpacing: 10
-                    columnSpacing: 15
-                    Layout.fillWidth: true
-
-                    Label {
-                        text: "Practice Delay:"
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-
-                        Slider {
-                            id: practiceDelaySlider
-                            Layout.fillWidth: true
-                            from: 0
-                            to: 1000
-                            stepSize: 1
-                            value: AppContext.settingsManager.practiceDelayMs
-
-                            onMoved: {
-                                AppContext.settingsManager.practiceDelayMs = Math.round(value)
-                            }
-                        }
-
-                        SpinBox {
-                            id: practiceDelaySpin
-                            from: 0
-                            to: 5000
-                            stepSize: 10
-                            value: AppContext.settingsManager.practiceDelayMs
-                            editable: true
-                            onValueModified: {
-                                AppContext.settingsManager.practiceDelayMs = value
-                            }
-                        }
-
+                    ColumnLayout {
+                        spacing: 1
                         Label {
-                            text: "ms"
+                            text: "Settings"
+                            font.pixelSize: 16
+                            font.bold: true
+                            color: "#f0f0f5"
                         }
-                    }
-                }
-
-                Label {
-                    text: "Simulates hardware output pipeline delay (e.g. switcher/LED wall) on the audience display only."
-                    font.pixelSize: 11
-                    color: palette.placeholderText
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
-            }
-        }
-
-        Label {
-            text: "Chromecast & Web Displays";
-            font.bold: true;
-            color: palette.highlight;
-            padding: 10;
-            bottomPadding: 0
-        }
-
-        GroupBox {
-            Layout.fillWidth: true
-
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 10
-
-                GridLayout {
-                    columns: 2
-                    rowSpacing: 10
-                    columnSpacing: 15
-                    Layout.fillWidth: true
-
-                    Label {
-                        text: "Custom Receiver App ID:"
-                    }
-
-                    TextField {
-                        id: chromecastAppIdField
-                        Layout.fillWidth: true
-                        placeholderText: "059248BC (FOHMedia default)"
-                        text: AppContext.settingsManager.chromecastAppId
-                        onEditingFinished: {
-                            AppContext.settingsManager.chromecastAppId = text.trim()
-                        }
-                    }
-
-                    Label {
-                        text: "Web / Tablet Display Port:"
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-
-                        SpinBox {
-                            id: webDisplayPortSpin
-                            from: 1024
-                            to: 65535
-                            value: AppContext.settingsManager.webDisplayPort
-                            editable: true
-                            onValueModified: {
-                                AppContext.settingsManager.webDisplayPort = value
-                            }
-                        }
-
                         Label {
-                            text: AppContext.webStageServer && AppContext.webStageServer.isListening
-                                  ? ("Listening on " + AppContext.webStageServer.primaryLanIp + ":" + AppContext.webStageServer.port)
-                                  : "Starts automatically when a screen enables Web Display"
+                            text: "Configure playback transitions, display engines, service templates, and lyrics appearance"
                             font.pixelSize: 11
-                            color: palette.placeholderText
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                        }
-                    }
-                }
-
-                Label {
-                    text: "Host the static chromecast-receiver/ folder over HTTPS (e.g. linuxfoh.org), register it in the Google Cast SDK Developer Console, and paste the resulting App ID here."
-                    font.pixelSize: 11
-                    color: palette.placeholderText
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
-
-                Switch {
-                    id: chromecastStopOnEndSwitch
-                    text: "Stop Chromecast app when presentation stops"
-                    checked: AppContext.settingsManager.chromecastStopOnEnd
-                    onCheckedChanged: {
-                        if (AppContext.settingsManager.chromecastStopOnEnd !== checked) {
-                            AppContext.settingsManager.chromecastStopOnEnd = checked
+                            color: "#7e808c"
                         }
                     }
 
-                    indicator: Rectangle {
-                        implicitWidth: 40
-                        implicitHeight: 22
-                        x: chromecastStopOnEndSwitch.leftPadding
-                        y: parent.height / 2 - height / 2
-                        radius: 11
-                        color: chromecastStopOnEndSwitch.checked ? palette.highlight : palette.mid
-                        border.color: Qt.darker(color, 1.2)
+                    Item { Layout.fillWidth: true }
+
+                    // Subtle Auto-Save telemetry pill
+                    Rectangle {
+                        radius: 12
+                        color: "#22252b"
+                        border.color: "#323540"
                         border.width: 1
+                        implicitHeight: 26
+                        implicitWidth: saveRow.implicitWidth + 16
 
-                        Rectangle {
-                            x: chromecastStopOnEndSwitch.checked ? parent.width - width - 2 : 2
-                            y: 2
-                            width: 16
-                            height: 16
-                            radius: 8
-                            color: "white"
-
-                            Behavior on x {
-                                NumberAnimation { duration: 150; easing.type: Easing.OutQuad }
+                        RowLayout {
+                            id: saveRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Rectangle {
+                                width: 7; height: 7; radius: 3.5
+                                color: "#22c55e"
                             }
-                        }
-                    }
-
-                    contentItem: Label {
-                        text: chromecastStopOnEndSwitch.text
-                        font: chromecastStopOnEndSwitch.font
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: chromecastStopOnEndSwitch.indicator.width + chromecastStopOnEndSwitch.spacing
-                    }
-                }
-            }
-        }
-
-        Label {
-            text: "Service Options";
-            font.bold: true;
-            color: palette.highlight;
-            padding: 10;
-            bottomPadding: 0
-        }
-
-        GroupBox {
-            Layout.fillWidth: true
-
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 8
-
-                Label {
-                    text: "Leader Names:"
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    TextField {
-                        id: newLeaderField
-                        placeholderText: "New Leader Name"
-                        Layout.fillWidth: true
-                        onAccepted: addLeaderBtn.clicked()
-                    }
-                    Button {
-                        id: addLeaderBtn
-                        text: "Add"
-                        onClicked: {
-                            if (newLeaderField.text.trim() !== "") {
-                                AppContext.settingsManager.addLeaderName(newLeaderField.text.trim())
-                                newLeaderField.text = ""
+                            Label {
+                                text: "Auto-saved"
+                                font.pixelSize: 11
+                                color: "#b4b6c2"
                             }
                         }
                     }
                 }
 
                 Rectangle {
-                    Layout.fillWidth: true
-                    height: 150
-                    color: palette.alternateBase
-                    border.color: palette.mid
-                    border.width: 1
-                    radius: 4
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: "#2c2c34"
+                }
+            }
 
-                    ListView {
+            // ── LEFT SIDEBAR + RIGHT SETTINGS WORKSPACE ──────────────────────
+            SplitView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                orientation: Qt.Horizontal
+
+                handle: Rectangle {
+                    implicitWidth: 1
+                    color: SplitHandle.pressed || SplitHandle.hovered ? palette.highlight : "#2c2c34"
+                }
+
+                // ── LEFT CATEGORY RAIL ───────────────────────────────────────
+                Rectangle {
+                    SplitView.preferredWidth: 250
+                    SplitView.minimumWidth: 200
+                    SplitView.maximumWidth: 320
+                    color: "#18181b"
+
+                    ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 2
-                        model: AppContext.settingsManager.leaderNames
-                        clip: true
+                        anchors.margins: 10
+                        spacing: 4
 
-                        delegate: Rectangle {
-                            width: ListView.view.width
-                            height: 30
-                            color: index % 2 === 0 ? "transparent" : palette.base
+                        Label {
+                            text: "GLOBAL"
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.9
+                            color: "#747684"
+                            Layout.leftMargin: 10
+                            Layout.topMargin: 6
+                            Layout.bottomMargin: 4
+                        }
 
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.margins: 4
+                        Repeater {
+                            model: [
+                                { idx: 0, label: "Playback & Performance", sub: "Transitions, GPU, latency",  icon: "sliders" },
+                                { idx: 1, label: "Network & Cast",         sub: "Chromecast & LAN web port",  icon: "cast" }
+                            ]
+                            delegate: AbstractButton {
+                                id: globalNavBtn
+                                Layout.fillWidth: true
+                                implicitHeight: 48
+                                padding: 0
+                                focusPolicy: Qt.NoFocus
+                                readonly property bool active: root.activeSection === modelData.idx
+                                onClicked: root.activeSection = modelData.idx
 
-                                Label {
-                                    text: modelData
-                                    Layout.fillWidth: true
+                                background: Rectangle {
+                                    radius: 6
+                                    color: globalNavBtn.active
+                                           ? "#25252d"
+                                           : (globalNavBtn.hovered ? "#1f1f26" : "transparent")
+                                    border.color: globalNavBtn.active ? "#383844" : "transparent"
+                                    border.width: 1
+
+                                    Rectangle {
+                                        visible: globalNavBtn.active
+                                        width: 3
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        anchors.margins: 1
+                                        topLeftRadius: 5
+                                        bottomLeftRadius: 5
+                                        color: palette.highlight
+                                    }
                                 }
-                                ToolButton {
-                                    text: "❌"
-                                    font.pixelSize: 10
-                                    onClicked: {
-                                        AppContext.settingsManager.removeLeaderName(modelData)
+
+                                contentItem: Item {
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 10
+                                        spacing: 10
+
+                                        Image {
+                                            source: "qrc:/fohmedia/icons/" + modelData.icon + ".svg"
+                                            sourceSize: Qt.size(16, 16)
+                                            width: 16; height: 16
+                                            smooth: true
+                                            opacity: globalNavBtn.active ? 1.0 : 0.6
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            Label {
+                                                text: modelData.label
+                                                font.pixelSize: 12
+                                                font.bold: globalNavBtn.active
+                                                color: globalNavBtn.active ? "#ffffff" : "#c8cad6"
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                            Label {
+                                                text: modelData.sub
+                                                font.pixelSize: 10
+                                                color: "#7c7e8c"
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Label {
+                            text: "SERVICES & LYRICS"
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.9
+                            color: "#747684"
+                            Layout.leftMargin: 10
+                            Layout.topMargin: 14
+                            Layout.bottomMargin: 4
+                        }
+
+                        Repeater {
+                            model: [
+                                { idx: 2, label: "Services & Leaders", sub: "Naming prefix & leader roster", icon: "service-new" },
+                                { idx: 3, label: "Lyrics Editor",      sub: "Monospace font & preview",      icon: "text-clean" },
+                                { idx: 4, label: "Component Colors",   sub: "15 song section badges",        icon: "palette" }
+                            ]
+                            delegate: AbstractButton {
+                                id: lyricsNavBtn
+                                Layout.fillWidth: true
+                                implicitHeight: 48
+                                padding: 0
+                                focusPolicy: Qt.NoFocus
+                                readonly property bool active: root.activeSection === modelData.idx
+                                onClicked: root.activeSection = modelData.idx
+
+                                background: Rectangle {
+                                    radius: 6
+                                    color: lyricsNavBtn.active
+                                           ? "#25252d"
+                                           : (lyricsNavBtn.hovered ? "#1f1f26" : "transparent")
+                                    border.color: lyricsNavBtn.active ? "#383844" : "transparent"
+                                    border.width: 1
+
+                                    Rectangle {
+                                        visible: lyricsNavBtn.active
+                                        width: 3
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        anchors.margins: 1
+                                        topLeftRadius: 5
+                                        bottomLeftRadius: 5
+                                        color: palette.highlight
+                                    }
+                                }
+
+                                contentItem: Item {
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 10
+                                        spacing: 10
+
+                                        Image {
+                                            source: "qrc:/fohmedia/icons/" + modelData.icon + ".svg"
+                                            sourceSize: Qt.size(16, 16)
+                                            width: 16; height: 16
+                                            smooth: true
+                                            opacity: lyricsNavBtn.active ? 1.0 : 0.6
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            Label {
+                                                text: modelData.label
+                                                font.pixelSize: 12
+                                                font.bold: lyricsNavBtn.active
+                                                color: lyricsNavBtn.active ? "#ffffff" : "#c8cad6"
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                            Label {
+                                                text: modelData.sub
+                                                font.pixelSize: 10
+                                                color: "#7c7e8c"
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+
+                // ── RIGHT SETTINGS CONTENT STACK ─────────────────────────────
+                ScrollView {
+                    id: settingsScroll
+                    SplitView.fillWidth: true
+                    clip: true
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical: ScrollBar {
+                        id: setVScroll
+                        policy: ScrollBar.AsNeeded
+                        width: 8
+                        contentItem: Rectangle {
+                            implicitWidth: 6
+                            radius: 3
+                            color: setVScroll.pressed ? palette.highlight : "#4c4c58"
+                            opacity: setVScroll.active ? 0.85 : 0.35
+                        }
+                    }
+
+                    Item {
+                        width: settingsScroll.availableWidth
+                        implicitHeight: {
+                            let cur = sectionStack.children[root.activeSection]
+                            return (cur ? cur.implicitHeight : sectionStack.implicitHeight) + 48
+                        }
+
+                        Item {
+                            id: sectionStack
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.topMargin: 22
+                            anchors.leftMargin: 24
+                            width: Math.max(360, Math.min(parent.width - 48, 860))
+
+                            // =================================================
+                            // PAGE 0: PLAYBACK & PERFORMANCE
+                            // =================================================
+                            ColumnLayout {
+                                width: parent.width
+                                visible: root.activeSection === 0
+                                spacing: 16
+
+                                // Card 1: Slide Transitions
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: transCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: transCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 14
+
+                                        ColumnLayout {
+                                            spacing: 2
+                                            Label {
+                                                text: "SLIDE TRANSITIONS"
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                font.letterSpacing: 0.9
+                                                color: "#8a8c98"
+                                            }
+                                            Label {
+                                                text: "Default animation applied when advancing between slides on live displays"
+                                                font.pixelSize: 11
+                                                color: "#767886"
+                                            }
+                                        }
+
+                                        // Visual Transition Type Chips
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Repeater {
+                                                model: ["Cut", "Dissolve", "Fade", "Slide Left", "Slide Right", "Slide Up", "Slide Down"]
+                                                delegate: AbstractButton {
+                                                    id: transChip
+                                                    padding: 0
+                                                    focusPolicy: Qt.NoFocus
+                                                    implicitHeight: 30
+                                                    implicitWidth: transLbl.implicitWidth + 22
+                                                    readonly property bool active: AppContext.settingsManager.transitionType === modelData
+                                                    onClicked: AppContext.settingsManager.selectTransitionType(modelData)
+
+                                                    background: Rectangle {
+                                                        radius: 5
+                                                        color: transChip.active
+                                                               ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                               : (transChip.hovered ? "#2c2c35" : "#18181d")
+                                                        border.color: transChip.active ? palette.highlight : "#32323c"
+                                                        border.width: 1
+                                                        Behavior on color { ColorAnimation { duration: 100 } }
+                                                    }
+                                                    contentItem: Label {
+                                                        id: transLbl
+                                                        text: modelData
+                                                        font.pixelSize: 12
+                                                        font.bold: transChip.active
+                                                        color: transChip.active ? "#ffffff" : "#b4b6c2"
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        verticalAlignment: Text.AlignVCenter
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            height: 1
+                                            color: "#2c2c35"
+                                        }
+
+                                        // Transition Duration row
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Label {
+                                                    text: "Transition Duration"
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                    color: "#e2e4ec"
+                                                    Layout.fillWidth: true
+                                                }
+                                                Rectangle {
+                                                    radius: 4
+                                                    color: "#18181d"
+                                                    border.color: "#32323c"
+                                                    border.width: 1
+                                                    implicitHeight: 22
+                                                    implicitWidth: durValLbl.implicitWidth + 14
+                                                    Label {
+                                                        id: durValLbl
+                                                        anchors.centerIn: parent
+                                                        text: AppContext.settingsManager.transitionDurationMs + " ms"
+                                                        font.pixelSize: 11
+                                                        font.family: AppContext.fixedFontFamily
+                                                        color: "#f0f2f8"
+                                                    }
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 10
+
+                                                Slider {
+                                                    id: transitionDurationSlider
+                                                    Layout.fillWidth: true
+                                                    focusPolicy: Qt.NoFocus
+                                                    from: 0
+                                                    to: 3000
+                                                    stepSize: 100
+                                                    onMoved: AppContext.settingsManager.transitionDurationMs = Math.round(value)
+                                                }
+                                                Binding {
+                                                    target: transitionDurationSlider
+                                                    property: "value"
+                                                    value: AppContext.settingsManager.transitionDurationMs
+                                                    when: !transitionDurationSlider.pressed
+                                                }
+
+                                                Repeater {
+                                                    model: [0, 300, 500, 1000]
+                                                    delegate: AbstractButton {
+                                                        id: durPresetBtn
+                                                        padding: 0
+                                                        focusPolicy: Qt.NoFocus
+                                                        implicitHeight: 24
+                                                        implicitWidth: durPreLbl.implicitWidth + 12
+                                                        readonly property bool active: AppContext.settingsManager.transitionDurationMs === modelData
+                                                        onClicked: AppContext.settingsManager.transitionDurationMs = modelData
+                                                        background: Rectangle {
+                                                            radius: 4
+                                                            color: durPresetBtn.active
+                                                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                                   : (durPresetBtn.hovered ? "#2c2c35" : "#18181d")
+                                                            border.color: durPresetBtn.active ? palette.highlight : "#30303a"
+                                                            border.width: 1
+                                                        }
+                                                        contentItem: Label {
+                                                            id: durPreLbl
+                                                            text: modelData + "ms"
+                                                            font.pixelSize: 10
+                                                            font.family: AppContext.fixedFontFamily
+                                                            color: durPresetBtn.active ? "#ffffff" : "#9a9ca8"
+                                                            horizontalAlignment: Text.AlignHCenter
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Card 2: Runtime & Hardware Behavior
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: perfCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: perfCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 12
+
+                                        Label {
+                                            text: "RUNTIME & HARDWARE"
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                            font.letterSpacing: 0.9
+                                            color: "#8a8c98"
+                                        }
+
+                                        // Row 1: Disable HW Video
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                RowLayout {
+                                                    spacing: 7
+                                                    Label {
+                                                        text: "Disable Hardware Video Decoding"
+                                                        font.pixelSize: 13
+                                                        font.bold: true
+                                                        color: "#eceef4"
+                                                    }
+                                                    Rectangle {
+                                                        radius: 3
+                                                        color: Qt.rgba(0.96, 0.62, 0.04, 0.16)
+                                                        border.color: Qt.rgba(0.96, 0.62, 0.04, 0.5)
+                                                        border.width: 1
+                                                        implicitHeight: 16
+                                                        implicitWidth: restartLbl.implicitWidth + 8
+                                                        Label {
+                                                            id: restartLbl
+                                                            anchors.centerIn: parent
+                                                            text: "RESTART"
+                                                            font.pixelSize: 8
+                                                            font.bold: true
+                                                            font.letterSpacing: 0.5
+                                                            color: "#fbbf24"
+                                                        }
+                                                    }
+                                                }
+                                                Label {
+                                                    text: "Force software FFmpeg video decoding (recommended for virtual machines or incompatible GPU drivers)."
+                                                    font.pixelSize: 11
+                                                    color: "#7e808c"
+                                                    wrapMode: Text.WordWrap
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+
+                                            StudioSwitch {
+                                                checked: AppContext.settingsManager.disableHwVideo
+                                                onToggled: AppContext.settingsManager.disableHwVideo = checked
+                                            }
+                                        }
+
+                                        Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
+                                        // Row 2: Disable Splash Screen
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Label {
+                                                    text: "Disable Splash Screen"
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                    color: "#eceef4"
+                                                }
+                                                Label {
+                                                    text: "Skip the startup logo fade-out overlay when launching FOHMedia."
+                                                    font.pixelSize: 11
+                                                    color: "#7e808c"
+                                                    wrapMode: Text.WordWrap
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+
+                                            StudioSwitch {
+                                                checked: AppContext.settingsManager.disableSplash
+                                                onToggled: AppContext.settingsManager.disableSplash = checked
+                                            }
+                                        }
+
+                                        Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
+                                        // Row 3: Hide Pointer
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Label {
+                                                    text: "Hide Mouse Pointer on Live Outputs"
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                    color: "#eceef4"
+                                                }
+                                                Label {
+                                                    text: "Conceals the cursor automatically whenever it passes over live presentation windows."
+                                                    font.pixelSize: 11
+                                                    color: "#7e808c"
+                                                    wrapMode: Text.WordWrap
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+
+                                            StudioSwitch {
+                                                checked: AppContext.settingsManager.hidePointer
+                                                onToggled: AppContext.settingsManager.hidePointer = checked
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Card 3: Practice / Latency Simulation
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: delayCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: delayCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 10
+
+                                        ColumnLayout {
+                                            spacing: 2
+                                            Label {
+                                                text: "PRACTICE & PIPELINE LATENCY SIMULATION"
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                font.letterSpacing: 0.9
+                                                color: "#8a8c98"
+                                            }
+                                            Label {
+                                                text: "Simulates hardware video switcher or LED wall processing delay on the Audience display only."
+                                                font.pixelSize: 11
+                                                color: "#7e808c"
+                                                wrapMode: Text.WordWrap
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 10
+
+                                            Slider {
+                                                id: practiceDelaySlider
+                                                Layout.fillWidth: true
+                                                focusPolicy: Qt.NoFocus
+                                                from: 0
+                                                to: 1000
+                                                stepSize: 1
+                                                onMoved: AppContext.settingsManager.practiceDelayMs = Math.round(value)
+                                            }
+                                            Binding {
+                                                target: practiceDelaySlider
+                                                property: "value"
+                                                value: Math.min(1000, AppContext.settingsManager.practiceDelayMs)
+                                                when: !practiceDelaySlider.pressed
+                                            }
+
+                                            SpinBox {
+                                                id: practiceDelaySpin
+                                                from: 0
+                                                to: 5000
+                                                stepSize: 10
+                                                editable: true
+                                                onValueModified: AppContext.settingsManager.practiceDelayMs = value
+                                            }
+                                            Binding {
+                                                target: practiceDelaySpin
+                                                property: "value"
+                                                value: AppContext.settingsManager.practiceDelayMs
+                                            }
+
+                                            Label {
+                                                text: "ms"
+                                                font.pixelSize: 12
+                                                color: "#8a8c98"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // =================================================
+                            // PAGE 1: NETWORK & CAST
+                            // =================================================
+                            ColumnLayout {
+                                width: parent.width
+                                visible: root.activeSection === 1
+                                spacing: 16
+
+                                // Card 1: Chromecast Receiver
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: castCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: castCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 12
+
+                                        RowLayout {
+                                            spacing: 7
+                                            Image {
+                                                source: "qrc:/fohmedia/icons/cast.svg"
+                                                sourceSize: Qt.size(14, 14)
+                                                width: 14; height: 14
+                                                opacity: 0.75
+                                            }
+                                            Label {
+                                                text: "CHROMECAST RECEIVER"
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                font.letterSpacing: 0.9
+                                                color: "#8a8c98"
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 5
+
+                                            Label {
+                                                text: "Custom Receiver App ID"
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: "#e2e4ec"
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                TextField {
+                                                    id: chromecastAppIdField
+                                                    Layout.fillWidth: true
+                                                    font.family: AppContext.fixedFontFamily
+                                                    placeholderText: "059248BC (FOHMedia default)"
+                                                    text: AppContext.settingsManager.chromecastAppId
+                                                    onEditingFinished: AppContext.settingsManager.chromecastAppId = text.trim()
+                                                }
+
+                                                FohIconButton {
+                                                    iconName: "reset"
+                                                    iconSize: 16
+                                                    implicitWidth: 30
+                                                    implicitHeight: 30
+                                                    enabled: AppContext.settingsManager.chromecastAppId !== "059248BC"
+                                                    tooltipText: "Reset to Default App ID (059248BC)"
+                                                    onClicked: AppContext.settingsManager.chromecastAppId = "059248BC"
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: castNoteLbl.implicitHeight + 14
+                                            radius: 5
+                                            color: "#18181d"
+                                            border.color: "#2c2c35"
+                                            border.width: 1
+                                            Label {
+                                                id: castNoteLbl
+                                                anchors.fill: parent
+                                                anchors.margins: 7
+                                                text: "Host the static chromecast-receiver/ folder over HTTPS (e.g. linuxfoh.org), register it in the Google Cast SDK Developer Console, and paste the resulting App ID above."
+                                                font.pixelSize: 11
+                                                color: "#8c8e9c"
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+
+                                        Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Label {
+                                                    text: "Stop Chromecast App on Presentation End"
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                    color: "#eceef4"
+                                                }
+                                                Label {
+                                                    text: "Automatically closes the Cast receiver app on connected TVs when stopping a show."
+                                                    font.pixelSize: 11
+                                                    color: "#7e808c"
+                                                    wrapMode: Text.WordWrap
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+
+                                            StudioSwitch {
+                                                checked: AppContext.settingsManager.chromecastStopOnEnd
+                                                onToggled: AppContext.settingsManager.chromecastStopOnEnd = checked
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Card 2: Web / Tablet LAN Server
+                                Rectangle {
+                                    id: webServerCard
+                                    Layout.fillWidth: true
+                                    implicitHeight: webCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    readonly property bool serverListening: Boolean(AppContext.webStageServer && AppContext.webStageServer.isListening)
+
+                                    ColumnLayout {
+                                        id: webCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 12
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 7
+                                            Image {
+                                                source: "qrc:/fohmedia/icons/globe.svg"
+                                                sourceSize: Qt.size(14, 14)
+                                                width: 14; height: 14
+                                                opacity: 0.75
+                                            }
+                                            Label {
+                                                text: "WEB & TABLET DISPLAY SERVER"
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                font.letterSpacing: 0.9
+                                                color: "#8a8c98"
+                                                Layout.fillWidth: true
+                                            }
+                                            Rectangle {
+                                                radius: 10
+                                                color: webServerCard.serverListening
+                                                       ? Qt.rgba(0.13, 0.77, 0.37, 0.16)
+                                                       : "#18181d"
+                                                border.color: webServerCard.serverListening
+                                                              ? Qt.rgba(0.13, 0.77, 0.37, 0.5)
+                                                              : "#32323c"
+                                                border.width: 1
+                                                implicitHeight: 22
+                                                implicitWidth: wsPillRow.implicitWidth + 14
+                                                RowLayout {
+                                                    id: wsPillRow
+                                                    anchors.centerIn: parent
+                                                    spacing: 5
+                                                    Rectangle {
+                                                        width: 7; height: 7; radius: 3.5
+                                                        color: webServerCard.serverListening ? "#22c55e" : "#6b7280"
+                                                    }
+                                                    Label {
+                                                        text: webServerCard.serverListening
+                                                              ? ("Listening on " + AppContext.webStageServer.primaryLanIp + ":" + AppContext.webStageServer.port)
+                                                              : "Standby"
+                                                        font.pixelSize: 10
+                                                        font.family: webServerCard.serverListening ? AppContext.fixedFontFamily : ""
+                                                        color: webServerCard.serverListening ? "#86efac" : "#9a9ca8"
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 14
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Label {
+                                                    text: "HTTP / WebSocket Port"
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                    color: "#eceef4"
+                                                }
+                                                Label {
+                                                    text: "Starts automatically when any display uses Web Display or enables LAN Web Mirror."
+                                                    font.pixelSize: 11
+                                                    color: "#7e808c"
+                                                    wrapMode: Text.WordWrap
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+
+                                            SpinBox {
+                                                id: webDisplayPortSpin
+                                                from: 1024
+                                                to: 65535
+                                                editable: true
+                                                onValueModified: AppContext.settingsManager.webDisplayPort = value
+                                            }
+                                            Binding {
+                                                target: webDisplayPortSpin
+                                                property: "value"
+                                                value: AppContext.settingsManager.webDisplayPort
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // =================================================
+                            // PAGE 2: SERVICES & LEADERS
+                            // =================================================
+                            ColumnLayout {
+                                width: parent.width
+                                visible: root.activeSection === 2
+                                spacing: 16
+
+                                // Card 1: Arrangement Name Prefix Template
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: prefixCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: prefixCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 12
+
+                                        ColumnLayout {
+                                            spacing: 2
+                                            Label {
+                                                text: "NAMING TEMPLATE"
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                font.letterSpacing: 0.9
+                                                color: "#8a8c98"
+                                            }
+                                            Label {
+                                                text: "Used to pre-fill names for new Services and cloned Arrangements"
+                                                font.pixelSize: 11
+                                                color: "#767886"
+                                            }
+                                        }
+
+                                        TextField {
+                                            id: prefixField
+                                            Layout.fillWidth: true
+                                            font.family: AppContext.fixedFontFamily
+                                            placeholderText: "e.g. <YYYY>-<MM>-<DD> <LEADER-NAME>"
+                                            text: AppContext.settingsManager.arrangementPrefix
+                                            onTextEdited: AppContext.settingsManager.arrangementPrefix = text
+                                        }
+
+                                        // Clickable token chips
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Label {
+                                                text: "Insert tag:"
+                                                font.pixelSize: 11
+                                                color: "#8a8c98"
+                                            }
+
+                                            Repeater {
+                                                model: ["<YYYY>", "<MM>", "<DD>", "<LEADER-NAME>"]
+                                                delegate: AbstractButton {
+                                                    id: tagChip
+                                                    padding: 0
+                                                    focusPolicy: Qt.NoFocus
+                                                    implicitHeight: 24
+                                                    implicitWidth: tagChipLbl.implicitWidth + 14
+                                                    onClicked: {
+                                                        let pos = prefixField.cursorPosition
+                                                        let cur = AppContext.settingsManager.arrangementPrefix || ""
+                                                        let next = cur.slice(0, pos) + modelData + cur.slice(pos)
+                                                        AppContext.settingsManager.arrangementPrefix = next
+                                                        prefixField.text = next
+                                                        prefixField.forceActiveFocus()
+                                                        prefixField.cursorPosition = pos + modelData.length
+                                                    }
+                                                    background: Rectangle {
+                                                        radius: 4
+                                                        color: tagChip.hovered ? "#2e2e38" : "#18181d"
+                                                        border.color: tagChip.hovered ? palette.highlight : "#343440"
+                                                        border.width: 1
+                                                    }
+                                                    contentItem: Label {
+                                                        id: tagChipLbl
+                                                        text: modelData
+                                                        font.pixelSize: 11
+                                                        font.family: AppContext.fixedFontFamily
+                                                        color: "#d4d6e2"
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        verticalAlignment: Text.AlignVCenter
+                                                    }
+                                                }
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+                                        }
+
+                                        // Live template preview
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 32
+                                            radius: 5
+                                            color: "#18181d"
+                                            border.color: "#2c2c35"
+                                            border.width: 1
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 10
+                                                anchors.rightMargin: 10
+                                                spacing: 8
+                                                Label {
+                                                    text: "PREVIEW"
+                                                    font.pixelSize: 9
+                                                    font.bold: true
+                                                    font.letterSpacing: 0.7
+                                                    color: palette.highlight
+                                                }
+                                                Label {
+                                                    text: root.previewArrangementPrefix(AppContext.settingsManager.arrangementPrefix)
+                                                    font.pixelSize: 12
+                                                    font.family: AppContext.fixedFontFamily
+                                                    color: "#e2e4ec"
+                                                    elide: Text.ElideRight
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Card 2: Service Leaders Roster
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: leadersCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: leadersCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 12
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Label {
+                                                text: "SERVICE LEADERS"
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                font.letterSpacing: 0.9
+                                                color: "#8a8c98"
+                                                Layout.fillWidth: true
+                                            }
+                                            Label {
+                                                text: AppContext.settingsManager.leaderNames.length + " configured"
+                                                font.pixelSize: 11
+                                                color: "#808290"
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            TextField {
+                                                id: newLeaderField
+                                                placeholderText: "Add a worship or service leader name..."
+                                                Layout.fillWidth: true
+                                                onAccepted: addLeaderBtn.clicked()
+                                            }
+                                            Button {
+                                                id: addLeaderBtn
+                                                text: "+ Add Leader"
+                                                highlighted: true
+                                                implicitHeight: 32
+                                                enabled: newLeaderField.text.trim() !== ""
+                                                onClicked: {
+                                                    if (newLeaderField.text.trim() !== "") {
+                                                        AppContext.settingsManager.addLeaderName(newLeaderField.text.trim())
+                                                        newLeaderField.text = ""
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Empty state
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            visible: AppContext.settingsManager.leaderNames.length === 0
+                                            implicitHeight: 46
+                                            radius: 6
+                                            color: "#18181d"
+                                            border.color: "#2b2b34"
+                                            border.width: 1
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: "No leaders added yet. Added names appear in the New Service dialog."
+                                                font.pixelSize: 11
+                                                font.italic: true
+                                                color: "#767886"
+                                            }
+                                        }
+
+                                        // Clean roster rows
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            visible: AppContext.settingsManager.leaderNames.length > 0
+                                            spacing: 6
+
+                                            Repeater {
+                                                model: AppContext.settingsManager.leaderNames
+                                                delegate: Rectangle {
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: 38
+                                                    radius: 6
+                                                    color: "#1a1a1f"
+                                                    border.color: "#2c2c35"
+                                                    border.width: 1
+
+                                                    RowLayout {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 12
+                                                        anchors.rightMargin: 6
+                                                        spacing: 8
+
+                                                        Rectangle {
+                                                            width: 24; height: 24; radius: 12
+                                                            color: "#2a2a34"
+                                                            border.color: "#3b3b48"
+                                                            border.width: 1
+                                                            Label {
+                                                                anchors.centerIn: parent
+                                                                text: modelData.length > 0 ? modelData.charAt(0).toUpperCase() : "?"
+                                                                font.pixelSize: 11
+                                                                font.bold: true
+                                                                color: palette.highlight
+                                                            }
+                                                        }
+
+                                                        Label {
+                                                            text: modelData
+                                                            font.pixelSize: 13
+                                                            color: "#e6e8f0"
+                                                            Layout.fillWidth: true
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        FohIconButton {
+                                                            iconName: "trash"
+                                                            iconSize: 14
+                                                            implicitWidth: 28
+                                                            implicitHeight: 28
+                                                            destructive: true
+                                                            tooltipText: "Remove " + modelData
+                                                            onClicked: AppContext.settingsManager.removeLeaderName(modelData)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // =================================================
+                            // PAGE 3: LYRICS EDITOR
+                            // =================================================
+                            ColumnLayout {
+                                width: parent.width
+                                visible: root.activeSection === 3
+                                spacing: 16
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: editorCardCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: editorCardCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 14
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Label {
+                                                    text: "LYRICS EDITOR TYPOGRAPHY"
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                    font.letterSpacing: 0.9
+                                                    color: "#8a8c98"
+                                                }
+                                                Label {
+                                                    text: "Customize the monospace font family and size used in the Slide Decks lyrics editor"
+                                                    font.pixelSize: 11
+                                                    color: "#767886"
+                                                }
+                                            }
+
+                                            FohIconButton {
+                                                iconName: "reset"
+                                                iconSize: 16
+                                                implicitWidth: 30
+                                                implicitHeight: 30
+                                                enabled: AppContext.settingsManager.lyricsEditorFontFamily !== "" || AppContext.settingsManager.lyricsEditorFontSize !== 0
+                                                tooltipText: "Reset Font to Defaults"
+                                                onClicked: {
+                                                    AppContext.settingsManager.lyricsEditorFontFamily = ""
+                                                    AppContext.settingsManager.lyricsEditorFontSize = 0
+                                                }
+                                            }
+                                        }
+
+                                        GridLayout {
+                                            columns: 2
+                                            rowSpacing: 12
+                                            columnSpacing: 16
+                                            Layout.fillWidth: true
+
+                                            Label {
+                                                text: "Monospace Font"
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: "#dcdee8"
+                                            }
+
+                                            ComboBox {
+                                                id: lyricsFontCombo
+                                                Layout.fillWidth: true
+                                                property var fontOptions: ["System Default (" + AppContext.fixedFontFamily + ")"].concat(AppContext.monospaceFontFamilies)
+                                                model: fontOptions
+                                                font.family: root.effectiveLyricsFontFamily
+                                                onActivated: function(idx) {
+                                                    AppContext.settingsManager.lyricsEditorFontFamily = (idx === 0) ? "" : fontOptions[idx]
+                                                }
+                                                delegate: ItemDelegate {
+                                                    width: lyricsFontCombo.width
+                                                    text: modelData
+                                                    font.family: index === 0 ? AppContext.fixedFontFamily : modelData
+                                                    highlighted: lyricsFontCombo.highlightedIndex === index
+                                                }
+                                            }
+                                            Binding {
+                                                target: lyricsFontCombo
+                                                property: "currentIndex"
+                                                value: {
+                                                    let saved = AppContext.settingsManager.lyricsEditorFontFamily
+                                                    if (!saved || saved === "") return 0
+                                                    let idx = lyricsFontCombo.fontOptions.indexOf(saved)
+                                                    return idx >= 0 ? idx : 0
+                                                }
+                                            }
+
+                                            Label {
+                                                text: "Font Size"
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: "#dcdee8"
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                SpinBox {
+                                                    id: lyricsFontSizeSpin
+                                                    from: 10
+                                                    to: 32
+                                                    editable: true
+                                                    onValueModified: AppContext.settingsManager.lyricsEditorFontSize = value
+                                                }
+                                                Binding {
+                                                    target: lyricsFontSizeSpin
+                                                    property: "value"
+                                                    value: root.effectiveLyricsFontSize
+                                                }
+
+                                                Label {
+                                                    text: "px"
+                                                    font.pixelSize: 12
+                                                    color: "#8a8c98"
+                                                }
+
+                                                Item { Layout.fillWidth: true }
+
+                                                Repeater {
+                                                    model: [12, 14, 16, 18]
+                                                    delegate: AbstractButton {
+                                                        id: fsChip
+                                                        padding: 0
+                                                        focusPolicy: Qt.NoFocus
+                                                        implicitHeight: 24
+                                                        implicitWidth: 34
+                                                        readonly property bool active: root.effectiveLyricsFontSize === modelData
+                                                        onClicked: AppContext.settingsManager.lyricsEditorFontSize = modelData
+                                                        background: Rectangle {
+                                                            radius: 4
+                                                            color: fsChip.active
+                                                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                                   : (fsChip.hovered ? "#2c2c35" : "#18181d")
+                                                            border.color: fsChip.active ? palette.highlight : "#30303a"
+                                                            border.width: 1
+                                                        }
+                                                        contentItem: Label {
+                                                            text: modelData + "px"
+                                                            font.pixelSize: 10
+                                                            font.family: AppContext.fixedFontFamily
+                                                            color: fsChip.active ? "#ffffff" : "#9a9ca8"
+                                                            horizontalAlignment: Text.AlignHCenter
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Live Syntax-Highlighted Editor Preview
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: editorPrevOuter.implicitHeight + 2
+                                            radius: 6
+                                            color: "#14151a"
+                                            border.color: "#2c2e38"
+                                            border.width: 1
+
+                                            ColumnLayout {
+                                                id: editorPrevOuter
+                                                anchors.fill: parent
+                                                anchors.margins: 1
+                                                spacing: 0
+
+                                                Rectangle {
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredHeight: 26
+                                                    topLeftRadius: 5
+                                                    topRightRadius: 5
+                                                    color: "#1b1c22"
+                                                    RowLayout {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 10
+                                                        anchors.rightMargin: 10
+                                                        Label {
+                                                            text: "LIVE EDITOR PREVIEW"
+                                                            font.pixelSize: 9
+                                                            font.bold: true
+                                                            font.letterSpacing: 0.7
+                                                            color: "#7e808c"
+                                                            Layout.fillWidth: true
+                                                        }
+                                                        Label {
+                                                            text: root.effectiveLyricsFontFamily + " · " + root.effectiveLyricsFontSize + "px"
+                                                            font.pixelSize: 10
+                                                            font.family: AppContext.fixedFontFamily
+                                                            color: "#8a8c98"
+                                                        }
+                                                    }
+                                                }
+
+                                                Rectangle { Layout.fillWidth: true; height: 1; color: "#262830" }
+
+                                                Column {
+                                                    Layout.fillWidth: true
+                                                    Layout.margins: 12
+                                                    spacing: 3
+
+                                                    Text {
+                                                        text: "<span style=\"background-color: rgba(84,178,245,0.14); font-weight: bold;\"><span style=\"color: rgba(84,178,245,0.72);\">[</span><span style=\"color: #54B2F5;\">Verse 1</span><span style=\"color: rgba(84,178,245,0.72);\">]</span></span>"
+                                                        textFormat: Text.RichText
+                                                        font.family: root.effectiveLyricsFontFamily
+                                                        font.pixelSize: root.effectiveLyricsFontSize
+                                                    }
+                                                    Text {
+                                                        text: "<span style=\"color: #EAECEF;\">Amazing grace</span><span style=\"color: #D19A66;\">,</span><span style=\"color: #EAECEF;\"> how sweet the sound</span>"
+                                                        textFormat: Text.RichText
+                                                        font.family: root.effectiveLyricsFontFamily
+                                                        font.pixelSize: root.effectiveLyricsFontSize
+                                                    }
+                                                    Text {
+                                                        text: "<span style=\"color: #EAECEF;\">That saved a wretch like me </span><span style=\"color: #8BB8E8; font-style: italic;\">(Oh yeah)</span>"
+                                                        textFormat: Text.RichText
+                                                        font.family: root.effectiveLyricsFontFamily
+                                                        font.pixelSize: root.effectiveLyricsFontSize
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // =================================================
+                            // PAGE 4: COMPONENT COLORS
+                            // =================================================
+                            ColumnLayout {
+                                width: parent.width
+                                visible: root.activeSection === 4
+                                spacing: 16
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: colorsCardCol.implicitHeight + 28
+                                    radius: 8
+                                    color: "#222226"
+                                    border.color: "#303038"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: colorsCardCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 14
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Label {
+                                                    text: "SONG COMPONENT PALETTE"
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                    font.letterSpacing: 0.9
+                                                    color: "#8a8c98"
+                                                }
+                                                Label {
+                                                    text: "Click any component swatch to customize its badge color across Services and Slide Decks"
+                                                    font.pixelSize: 11
+                                                    color: "#767886"
+                                                }
+                                            }
+
+                                            FohIconButton {
+                                                iconName: "reset"
+                                                iconSize: 16
+                                                implicitWidth: 30
+                                                implicitHeight: 30
+                                                tooltipText: "Reset Component Colors to Defaults"
+                                                onClicked: root.resetComponentColors()
+                                            }
+                                        }
+
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            columns: sectionStack.width >= 640 ? 3 : 2
+                                            columnSpacing: 10
+                                            rowSpacing: 10
+
+                                            Repeater {
+                                                model: root.componentColorDefs
+
+                                                delegate: AbstractButton {
+                                                    id: colorCard
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: 54
+                                                    padding: 0
+                                                    focusPolicy: Qt.NoFocus
+
+                                                    readonly property color swatchColor: root.getComponentColorValue(modelData.prop)
+
+                                                    onClicked: {
+                                                        compColorDialog.targetProp = modelData.prop
+                                                        compColorDialog.targetLabel = modelData.label
+                                                        compColorDialog.selectedColor = colorCard.swatchColor
+                                                        compColorDialog.open()
+                                                    }
+
+                                                    background: Rectangle {
+                                                        radius: 6
+                                                        color: colorCard.hovered ? "#2a2a33" : "#1a1a1f"
+                                                        border.color: colorCard.hovered ? palette.highlight : "#2d2d36"
+                                                        border.width: 1
+                                                        Behavior on border.color { ColorAnimation { duration: 100 } }
+                                                    }
+
+                                                    contentItem: Item {
+                                                        RowLayout {
+                                                            anchors.fill: parent
+                                                            anchors.leftMargin: 10
+                                                            anchors.rightMargin: 10
+                                                            spacing: 10
+
+                                                            // Live Component Pill Swatch Preview
+                                                            Rectangle {
+                                                                width: 34
+                                                                height: 34
+                                                                radius: 6
+                                                                color: colorCard.swatchColor
+                                                                border.color: "#44ffffff"
+                                                                border.width: 1
+
+                                                                Label {
+                                                                    anchors.centerIn: parent
+                                                                    text: modelData.label.substring(0, 2).toUpperCase()
+                                                                    font.pixelSize: 11
+                                                                    font.bold: true
+                                                                    color: colorCard.swatchColor.hslLightness > 0.5 ? "#121216" : "#ffffff"
+                                                                }
+                                                            }
+
+                                                            ColumnLayout {
+                                                                Layout.fillWidth: true
+                                                                spacing: 2
+                                                                Label {
+                                                                    text: modelData.label
+                                                                    font.pixelSize: 12
+                                                                    font.bold: true
+                                                                    color: "#eceef4"
+                                                                    elide: Text.ElideRight
+                                                                    Layout.fillWidth: true
+                                                                }
+                                                                Label {
+                                                                    text: colorCard.swatchColor.toString().toUpperCase()
+                                                                    font.pixelSize: 10
+                                                                    font.family: AppContext.fixedFontFamily
+                                                                    color: "#808290"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
-        }
-                }
-            }
-
-            ScrollView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                contentWidth: availableWidth
-                ScrollBar.vertical.policy: ScrollBar.AsNeeded
-
-                ColumnLayout {
-                    width: Math.min(parent.width * 0.9, 800)
-                    Layout.alignment: Qt.AlignTop | Qt.AlignLeft
-                    spacing: 20
-
-        Label {
-            text: "Arrangements";
-            font.bold: true;
-            color: palette.highlight;
-            padding: 10;
-        }
-
-        GroupBox {
-            Layout.fillWidth: true
-
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 8
-
-                Label {
-                    text: "Arrangement Name Prefix Template:"
-                }
-
-                TextField {
-                    Layout.fillWidth: true
-                    text: AppContext.settingsManager.arrangementPrefix
-                    onTextEdited: AppContext.settingsManager.arrangementPrefix = text
-                }
-
-                Label {
-                    text: "Available tags: <YYYY>, <MM>, <DD>, <LEADER-NAME>"
-                    font.pixelSize: 11
-                    color: palette.placeholderText
-                }
-            }
-        }
-
-        Label {
-            text: "Lyrics Editor";
-            font.bold: true;
-            color: palette.highlight;
-            padding: 10;
-        }
-
-        GroupBox {
-            id: lyricsEditorGroup
-            Layout.fillWidth: true
-
-            property int defaultLyricsFontSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 14
-            property string effectiveLyricsFontFamily: AppContext.settingsManager.lyricsEditorFontFamily !== ""
-                                                       ? AppContext.settingsManager.lyricsEditorFontFamily
-                                                       : AppContext.fixedFontFamily
-            property int effectiveLyricsFontSize: AppContext.settingsManager.lyricsEditorFontSize > 0
-                                                  ? AppContext.settingsManager.lyricsEditorFontSize
-                                                  : defaultLyricsFontSize
-
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 12
-
-                GridLayout {
-                    columns: 2
-                    rowSpacing: 12
-                    columnSpacing: 16
-                    Layout.fillWidth: true
-
-                    Label {
-                        text: "Monospace Font:"
-                    }
-
-                    ComboBox {
-                        id: lyricsFontCombo
-                        Layout.fillWidth: true
-                        property var fontOptions: ["System Default (" + AppContext.fixedFontFamily + ")"].concat(AppContext.monospaceFontFamilies)
-                        model: fontOptions
-                        font.family: lyricsEditorGroup.effectiveLyricsFontFamily
-                        currentIndex: {
-                            let saved = AppContext.settingsManager.lyricsEditorFontFamily
-                            if (!saved || saved === "") return 0
-                            let idx = fontOptions.indexOf(saved)
-                            return idx >= 0 ? idx : 0
-                        }
-                        onActivated: function(index) {
-                            AppContext.settingsManager.lyricsEditorFontFamily = (index === 0) ? "" : fontOptions[index]
-                        }
-                        delegate: ItemDelegate {
-                            width: lyricsFontCombo.width
-                            text: modelData
-                            font.family: index === 0 ? AppContext.fixedFontFamily : modelData
-                            highlighted: lyricsFontCombo.highlightedIndex === index
-                        }
-                    }
-
-                    Label {
-                        text: "Font Size:"
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-
-                        SpinBox {
-                            id: lyricsFontSizeSpin
-                            from: 10
-                            to: 32
-                            editable: true
-                            value: lyricsEditorGroup.effectiveLyricsFontSize
-                            onValueModified: AppContext.settingsManager.lyricsEditorFontSize = value
-                        }
-
-                        Label {
-                            text: "px"
-                            color: palette.placeholderText
-                        }
-
-                        Item { Layout.fillWidth: true }
-
-                        Button {
-                            text: "Reset"
-                            enabled: AppContext.settingsManager.lyricsEditorFontFamily !== "" || AppContext.settingsManager.lyricsEditorFontSize !== 0
-                            onClicked: {
-                                AppContext.settingsManager.lyricsEditorFontFamily = ""
-                                AppContext.settingsManager.lyricsEditorFontSize = 0
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: previewColumn.implicitHeight + 20
-                    color: palette.base
-                    border.color: "#2C2F36"
-                    border.width: 1
-                    radius: 4
-
-                    Column {
-                        id: previewColumn
-                        anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 2
-
-                        Text {
-                            text: "<span style=\"background-color: rgba(84,178,245,0.14); font-weight: bold;\"><span style=\"color: rgba(84,178,245,0.72);\">[</span><span style=\"color: #54B2F5;\">Verse 1</span><span style=\"color: rgba(84,178,245,0.72);\">]</span></span>"
-                            textFormat: Text.RichText
-                            font.family: lyricsEditorGroup.effectiveLyricsFontFamily
-                            font.pixelSize: lyricsEditorGroup.effectiveLyricsFontSize
-                        }
-                        Text {
-                            text: "<span style=\"color: #EAECEF;\">Amazing grace</span><span style=\"color: #D19A66;\">,</span><span style=\"color: #EAECEF;\"> how sweet the sound</span>"
-                            textFormat: Text.RichText
-                            font.family: lyricsEditorGroup.effectiveLyricsFontFamily
-                            font.pixelSize: lyricsEditorGroup.effectiveLyricsFontSize
-                        }
-                        Text {
-                            text: "<span style=\"color: #EAECEF;\">That saved a wretch like me </span><span style=\"color: #8BB8E8; font-style: italic;\">(Oh yeah)</span>"
-                            textFormat: Text.RichText
-                            font.family: lyricsEditorGroup.effectiveLyricsFontFamily
-                            font.pixelSize: lyricsEditorGroup.effectiveLyricsFontSize
-                        }
-                    }
-                }
-            }
-        }
-
-        Label {
-            text: "Component Colors";
-            font.bold: true;
-            color: palette.highlight;
-            padding: 10;
-        }
-
-        GridLayout {
-            columns: 2
-            rowSpacing: 15
-            columnSpacing: 10
-
-            Button {
-                Layout.fillWidth: true
-                text: "Intro Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.introComponentColor
-                palette.buttonText: AppContext.settingsManager.introComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    introColorDialog.selectedColor = AppContext.settingsManager.introComponentColor
-                    introColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Verse Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.verseComponentColor
-                palette.buttonText: AppContext.settingsManager.verseComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    verseColorDialog.selectedColor = AppContext.settingsManager.verseComponentColor
-                    verseColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "PreChorus Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.prechorusComponentColor
-                palette.buttonText: AppContext.settingsManager.prechorusComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    prechorusColorDialog.selectedColor = AppContext.settingsManager.prechorusComponentColor
-                    prechorusColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Chorus Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.chorusComponentColor
-                palette.buttonText: AppContext.settingsManager.chorusComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    chorusColorDialog.selectedColor = AppContext.settingsManager.chorusComponentColor
-                    chorusColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Bridge Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.bridgeComponentColor
-                palette.buttonText: AppContext.settingsManager.bridgeComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    bridgeColorDialog.selectedColor = AppContext.settingsManager.bridgeComponentColor
-                    bridgeColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Tag Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.tagComponentColor
-                palette.buttonText: AppContext.settingsManager.tagComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    tagColorDialog.selectedColor = AppContext.settingsManager.tagComponentColor
-                    tagColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Interlude Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.interludeComponentColor
-                palette.buttonText: AppContext.settingsManager.interludeComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    interludeColorDialog.selectedColor = AppContext.settingsManager.interludeComponentColor
-                    interludeColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Refrain Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.refrainComponentColor
-                palette.buttonText: AppContext.settingsManager.refrainComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    refrainColorDialog.selectedColor = AppContext.settingsManager.refrainComponentColor
-                    refrainColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Instrumental Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.instrumentalComponentColor
-                palette.buttonText: AppContext.settingsManager.instrumentalComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    instrumentalColorDialog.selectedColor = AppContext.settingsManager.instrumentalComponentColor
-                    instrumentalColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Vamp Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.vampComponentColor
-                palette.buttonText: AppContext.settingsManager.vampComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    vampColorDialog.selectedColor = AppContext.settingsManager.vampComponentColor
-                    vampColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Turnaround Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.turnaroundComponentColor
-                palette.buttonText: AppContext.settingsManager.turnaroundComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    turnaroundColorDialog.selectedColor = AppContext.settingsManager.turnaroundComponentColor
-                    turnaroundColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Passthrough Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.passthroughComponentColor
-                palette.buttonText: AppContext.settingsManager.passthroughComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    passthroughColorDialog.selectedColor = AppContext.settingsManager.passthroughComponentColor
-                    passthroughColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Ending Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.endingComponentColor
-                palette.buttonText: AppContext.settingsManager.endingComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    endingColorDialog.selectedColor = AppContext.settingsManager.endingComponentColor
-                    endingColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Outro Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.outroComponentColor
-                palette.buttonText: AppContext.settingsManager.outroComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    outroColorDialog.selectedColor = AppContext.settingsManager.outroComponentColor
-                    outroColorDialog.open()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                text: "Blank Color"
-                padding: 10
-                leftInset: 20
-                palette.button: AppContext.settingsManager.blankComponentColor
-                palette.buttonText: AppContext.settingsManager.blankComponentColor.hslLightness > 0.5 ? "black" : "white"
-                onClicked: {
-                    blankColorDialog.selectedColor = AppContext.settingsManager.blankComponentColor
-                    blankColorDialog.open()
-                }
-            }
-        }
-    
                 }
             }
         }

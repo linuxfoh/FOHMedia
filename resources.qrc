@@ -35,6 +35,9 @@
     <file alias="play.svg">Media/icons/play.svg</file>
     <file alias="pause.svg">Media/icons/pause.svg</file>
     <file alias="image.svg">Media/icons/image.svg</file>
+    <file alias="sliders.svg">Media/icons/sliders.svg</file>
+    <file alias="palette.svg">Media/icons/palette.svg</file>
+    <file alias="reset.svg">Media/icons/reset.svg</file>
 </qresource>
 <qresource prefix="/fohmedia/fonts">
     <file alias="BebasNeue-Regular.ttf">Media/BebasNeue-Regular.ttf</file>
