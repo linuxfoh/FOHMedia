@@ -2774,11 +2774,6 @@ SplitView {
                     implicitHeight: monPrevCol.implicitHeight + 2
                     radius: 7
                     color: "#121318"
-                    border.color: (AppContext.displayEngine && AppContext.displayEngine.isRunning)
-                                  ? Qt.rgba(0.13, 0.77, 0.37, 0.45)
-                                  : "#2e2e38"
-                    border.width: 1
-                    clip: true
 
                     ColumnLayout {
                         id: monPrevCol
@@ -2788,10 +2783,12 @@ SplitView {
                         anchors.margins: 1
                         spacing: 0
 
-                        // Subtle multiviewer label bar
+                        // Subtle multiviewer label bar (rounded top corners stay inside outer border)
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 22
+                            topLeftRadius: 6
+                            topRightRadius: 6
                             color: "#1b1c22"
                             RowLayout {
                                 anchors.fill: parent
@@ -2825,22 +2822,44 @@ SplitView {
                             }
                         }
 
+                        // Subtle dark bezel wrapper so SlidePreview's square corners never clip the rounded outline
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Math.round(width * 9 / 16)
-                            color: "#000000"
+                            Layout.preferredHeight: Math.round((width - 6) * 9 / 16) + 6
+                            bottomLeftRadius: 6
+                            bottomRightRadius: 6
+                            color: "#121318"
 
-                            SlidePreview {
+                            Rectangle {
                                 anchors.fill: parent
-                                layoutName: monitorsLayout.previewData.layouts ? (monitorsLayout.previewData.layouts[model.name] || (model.name === "Stage" ? "StageDefault" : "Default")) : (model.name === "Stage" ? "StageDefault" : "Default")
-                                slideText: monitorsLayout.previewData.slideText || ""
-                                nextSlideText: monitorsLayout.previewData.nextSlideText || ""
-                                showBackground: true
-                                globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
-                                foregroundMedia: monitorsLayout.previewData.foregroundMedia || ""
-                                quickEditEnabled: false
+                                anchors.margins: 3
+                                color: "#000000"
+                                clip: true
+
+                                SlidePreview {
+                                    anchors.fill: parent
+                                    layoutName: monitorsLayout.previewData.layouts ? (monitorsLayout.previewData.layouts[model.name] || (model.name === "Stage" ? "StageDefault" : "Default")) : (model.name === "Stage" ? "StageDefault" : "Default")
+                                    slideText: monitorsLayout.previewData.slideText || ""
+                                    nextSlideText: monitorsLayout.previewData.nextSlideText || ""
+                                    showBackground: true
+                                    globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
+                                    foregroundMedia: monitorsLayout.previewData.foregroundMedia || ""
+                                    quickEditEnabled: false
+                                }
                             }
                         }
+                    }
+
+                    // Top-layer rounded outline so corners stay 100% solid and uninterrupted
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 7
+                        color: "transparent"
+                        border.color: (AppContext.displayEngine && AppContext.displayEngine.isRunning)
+                                      ? Qt.rgba(0.13, 0.77, 0.37, 0.50)
+                                      : "#2e2e38"
+                        border.width: 1
+                        z: 10
                     }
                 }
             }
