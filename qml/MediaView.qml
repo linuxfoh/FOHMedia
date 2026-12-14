@@ -3,331 +3,1488 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtMultimedia
+import QtQml.Models
 import fohmedia
 
 Item {
     id: mediaViewRoot
-    // anchors.fill: parent is managed by StackView/SwipeView to avoid conflicting anchors
+    width: StackView.view ? StackView.view.width : (parent ? parent.width : 0)
+    height: StackView.view ? StackView.view.height : (parent ? parent.height : 0)
+
+    property int activeTab: 0 // 0 = Images, 1 = Videos
+    property string searchQuery: ""
+    property int cardBaseWidth: 230
+
+    // Selected asset state for right-side Inspector & Preview Stage
+    property bool inspectorOpen: false
+    property bool selectedIsImage: true
+    property int selectedSourceIndex: -1
+    property string selectedFileName: ""
+    property string selectedFilePath: ""
+    property url selectedFileUrl: ""
+
+    readonly property bool hasOpenDialog:
+        importDialog.visible ||
+        renameDialog.visible ||
+        deleteDialog.visible
+
+    readonly property string checkerboardSvg:
+        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='8' height='8' fill='%231b1c22'/><rect x='8' width='8' height='8' fill='%2323252d'/><rect y='8' width='8' height='8' fill='%2323252d'/><rect x='8' y='8' width='8' height='8' fill='%231b1c22'/></svg>"
+
+    function fileExtension(name) {
+        if (!name) return ""
+        let idx = name.lastIndexOf(".")
+        if (idx < 0 || idx === name.length - 1) return ""
+        return name.substring(idx + 1).toUpperCase()
+    }
+
+    function formatDuration(ms) {
+        if (!ms || ms <= 0) return "0:00"
+        let totalSec = Math.floor(ms / 1000)
+        let mins = Math.floor(totalSec / 60)
+        let secs = totalSec % 60
+        return mins + ":" + (secs < 10 ? "0" : "") + secs
+    }
+
+    function formatAspectRatio(w, h) {
+        if (!w || !h || w <= 0 || h <= 0) return ""
+        let a = Math.round(w)
+        let b = Math.round(h)
+        while (b !== 0) {
+            let t = b
+            b = a % b
+            a = t
+        }
+        let rw = Math.round(w / a)
+        let rh = Math.round(h / a)
+        if (rw <= 32 && rh <= 32) return rw + ":" + rh
+        return (w / h).toFixed(2) + ":1"
+    }
+
+    function openImportDialog() {
+        if (mediaViewRoot.activeTab === 0) {
+            importDialog.nameFilters = ["Image files (*.png *.jpg *.jpeg *.gif *.bmp *.webp)"]
+            importDialog.title = "Import Images"
+        } else {
+            importDialog.nameFilters = ["Video files (*.mp4 *.mov *.avi *.mkv *.webm)"]
+            importDialog.title = "Import Videos"
+        }
+        importDialog.open()
+    }
+
+    function selectAsset(isImage, sourceIndex, name, path, url) {
+        inspectorPlayer.stop()
+        mediaViewRoot.selectedIsImage = isImage
+        mediaViewRoot.selectedSourceIndex = sourceIndex
+        mediaViewRoot.selectedFileName = name
+        mediaViewRoot.selectedFilePath = path
+        mediaViewRoot.selectedFileUrl = url
+        mediaViewRoot.inspectorOpen = true
+        if (!isImage) {
+            Qt.callLater(function() {
+                if (mediaViewRoot.inspectorOpen && !mediaViewRoot.selectedIsImage && mediaViewRoot.visible) {
+                    inspectorPlayer.play()
+                }
+            })
+        }
+    }
+
+    function clearSelection() {
+        inspectorPlayer.stop()
+        mediaViewRoot.inspectorOpen = false
+        mediaViewRoot.selectedSourceIndex = -1
+        mediaViewRoot.selectedFileName = ""
+        mediaViewRoot.selectedFilePath = ""
+        mediaViewRoot.selectedFileUrl = ""
+    }
+
+    function openRename(isImage, sourceIndex, name) {
+        renameDialog.isImage = isImage
+        renameDialog.fileIndex = sourceIndex
+        renameDialog.currentName = name
+        renameDialog.open()
+    }
+
+    function openDelete(isImage, sourceIndex, name) {
+        deleteDialog.isImage = isImage
+        deleteDialog.fileIndex = sourceIndex
+        deleteDialog.fileName = name
+        deleteDialog.open()
+    }
+
+    function handleDroppedUrls(urls) {
+        let imageExts = ["png", "jpg", "jpeg", "gif", "bmp", "webp"]
+        let videoExts = ["mp4", "mov", "avi", "mkv", "webm"]
+        let imgUrls = []
+        let vidUrls = []
+
+        for (let i = 0; i < urls.length; i++) {
+            let s = urls[i].toString()
+            let dot = s.lastIndexOf(".")
+            if (dot < 0) continue
+            let ext = s.substring(dot + 1).toLowerCase()
+            if (imageExts.indexOf(ext) !== -1) imgUrls.push(urls[i])
+            else if (videoExts.indexOf(ext) !== -1) vidUrls.push(urls[i])
+        }
+
+        if (imgUrls.length > 0) AppContext.imageMediaModel.importFiles(imgUrls)
+        if (vidUrls.length > 0) AppContext.videoMediaModel.importFiles(vidUrls)
+
+        if (vidUrls.length > 0 && imgUrls.length === 0) {
+            mediaViewRoot.activeTab = 1
+        } else if (imgUrls.length > 0 && vidUrls.length === 0) {
+            mediaViewRoot.activeTab = 0
+        }
+    }
+
+    onSearchQueryChanged: {
+        filteredImageModel.updateFilter()
+        filteredVideoModel.updateFilter()
+    }
+
+    onActiveTabChanged: {
+        if (mediaViewRoot.inspectorOpen && ((activeTab === 0 && !selectedIsImage) || (activeTab === 1 && selectedIsImage))) {
+            clearSelection()
+        }
+    }
+
+    onVisibleChanged: {
+        if (!visible) {
+            inspectorPlayer.pause()
+        } else {
+            AppContext.imageMediaModel.refresh()
+            AppContext.videoMediaModel.refresh()
+        }
+    }
 
     Component.onCompleted: {
         AppContext.imageMediaModel.refresh()
         AppContext.videoMediaModel.refresh()
+        filteredImageModel.updateFilter()
+        filteredVideoModel.updateFilter()
     }
 
-    ColumnLayout {
+    // ── FILTERED DELEGATE MODELS (preserves exact source index for rename/delete) ──
+    DelegateModel {
+        id: filteredImageModel
+        model: AppContext.imageMediaModel
+
+        groups: DelegateModelGroup {
+            id: visibleImagesGroup
+            name: "visible"
+            includeByDefault: false
+        }
+        filterOnGroup: "visible"
+
+        items.onChanged: updateFilter()
+
+        function updateFilter() {
+            let q = mediaViewRoot.searchQuery.toLowerCase().trim()
+            for (let i = 0; i < items.count; i++) {
+                let entry = items.get(i)
+                let fname = entry && entry.model ? (entry.model.fileName || "") : ""
+                let match = (q === "" || fname.toLowerCase().indexOf(q) !== -1)
+                items.setGroups(i, 1, match ? ["items", "visible"] : ["items"])
+            }
+        }
+
+        delegate: Item {
+            id: imgCell
+            width: imageGrid.cellWidth
+            height: imageGrid.cellHeight
+
+            readonly property int srcIdx: DelegateModel.itemsIndex
+            readonly property bool isSelected: mediaViewRoot.inspectorOpen && mediaViewRoot.selectedIsImage && mediaViewRoot.selectedFilePath === model.filePath
+            readonly property string extLabel: mediaViewRoot.fileExtension(model.fileName)
+
+            Rectangle {
+                id: imgCard
+                anchors.fill: parent
+                anchors.margins: 7
+                radius: 8
+                color: imgCell.isSelected ? "#26262f" : (imgHover.hovered ? "#23232b" : "#1e1e24")
+                border.color: imgCell.isSelected
+                              ? palette.highlight
+                              : (imgHover.hovered ? "#424452" : "#2c2c35")
+                border.width: imgCell.isSelected ? 2 : 1
+                clip: true
+
+                Behavior on color { ColorAnimation { duration: 100 } }
+                Behavior on border.color { ColorAnimation { duration: 100 } }
+
+                HoverHandler {
+                    id: imgHover
+                }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: imgCell.isSelected ? 2 : 1
+                    spacing: 0
+
+                    // 16:9 Thumbnail Viewport
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+
+                        Rectangle {
+                            anchors.fill: parent
+                            color: "#111216"
+                        }
+
+                        // Subtle checkerboard so transparent PNGs stand out cleanly
+                        Image {
+                            anchors.fill: parent
+                            source: mediaViewRoot.checkerboardSvg
+                            fillMode: Image.Tile
+                            opacity: 0.55
+                        }
+
+                        Image {
+                            id: thumbImg
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            source: model.fileUrl
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            cache: true
+                            sourceSize: Qt.size(480, 270)
+                        }
+
+                        // Click target to select into Inspector
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                mediaViewRoot.selectAsset(true, imgCell.srcIdx, model.fileName, model.filePath, model.fileUrl)
+                            }
+                        }
+
+                        // Top-left format micro-badge
+                        Rectangle {
+                            visible: imgCell.extLabel !== ""
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.margins: 7
+                            radius: 4
+                            color: "#cc14151a"
+                            border.color: "#44ffffff"
+                            border.width: 1
+                            implicitHeight: 18
+                            implicitWidth: imgExtLbl.implicitWidth + 10
+                            Label {
+                                id: imgExtLbl
+                                anchors.centerIn: parent
+                                text: imgCell.extLabel
+                                font.pixelSize: 9
+                                font.bold: true
+                                font.letterSpacing: 0.5
+                                color: "#d4d6e0"
+                            }
+                        }
+
+                        // Top-right floating hover actions
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 6
+                            radius: 6
+                            color: "#d916171d"
+                            border.color: "#383a46"
+                            border.width: 1
+                            implicitHeight: 28
+                            implicitWidth: imgActRow.implicitWidth + 6
+                            opacity: (imgHover.hovered || imgCell.isSelected) ? 1.0 : 0.0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                            RowLayout {
+                                id: imgActRow
+                                anchors.centerIn: parent
+                                spacing: 2
+
+                                FohIconButton {
+                                    iconName: "rename"
+                                    iconSize: 13
+                                    implicitWidth: 24
+                                    implicitHeight: 24
+                                    tooltipText: "Rename"
+                                    onClicked: mediaViewRoot.openRename(true, imgCell.srcIdx, model.fileName)
+                                }
+                                FohIconButton {
+                                    iconName: "trash"
+                                    iconSize: 13
+                                    implicitWidth: 24
+                                    implicitHeight: 24
+                                    destructive: true
+                                    tooltipText: "Delete"
+                                    onClicked: mediaViewRoot.openDelete(true, imgCell.srcIdx, model.fileName)
+                                }
+                            }
+                        }
+                    }
+
+                    // Clean bottom divider
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: "#282832"
+                    }
+
+                    // Clean Metadata Footer (never overlaps the image)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        Layout.leftMargin: 9
+                        Layout.rightMargin: 9
+                        spacing: 6
+
+                        Label {
+                            text: model.fileName
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            color: imgCell.isSelected ? "#ffffff" : "#dcdee8"
+                            font.pixelSize: 12
+                            font.bold: imgCell.isSelected
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    DelegateModel {
+        id: filteredVideoModel
+        model: AppContext.videoMediaModel
+
+        groups: DelegateModelGroup {
+            id: visibleVideosGroup
+            name: "visible"
+            includeByDefault: false
+        }
+        filterOnGroup: "visible"
+
+        items.onChanged: updateFilter()
+
+        function updateFilter() {
+            let q = mediaViewRoot.searchQuery.toLowerCase().trim()
+            for (let i = 0; i < items.count; i++) {
+                let entry = items.get(i)
+                let fname = entry && entry.model ? (entry.model.fileName || "") : ""
+                let match = (q === "" || fname.toLowerCase().indexOf(q) !== -1)
+                items.setGroups(i, 1, match ? ["items", "visible"] : ["items"])
+            }
+        }
+
+        delegate: Item {
+            id: vidCell
+            width: videoGrid.cellWidth
+            height: videoGrid.cellHeight
+
+            readonly property int srcIdx: DelegateModel.itemsIndex
+            readonly property bool isSelected: mediaViewRoot.inspectorOpen && !mediaViewRoot.selectedIsImage && mediaViewRoot.selectedFilePath === model.filePath
+            readonly property string extLabel: mediaViewRoot.fileExtension(model.fileName)
+            readonly property bool isPlayingPreview: cardPlayer.playbackState === MediaPlayer.PlayingState
+
+            Rectangle {
+                id: vidCard
+                anchors.fill: parent
+                anchors.margins: 7
+                radius: 8
+                color: vidCell.isSelected ? "#26262f" : (vidHover.hovered ? "#23232b" : "#1e1e24")
+                border.color: vidCell.isSelected
+                              ? palette.highlight
+                              : (vidHover.hovered ? "#424452" : "#2c2c35")
+                border.width: vidCell.isSelected ? 2 : 1
+                clip: true
+
+                Behavior on color { ColorAnimation { duration: 100 } }
+                Behavior on border.color { ColorAnimation { duration: 100 } }
+
+                HoverHandler {
+                    id: vidHover
+                    onHoveredChanged: {
+                        if (hovered) {
+                            cardPlayer.play()
+                        } else {
+                            cardPlayer.pause()
+                            cardPlayer.position = 0
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: vidCell.isSelected ? 2 : 1
+                    spacing: 0
+
+                    // 16:9 Video Thumbnail Stage
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+
+                        Rectangle {
+                            anchors.fill: parent
+                            color: "#0e0f13"
+                        }
+
+                        VideoOutput {
+                            id: cardVideoOut
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            fillMode: VideoOutput.PreserveAspectFit
+                        }
+
+                        MediaPlayer {
+                            id: cardPlayer
+                            source: model.fileUrl
+                            audioOutput: null
+                            loops: MediaPlayer.Infinite
+                            autoPlay: false
+                            videoOutput: cardVideoOut
+
+                            Component.onCompleted: {
+                                cardPlayer.play()
+                                cardPlayer.pause()
+                                cardPlayer.position = 0
+                            }
+                        }
+
+                        // Click target to open in Inspector
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                cardPlayer.pause()
+                                mediaViewRoot.selectAsset(false, vidCell.srcIdx, model.fileName, model.filePath, model.fileUrl)
+                            }
+                        }
+
+                        // Subtle centered play indicator at rest
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 34
+                            height: 34
+                            radius: 17
+                            color: "#99121318"
+                            border.color: "#55ffffff"
+                            border.width: 1
+                            opacity: vidCell.isPlayingPreview ? 0.0 : 0.85
+                            Behavior on opacity { NumberAnimation { duration: 150 } }
+
+                            Image {
+                                anchors.centerIn: parent
+                                anchors.horizontalCenterOffset: 1
+                                source: "qrc:/fohmedia/icons/play.svg"
+                                sourceSize: Qt.size(15, 15)
+                                width: 15; height: 15
+                            }
+                        }
+
+                        // Top-left format & hover-preview badge
+                        RowLayout {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.margins: 7
+                            spacing: 5
+
+                            Rectangle {
+                                visible: vidCell.extLabel !== ""
+                                radius: 4
+                                color: "#cc14151a"
+                                border.color: "#44ffffff"
+                                border.width: 1
+                                implicitHeight: 18
+                                implicitWidth: vidExtLbl.implicitWidth + 10
+                                Label {
+                                    id: vidExtLbl
+                                    anchors.centerIn: parent
+                                    text: vidCell.extLabel
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    font.letterSpacing: 0.5
+                                    color: "#d4d6e0"
+                                }
+                            }
+
+                            Rectangle {
+                                visible: vidCell.isPlayingPreview
+                                radius: 4
+                                color: "#cc14241a"
+                                border.color: "#8822c55e"
+                                border.width: 1
+                                implicitHeight: 18
+                                implicitWidth: prevLbl.implicitWidth + 10
+                                Label {
+                                    id: prevLbl
+                                    anchors.centerIn: parent
+                                    text: "PREVIEW"
+                                    font.pixelSize: 8
+                                    font.bold: true
+                                    font.letterSpacing: 0.5
+                                    color: "#86efac"
+                                }
+                            }
+                        }
+
+                        // Bottom-right duration badge
+                        Rectangle {
+                            visible: cardPlayer.duration > 0
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 7
+                            radius: 4
+                            color: "#cc101116"
+                            implicitHeight: 18
+                            implicitWidth: durLbl.implicitWidth + 10
+                            Label {
+                                id: durLbl
+                                anchors.centerIn: parent
+                                text: mediaViewRoot.formatDuration(cardPlayer.duration)
+                                font.pixelSize: 10
+                                font.family: AppContext.fixedFontFamily
+                                color: "#e4e6f0"
+                            }
+                        }
+
+                        // Top-right floating hover actions
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 6
+                            radius: 6
+                            color: "#d916171d"
+                            border.color: "#383a46"
+                            border.width: 1
+                            implicitHeight: 28
+                            implicitWidth: vidActRow.implicitWidth + 6
+                            opacity: (vidHover.hovered || vidCell.isSelected) ? 1.0 : 0.0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                            RowLayout {
+                                id: vidActRow
+                                anchors.centerIn: parent
+                                spacing: 2
+
+                                FohIconButton {
+                                    iconName: "rename"
+                                    iconSize: 13
+                                    implicitWidth: 24
+                                    implicitHeight: 24
+                                    tooltipText: "Rename"
+                                    onClicked: mediaViewRoot.openRename(false, vidCell.srcIdx, model.fileName)
+                                }
+                                FohIconButton {
+                                    iconName: "trash"
+                                    iconSize: 13
+                                    implicitWidth: 24
+                                    implicitHeight: 24
+                                    destructive: true
+                                    tooltipText: "Delete"
+                                    onClicked: mediaViewRoot.openDelete(false, vidCell.srcIdx, model.fileName)
+                                }
+                            }
+                        }
+
+                        // Thin amber playback progress hairline during hover preview
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.bottom: parent.bottom
+                            height: 2
+                            width: (cardPlayer.duration > 0 && vidCell.isPlayingPreview)
+                                   ? parent.width * Math.min(1, cardPlayer.position / cardPlayer.duration)
+                                   : 0
+                            color: palette.highlight
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: "#282832"
+                    }
+
+                    // Clean Metadata Footer
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        Layout.leftMargin: 9
+                        Layout.rightMargin: 9
+                        spacing: 6
+
+                        Image {
+                            source: "qrc:/fohmedia/icons/video.svg"
+                            sourceSize: Qt.size(13, 13)
+                            width: 13; height: 13
+                            opacity: 0.65
+                        }
+
+                        Label {
+                            text: model.fileName
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            color: vidCell.isSelected ? "#ffffff" : "#dcdee8"
+                            font.pixelSize: 12
+                            font.bold: vidCell.isSelected
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── MAIN PRODUCTION MEDIA WORKSPACE ──────────────────────────────────────
+    Rectangle {
         anchors.fill: parent
-        anchors.margins: 20
-        spacing: 20
+        color: "#18181b"
 
-        RowLayout {
-            Layout.fillWidth: true
-            
-            Label {
-                text: "Media Library"
-                font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                font.bold: true
-                color: palette.text
-            }
-            
-            Item { Layout.fillWidth: true } // spacer
-            
-            Row {
-                id: mediaTabBar
-                Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: 400
-                Layout.preferredHeight: 40
-                spacing: 10
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
 
-                property int currentIndex: 0
-                
-                Button {
-                    width: (parent.width - parent.spacing) / 2
-                    height: parent.height
-                    checkable: true
-                    checked: mediaTabBar.currentIndex === 0
-                    onClicked: mediaTabBar.currentIndex = 0
-                    contentItem: Text {
-                        text: "Images"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        color: parent.checked ? palette.highlight : palette.text
-                    }
-                    background: Rectangle {
-                        color: parent.checked ? palette.button : palette.window
-                        border.color: palette.mid
-                        border.width: 1
-                        radius: 2
-                    }
-                }
-                Button {
-                    width: (parent.width - parent.spacing) / 2
-                    height: parent.height
-                    checkable: true
-                    checked: mediaTabBar.currentIndex === 1
-                    onClicked: mediaTabBar.currentIndex = 1
-                    contentItem: Text {
-                        text: "Videos"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        color: parent.checked ? palette.highlight : palette.text
-                    }
-                    background: Rectangle {
-                        color: parent.checked ? palette.button : palette.window
-                        border.color: palette.mid
-                        border.width: 1
-                        radius: 2
-                    }
-                }
-            }
-            
-            Item { Layout.fillWidth: true } // spacer
+            // ── TOP STUDIO HEADER BAR ────────────────────────────────────────
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 54
+                color: "#1e1e22"
 
-            FohIconButton {
-                iconName: mediaTabBar.currentIndex === 0 ? "image-import" : "video-import"
-                iconSize: 20
-                implicitWidth: 34
-                implicitHeight: 34
-                tooltipText: mediaTabBar.currentIndex === 0 ? "Import Images" : "Import Videos"
-                onClicked: {
-                    if (mediaTabBar.currentIndex === 0) {
-                        importDialog.nameFilters = ["Image files (*.png *.jpg *.jpeg *.gif *.bmp *.webp)"]
-                        importDialog.title = "Import Images"
-                    } else {
-                        importDialog.nameFilters = ["Video files (*.mp4 *.mov *.avi *.mkv *.webm)"]
-                        importDialog.title = "Import Videos"
-                    }
-                    importDialog.open()
-                }
-            }
-        }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 16
+                    spacing: 12
 
-        StackLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            currentIndex: mediaTabBar.currentIndex
-
-            // Images View
-            GridView {
-                id: imageGrid
-                model: AppContext.imageMediaModel
-                cellWidth: 220
-                cellHeight: 220
-                clip: true
-
-                delegate: Rectangle {
-                    width: imageGrid.cellWidth - 20
-                    height: imageGrid.cellHeight - 20
-                    color: "transparent"
-                    border.color: hoverAreaImage.containsMouse ? palette.highlight : palette.mid
-                    border.width: hoverAreaImage.containsMouse ? 2 : 1
-                    radius: 5
-
-                    Image {
-                        anchors.fill: parent
-                        anchors.margins: 5
-                        source: fileUrl
-                        fillMode: Image.PreserveAspectFit
-                        asynchronous: true
-                    }
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.leftMargin: parent.border.width
-                        anchors.rightMargin: parent.border.width
-                        anchors.bottomMargin: parent.border.width
-                        height: 40
-                        color: "#cc000000"
-                        radius: Math.max(0, parent.radius - parent.border.width)
-                        
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            height: parent.radius
-                            color: "#cc000000"
+                    // Title & total tally
+                    ColumnLayout {
+                        spacing: 1
+                        RowLayout {
+                            spacing: 8
+                            Label {
+                                text: "Media Library"
+                                font.pixelSize: 16
+                                font.bold: true
+                                color: "#f0f0f5"
+                            }
+                            Rectangle {
+                                radius: 10
+                                color: "#282830"
+                                border.color: "#383842"
+                                border.width: 1
+                                implicitHeight: 20
+                                implicitWidth: libCountLbl.implicitWidth + 14
+                                Label {
+                                    id: libCountLbl
+                                    anchors.centerIn: parent
+                                    text: filteredImageModel.items.count + " Images · " + filteredVideoModel.items.count + " Videos"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: "#b4b6c2"
+                                }
+                            }
                         }
-                        
+                        Label {
+                            text: "Click any asset to inspect, hover videos to preview, or drag & drop files to import"
+                            font.pixelSize: 11
+                            color: "#7e808c"
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    // Segmented Media Type Switcher (Images / Videos)
+                    Rectangle {
+                        radius: 7
+                        color: "#16161a"
+                        border.color: "#2d2d36"
+                        border.width: 1
+                        implicitHeight: 34
+                        implicitWidth: 236
+
                         RowLayout {
                             anchors.fill: parent
-                            anchors.margins: 5
-                            
-                            Label {
-                                text: fileName
+                            anchors.margins: 3
+                            spacing: 3
+
+                            AbstractButton {
+                                id: imagesTabBtn
                                 Layout.fillWidth: true
-                                elide: Text.ElideRight
-                                color: "white"
-                                font.pixelSize: 12
+                                Layout.fillHeight: true
+                                padding: 0
+                                focusPolicy: Qt.NoFocus
+                                readonly property bool active: mediaViewRoot.activeTab === 0
+                                onClicked: mediaViewRoot.activeTab = 0
+
+                                background: Rectangle {
+                                    radius: 5
+                                    color: imagesTabBtn.active
+                                           ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                           : (imagesTabBtn.hovered ? "#24242c" : "transparent")
+                                    border.color: imagesTabBtn.active ? palette.highlight : "transparent"
+                                    border.width: 1
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                }
+
+                                contentItem: Item {
+                                    RowLayout {
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Image {
+                                            source: "qrc:/fohmedia/icons/image.svg"
+                                            sourceSize: Qt.size(14, 14)
+                                            width: 14; height: 14
+                                            opacity: imagesTabBtn.active ? 1.0 : 0.65
+                                        }
+                                        Label {
+                                            text: "Images (" + filteredImageModel.items.count + ")"
+                                            font.pixelSize: 12
+                                            font.bold: imagesTabBtn.active
+                                            color: imagesTabBtn.active ? "#ffffff" : "#9a9ca8"
+                                        }
+                                    }
+                                }
                             }
-                            
-                            ToolButton {
-                                text: "✏️"
-                                font.pixelSize: 12
-                                FohToolTip {
 
-                                    visible: parent.hovered
+                            AbstractButton {
+                                id: videosTabBtn
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                padding: 0
+                                focusPolicy: Qt.NoFocus
+                                readonly property bool active: mediaViewRoot.activeTab === 1
+                                onClicked: mediaViewRoot.activeTab = 1
 
-                                    text: "Rename"
-
+                                background: Rectangle {
+                                    radius: 5
+                                    color: videosTabBtn.active
+                                           ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                           : (videosTabBtn.hovered ? "#24242c" : "transparent")
+                                    border.color: videosTabBtn.active ? palette.highlight : "transparent"
+                                    border.width: 1
+                                    Behavior on color { ColorAnimation { duration: 100 } }
                                 }
-                                onClicked: {
-                                    renameDialog.isImage = true
-                                    renameDialog.fileIndex = index
-                                    renameDialog.currentName = fileName
-                                    renameDialog.open()
-                                }
-                            }
-                            ToolButton {
-                                text: "🗑️"
-                                font.pixelSize: 12
-                                FohToolTip {
 
-                                    visible: parent.hovered
-
-                                    text: "Delete"
-
-                                }
-                                onClicked: {
-                                    deleteDialog.isImage = true
-                                    deleteDialog.fileIndex = index
-                                    deleteDialog.fileName = fileName
-                                    deleteDialog.open()
+                                contentItem: Item {
+                                    RowLayout {
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Image {
+                                            source: "qrc:/fohmedia/icons/video.svg"
+                                            sourceSize: Qt.size(14, 14)
+                                            width: 14; height: 14
+                                            opacity: videosTabBtn.active ? 1.0 : 0.65
+                                        }
+                                        Label {
+                                            text: "Videos (" + filteredVideoModel.items.count + ")"
+                                            font.pixelSize: 12
+                                            font.bold: videosTabBtn.active
+                                            color: videosTabBtn.active ? "#ffffff" : "#9a9ca8"
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    MouseArea {
-                        id: hoverAreaImage
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        // Pass clicks through to buttons
-                        acceptedButtons: Qt.NoButton
+                    Item { Layout.fillWidth: true }
+
+                    // Compact live search box
+                    Rectangle {
+                        Layout.preferredWidth: 196
+                        implicitHeight: 32
+                        radius: 6
+                        color: "#16161a"
+                        border.color: mediaSearchInput.activeFocus ? palette.highlight : "#2e2e38"
+                        border.width: 1
+                        Behavior on border.color { ColorAnimation { duration: 100 } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 9
+                            anchors.rightMargin: 4
+                            spacing: 6
+
+                            Image {
+                                source: "qrc:/fohmedia/icons/search.svg"
+                                sourceSize: Qt.size(14, 14)
+                                width: 14; height: 14
+                                opacity: mediaSearchInput.activeFocus ? 0.9 : 0.5
+                            }
+
+                            TextInput {
+                                id: mediaSearchInput
+                                Layout.fillWidth: true
+                                color: "#eceef4"
+                                selectionColor: "#4DFF8C00"
+                                selectedTextColor: "#ffffff"
+                                font.pixelSize: 12
+                                clip: true
+                                verticalAlignment: TextInput.AlignVCenter
+                                onTextChanged: mediaViewRoot.searchQuery = text
+
+                                Label {
+                                    anchors.fill: parent
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: mediaViewRoot.activeTab === 0 ? "Filter images..." : "Filter videos..."
+                                    color: "#626472"
+                                    font.pixelSize: 12
+                                    visible: mediaSearchInput.text === ""
+                                }
+                            }
+
+                            FohIconButton {
+                                visible: mediaSearchInput.text !== ""
+                                iconName: "close"
+                                iconSize: 11
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                tooltipText: "Clear filter"
+                                onClicked: mediaSearchInput.text = ""
+                            }
+                        }
                     }
+
+                    // Thumbnail scale slider
+                    Slider {
+                        id: cardSizeSlider
+                        focusPolicy: Qt.NoFocus
+                        Layout.preferredWidth: 88
+                        from: 170
+                        to: 340
+                        stepSize: 10
+                        value: mediaViewRoot.cardBaseWidth
+                        onMoved: mediaViewRoot.cardBaseWidth = Math.round(value)
+
+                        FohToolTip {
+                            visible: parent.hovered
+                            text: "Thumbnail Size"
+                        }
+                    }
+
+                    // Refresh library button
+                    FohIconButton {
+                        iconName: "refresh"
+                        iconSize: 16
+                        implicitWidth: 32
+                        implicitHeight: 32
+                        tooltipText: "Refresh Media Library"
+                        onClicked: {
+                            AppContext.imageMediaModel.refresh()
+                            AppContext.videoMediaModel.refresh()
+                        }
+                    }
+
+                    // Context-Aware Import Media Icon Button (icon-only + clear tooltip, accented pill)
+                    FohIconButton {
+                        iconName: mediaViewRoot.activeTab === 0 ? "image-import" : "video-import"
+                        iconSize: 19
+                        implicitWidth: 36
+                        implicitHeight: 32
+                        checked: true
+                        tooltipText: mediaViewRoot.activeTab === 0 ? "Import Images" : "Import Videos"
+                        onClicked: mediaViewRoot.openImportDialog()
+                    }
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: "#2c2c34"
                 }
             }
 
-            // Videos View
-            GridView {
-                id: videoGrid
-                model: AppContext.videoMediaModel
-                cellWidth: 320
-                cellHeight: 240
-                clip: true
+            // ── MAIN SPLIT WORKSPACE (ASSET GRID + COLLAPSIBLE INSPECTOR) ────
+            SplitView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                orientation: Qt.Horizontal
 
-                delegate: Rectangle {
-                    width: videoGrid.cellWidth - 20
-                    height: videoGrid.cellHeight - 20
-                    color: "transparent"
-                    border.color: hoverAreaVideo.containsMouse ? palette.highlight : palette.mid
-                    border.width: hoverAreaVideo.containsMouse ? 2 : 1
-                    radius: 5
+                handle: Rectangle {
+                    implicitWidth: 1
+                    color: SplitHandle.pressed || SplitHandle.hovered ? palette.highlight : "#2c2c34"
+                }
 
-                    VideoOutput {
-                        id: videoOut
+                // ── LEFT / MAIN ASSET GRID WITH DRAG-AND-DROP ────────────────
+                Item {
+                    SplitView.fillWidth: true
+                    clip: true
+
+                    DropArea {
+                        id: mediaDropArea
                         anchors.fill: parent
-                        anchors.margins: 5
-                        fillMode: VideoOutput.PreserveAspectFit
-                    }
-
-                    MediaPlayer {
-                        id: player
-                        source: fileUrl
-                        audioOutput: null // Mute audio
-                        loops: MediaPlayer.Infinite
-                        autoPlay: false
-                        videoOutput: videoOut
-
-                        Component.onCompleted: {
-                            // Start and immediately pause to load the first frame
-                            player.play()
-                            player.pause()
-                            player.position = 0
+                        onEntered: function(drag) {
+                            if (drag.hasUrls) drag.accept(Qt.CopyAction)
+                            else drag.accepted = false
+                        }
+                        onDropped: function(drop) {
+                            if (drop.hasUrls) {
+                                mediaViewRoot.handleDroppedUrls(drop.urls)
+                                drop.accept(Qt.CopyAction)
+                            }
                         }
                     }
 
+                    StackLayout {
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        currentIndex: mediaViewRoot.activeTab
+
+                        // ── IMAGES BIN ───────────────────────────────────────
+                        Item {
+                            GridView {
+                                id: imageGrid
+                                anchors.fill: parent
+                                model: filteredImageModel
+                                clip: true
+
+                                readonly property int cols: Math.max(1, Math.floor(width / (mediaViewRoot.cardBaseWidth + 14)))
+                                cellWidth: Math.floor(width / cols)
+                                cellHeight: Math.round((cellWidth - 14) * 9 / 16) + 48
+
+                                ScrollBar.vertical: ScrollBar {
+                                    id: imgScrollBar
+                                    policy: ScrollBar.AsNeeded
+                                    width: 8
+                                    contentItem: Rectangle {
+                                        implicitWidth: 6
+                                        radius: 3
+                                        color: imgScrollBar.pressed ? palette.highlight : "#4c4c58"
+                                        opacity: imgScrollBar.active ? 0.85 : 0.35
+                                    }
+                                }
+                            }
+
+                            // Empty Images state
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                spacing: 10
+                                visible: visibleImagesGroup.count === 0
+
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    width: 56; height: 56; radius: 14
+                                    color: "#202026"
+                                    border.color: "#2e2e38"
+                                    border.width: 1
+                                    Image {
+                                        anchors.centerIn: parent
+                                        source: mediaViewRoot.searchQuery !== "" ? "qrc:/fohmedia/icons/search.svg" : "qrc:/fohmedia/icons/image-import.svg"
+                                        sourceSize: Qt.size(26, 26)
+                                        width: 26; height: 26
+                                        opacity: 0.55
+                                    }
+                                }
+
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: mediaViewRoot.searchQuery !== ""
+                                          ? ("No images matching \"" + mediaViewRoot.searchQuery + "\"")
+                                          : "No images in Media Library"
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                    color: "#c8cad6"
+                                }
+
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: mediaViewRoot.searchQuery !== ""
+                                          ? "Try a different search term or clear the filter."
+                                          : "Drag and drop PNG, JPG, or WEBP files here to import them."
+                                    font.pixelSize: 12
+                                    color: "#7c7e8c"
+                                }
+
+                                Button {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: mediaViewRoot.searchQuery !== "" ? "Clear Filter" : "Import Images"
+                                    highlighted: mediaViewRoot.searchQuery === ""
+                                    onClicked: {
+                                        if (mediaViewRoot.searchQuery !== "") mediaSearchInput.text = ""
+                                        else mediaViewRoot.openImportDialog()
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── VIDEOS BIN ───────────────────────────────────────
+                        Item {
+                            GridView {
+                                id: videoGrid
+                                anchors.fill: parent
+                                model: filteredVideoModel
+                                clip: true
+
+                                readonly property int cols: Math.max(1, Math.floor(width / (Math.max(220, mediaViewRoot.cardBaseWidth) + 14)))
+                                cellWidth: Math.floor(width / cols)
+                                cellHeight: Math.round((cellWidth - 14) * 9 / 16) + 48
+
+                                ScrollBar.vertical: ScrollBar {
+                                    id: vidScrollBar
+                                    policy: ScrollBar.AsNeeded
+                                    width: 8
+                                    contentItem: Rectangle {
+                                        implicitWidth: 6
+                                        radius: 3
+                                        color: vidScrollBar.pressed ? palette.highlight : "#4c4c58"
+                                        opacity: vidScrollBar.active ? 0.85 : 0.35
+                                    }
+                                }
+                            }
+
+                            // Empty Videos state
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                spacing: 10
+                                visible: visibleVideosGroup.count === 0
+
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    width: 56; height: 56; radius: 14
+                                    color: "#202026"
+                                    border.color: "#2e2e38"
+                                    border.width: 1
+                                    Image {
+                                        anchors.centerIn: parent
+                                        source: mediaViewRoot.searchQuery !== "" ? "qrc:/fohmedia/icons/search.svg" : "qrc:/fohmedia/icons/video-import.svg"
+                                        sourceSize: Qt.size(26, 26)
+                                        width: 26; height: 26
+                                        opacity: 0.55
+                                    }
+                                }
+
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: mediaViewRoot.searchQuery !== ""
+                                          ? ("No videos matching \"" + mediaViewRoot.searchQuery + "\"")
+                                          : "No videos in Media Library"
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                    color: "#c8cad6"
+                                }
+
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: mediaViewRoot.searchQuery !== ""
+                                          ? "Try a different search term or clear the filter."
+                                          : "Drag and drop MP4, MOV, or WEBM motion loops here to import."
+                                    font.pixelSize: 12
+                                    color: "#7c7e8c"
+                                }
+
+                                Button {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: mediaViewRoot.searchQuery !== "" ? "Clear Filter" : "Import Videos"
+                                    highlighted: mediaViewRoot.searchQuery === ""
+                                    onClicked: {
+                                        if (mediaViewRoot.searchQuery !== "") mediaSearchInput.text = ""
+                                        else mediaViewRoot.openImportDialog()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Drag-and-Drop Overlay
                     Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.leftMargin: parent.border.width
-                        anchors.rightMargin: parent.border.width
-                        anchors.bottomMargin: parent.border.width
-                        height: 40
-                        color: "#cc000000"
-                        radius: Math.max(0, parent.radius - parent.border.width)
-                        
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            height: parent.radius
-                            color: "#cc000000"
-                        }
-                        
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 5
-                            
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        radius: 10
+                        visible: mediaDropArea.containsDrag
+                        color: "#dd181a20"
+                        border.color: palette.highlight
+                        border.width: 2
+                        z: 100
+
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            spacing: 10
+
+                            Image {
+                                Layout.alignment: Qt.AlignHCenter
+                                source: mediaViewRoot.activeTab === 0 ? "qrc:/fohmedia/icons/image-import.svg" : "qrc:/fohmedia/icons/video-import.svg"
+                                sourceSize: Qt.size(38, 38)
+                                width: 38; height: 38
+                            }
                             Label {
-                                text: "🎥 " + fileName
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                                color: "white"
-                                font.pixelSize: 12
+                                Layout.alignment: Qt.AlignHCenter
+                                text: "Drop Images or Videos to Import"
+                                font.pixelSize: 15
+                                font.bold: true
+                                color: "#ffffff"
                             }
-                            
-                            ToolButton {
-                                text: "✏️"
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: "Files are automatically sorted into Images or Videos"
                                 font.pixelSize: 12
-                                FohToolTip {
-
-                                    visible: parent.hovered
-
-                                    text: "Rename"
-
-                                }
-                                onClicked: {
-                                    renameDialog.isImage = false
-                                    renameDialog.fileIndex = index
-                                    renameDialog.currentName = fileName
-                                    renameDialog.open()
-                                }
-                            }
-                            ToolButton {
-                                text: "🗑️"
-                                font.pixelSize: 12
-                                FohToolTip {
-
-                                    visible: parent.hovered
-
-                                    text: "Delete"
-
-                                }
-                                onClicked: {
-                                    deleteDialog.isImage = false
-                                    deleteDialog.fileIndex = index
-                                    deleteDialog.fileName = fileName
-                                    deleteDialog.open()
-                                }
+                                color: "#a4a6b4"
                             }
                         }
                     }
+                }
 
-                    MouseArea {
-                        id: hoverAreaVideo
+                // ── RIGHT COLLAPSIBLE ASSET INSPECTOR & PREVIEW STAGE ────────
+                Rectangle {
+                    visible: mediaViewRoot.inspectorOpen
+                    SplitView.preferredWidth: 360
+                    SplitView.minimumWidth: 290
+                    SplitView.maximumWidth: 480
+                    color: "#1e1e22"
+
+                    ColumnLayout {
                         anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
-                        onEntered: {
-                            player.play()
+                        spacing: 0
+
+                        // Inspector Header
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 40
+                            color: "transparent"
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 8
+                                spacing: 8
+
+                                Label {
+                                    text: "ASSET INSPECTOR"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    font.letterSpacing: 0.9
+                                    color: "#8a8c98"
+                                }
+
+                                Rectangle {
+                                    radius: 4
+                                    color: mediaViewRoot.selectedIsImage
+                                           ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.16)
+                                           : Qt.rgba(0.13, 0.77, 0.37, 0.16)
+                                    border.color: mediaViewRoot.selectedIsImage
+                                                  ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.5)
+                                                  : Qt.rgba(0.13, 0.77, 0.37, 0.5)
+                                    border.width: 1
+                                    implicitHeight: 18
+                                    implicitWidth: inspTypeLbl.implicitWidth + 10
+                                    Label {
+                                        id: inspTypeLbl
+                                        anchors.centerIn: parent
+                                        text: mediaViewRoot.selectedIsImage ? "IMAGE" : "VIDEO"
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                        font.letterSpacing: 0.5
+                                        color: mediaViewRoot.selectedIsImage ? palette.highlight : "#86efac"
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                FohIconButton {
+                                    iconName: "close"
+                                    iconSize: 13
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    tooltipText: "Close Inspector"
+                                    onClicked: mediaViewRoot.clearSelection()
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 1
+                                color: "#2c2c34"
+                            }
                         }
-                        onExited: {
-                            player.pause()
-                            player.position = 0
+
+                        ScrollView {
+                            id: inspScroll
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            contentWidth: availableWidth
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                            Item {
+                                width: inspScroll.availableWidth
+                                implicitHeight: inspCol.implicitHeight + 28
+
+                                ColumnLayout {
+                                    id: inspCol
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.margins: 14
+                                    spacing: 14
+
+                                // 16:9 Broadcast Preview Monitor
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.round(width * 9 / 16)
+                                    radius: 7
+                                    color: "#111216"
+                                    border.color: "#32343e"
+                                    border.width: 1
+                                    clip: true
+
+                                    // Checkerboard for images with alpha
+                                    Image {
+                                        anchors.fill: parent
+                                        visible: mediaViewRoot.selectedIsImage
+                                        source: mediaViewRoot.checkerboardSvg
+                                        fillMode: Image.Tile
+                                        opacity: 0.6
+                                    }
+
+                                    // Full-quality Image Preview
+                                    Image {
+                                        id: inspectorImage
+                                        anchors.fill: parent
+                                        anchors.margins: 4
+                                        visible: mediaViewRoot.selectedIsImage
+                                        source: mediaViewRoot.selectedIsImage ? mediaViewRoot.selectedFileUrl : ""
+                                        fillMode: Image.PreserveAspectFit
+                                        asynchronous: true
+                                    }
+
+                                    // Interactive Video Preview
+                                    VideoOutput {
+                                        id: inspectorVideoOut
+                                        anchors.fill: parent
+                                        anchors.margins: 2
+                                        visible: !mediaViewRoot.selectedIsImage
+                                        fillMode: VideoOutput.PreserveAspectFit
+                                    }
+
+                                    MediaPlayer {
+                                        id: inspectorPlayer
+                                        source: !mediaViewRoot.selectedIsImage ? mediaViewRoot.selectedFileUrl : ""
+                                        audioOutput: null
+                                        loops: MediaPlayer.Infinite
+                                        videoOutput: inspectorVideoOut
+                                    }
+                                }
+
+                                // Video Transport Bar (Play/Pause + Scrubbing + Timecode)
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    visible: !mediaViewRoot.selectedIsImage
+                                    implicitHeight: 38
+                                    radius: 6
+                                    color: "#16161b"
+                                    border.color: "#2c2c35"
+                                    border.width: 1
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 6
+                                        anchors.rightMargin: 10
+                                        spacing: 6
+
+                                        FohIconButton {
+                                            readonly property bool playing: inspectorPlayer.playbackState === MediaPlayer.PlayingState
+                                            iconName: playing ? "pause" : "play"
+                                            iconSize: 15
+                                            implicitWidth: 28
+                                            implicitHeight: 28
+                                            tooltipText: playing ? "Pause Preview" : "Play Preview"
+                                            onClicked: {
+                                                if (playing) inspectorPlayer.pause()
+                                                else inspectorPlayer.play()
+                                            }
+                                        }
+
+                                        Slider {
+                                            id: scrubSlider
+                                            Layout.fillWidth: true
+                                            focusPolicy: Qt.NoFocus
+                                            from: 0
+                                            to: Math.max(1, inspectorPlayer.duration)
+                                            onMoved: inspectorPlayer.position = value
+                                        }
+                                        Binding {
+                                            target: scrubSlider
+                                            property: "value"
+                                            value: inspectorPlayer.position
+                                            when: !scrubSlider.pressed
+                                        }
+
+                                        Label {
+                                            text: mediaViewRoot.formatDuration(inspectorPlayer.position) + " / " + mediaViewRoot.formatDuration(inspectorPlayer.duration)
+                                            font.pixelSize: 10
+                                            font.family: AppContext.fixedFontFamily
+                                            color: "#9a9ca8"
+                                        }
+                                    }
+                                }
+
+                                // Asset Metadata Card
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: metaCol.implicitHeight + 22
+                                    radius: 7
+                                    color: "#222228"
+                                    border.color: "#30303a"
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: metaCol
+                                        anchors.fill: parent
+                                        anchors.margins: 11
+                                        spacing: 8
+
+                                        Label {
+                                            text: mediaViewRoot.selectedFileName
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                            color: "#f0f2f8"
+                                            wrapMode: Text.WrapAnywhere
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            height: 1
+                                            color: "#2e2e38"
+                                        }
+
+                                        GridLayout {
+                                            columns: 2
+                                            rowSpacing: 6
+                                            columnSpacing: 12
+                                            Layout.fillWidth: true
+
+                                            Label { text: "Format"; font.pixelSize: 11; color: "#808290" }
+                                            Label {
+                                                text: mediaViewRoot.fileExtension(mediaViewRoot.selectedFileName) || "—"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                                color: "#dcdee8"
+                                            }
+
+                                            Label { text: "Resolution"; font.pixelSize: 11; color: "#808290" }
+                                            Label {
+                                                readonly property int resW: mediaViewRoot.selectedIsImage
+                                                                            ? inspectorImage.implicitWidth
+                                                                            : Math.round(inspectorVideoOut.sourceRect.width)
+                                                readonly property int resH: mediaViewRoot.selectedIsImage
+                                                                            ? inspectorImage.implicitHeight
+                                                                            : Math.round(inspectorVideoOut.sourceRect.height)
+                                                text: (resW > 0 && resH > 0)
+                                                      ? (resW + " × " + resH + "  (" + mediaViewRoot.formatAspectRatio(resW, resH) + ")")
+                                                      : "—"
+                                                font.pixelSize: 11
+                                                font.family: AppContext.fixedFontFamily
+                                                color: "#dcdee8"
+                                            }
+
+                                            Label {
+                                                visible: !mediaViewRoot.selectedIsImage
+                                                text: "Duration"
+                                                font.pixelSize: 11
+                                                color: "#808290"
+                                            }
+                                            Label {
+                                                visible: !mediaViewRoot.selectedIsImage
+                                                text: inspectorPlayer.duration > 0 ? mediaViewRoot.formatDuration(inspectorPlayer.duration) : "—"
+                                                font.pixelSize: 11
+                                                font.family: AppContext.fixedFontFamily
+                                                color: "#dcdee8"
+                                            }
+
+                                            Label { text: "Location"; font.pixelSize: 11; color: "#808290" }
+                                            Label {
+                                                text: mediaViewRoot.selectedFilePath
+                                                font.pixelSize: 10
+                                                font.family: AppContext.fixedFontFamily
+                                                color: "#8c8e9c"
+                                                elide: Text.ElideLeft
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Quick Actions Row
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    AbstractButton {
+                                        id: inspRenameBtn
+                                        Layout.fillWidth: true
+                                        implicitHeight: 34
+                                        padding: 0
+                                        focusPolicy: Qt.NoFocus
+                                        onClicked: mediaViewRoot.openRename(mediaViewRoot.selectedIsImage, mediaViewRoot.selectedSourceIndex, mediaViewRoot.selectedFileName)
+
+                                        background: Rectangle {
+                                            radius: 6
+                                            color: inspRenameBtn.down ? "#363642" : (inspRenameBtn.hovered ? "#2c2c36" : "#24242c")
+                                            border.color: "#383846"
+                                            border.width: 1
+                                        }
+                                        contentItem: Item {
+                                            RowLayout {
+                                                anchors.centerIn: parent
+                                                spacing: 7
+                                                Image {
+                                                    source: "qrc:/fohmedia/icons/rename.svg"
+                                                    sourceSize: Qt.size(15, 15)
+                                                    width: 15; height: 15
+                                                }
+                                                Label {
+                                                    text: "Rename"
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                    color: "#e6e8f0"
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    AbstractButton {
+                                        id: inspDeleteBtn
+                                        Layout.fillWidth: true
+                                        implicitHeight: 34
+                                        padding: 0
+                                        focusPolicy: Qt.NoFocus
+                                        onClicked: mediaViewRoot.openDelete(mediaViewRoot.selectedIsImage, mediaViewRoot.selectedSourceIndex, mediaViewRoot.selectedFileName)
+
+                                        background: Rectangle {
+                                            radius: 6
+                                            color: inspDeleteBtn.down
+                                                   ? Qt.rgba(0.97, 0.44, 0.44, 0.28)
+                                                   : (inspDeleteBtn.hovered ? Qt.rgba(0.97, 0.44, 0.44, 0.18) : Qt.rgba(0.97, 0.44, 0.44, 0.10))
+                                            border.color: Qt.rgba(0.97, 0.44, 0.44, 0.45)
+                                            border.width: 1
+                                        }
+                                        contentItem: Item {
+                                            RowLayout {
+                                                anchors.centerIn: parent
+                                                spacing: 7
+                                                Image {
+                                                    source: "qrc:/fohmedia/icons/trash.svg"
+                                                    sourceSize: Qt.size(15, 15)
+                                                    width: 15; height: 15
+                                                }
+                                                Label {
+                                                    text: "Delete"
+                                                    font.pixelSize: 12
+                                                    font.bold: true
+                                                    color: "#fca5a5"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                    Item { Layout.preferredHeight: 4 }
+                                }
+                            }
                         }
                     }
                 }
@@ -335,12 +1492,12 @@ Item {
         }
     }
 
-    // Dialogs
+    // ── DIALOGS ──────────────────────────────────────────────────────────────
     FileDialog {
         id: importDialog
         fileMode: FileDialog.OpenFiles
         onAccepted: {
-            if (mediaTabBar.currentIndex === 0) {
+            if (mediaViewRoot.activeTab === 0) {
                 AppContext.imageMediaModel.importFiles(selectedFiles)
             } else {
                 AppContext.videoMediaModel.importFiles(selectedFiles)
@@ -352,15 +1509,25 @@ Item {
         id: renameDialog
         title: "Rename Media"
         standardButtons: Dialog.Ok | Dialog.Cancel
-        
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        padding: 20
+        width: 380
+
         property bool isImage: true
         property int fileIndex: -1
         property string currentName: ""
 
         ColumnLayout {
+            width: parent.width
             spacing: 10
+
             Label {
-                text: "New name for " + renameDialog.currentName + ":"
+                text: "New file name"
+                font.pixelSize: 12
+                font.bold: true
+                color: "#d4d4dc"
             }
             TextField {
                 id: renameField
@@ -368,44 +1535,70 @@ Item {
                 text: renameDialog.currentName
                 onAccepted: renameDialog.accept()
             }
+            Label {
+                text: "File extension is preserved automatically if omitted."
+                font.pixelSize: 11
+                color: "#7e808c"
+            }
         }
 
         onOpened: {
             renameField.text = currentName
-            renameField.selectAll()
             renameField.forceActiveFocus()
+            let dot = currentName.lastIndexOf(".")
+            if (dot > 0) {
+                renameField.select(0, dot)
+            } else {
+                renameField.selectAll()
+            }
         }
 
         onAccepted: {
-            if (renameField.text.trim() !== "" && renameField.text !== currentName) {
+            let trimmed = renameField.text.trim()
+            if (trimmed !== "" && trimmed !== currentName) {
+                let wasSelected = (mediaViewRoot.inspectorOpen && mediaViewRoot.selectedIsImage === isImage && mediaViewRoot.selectedSourceIndex === fileIndex)
                 if (isImage) {
-                    AppContext.imageMediaModel.renameFile(fileIndex, renameField.text.trim())
+                    AppContext.imageMediaModel.renameFile(fileIndex, trimmed)
                 } else {
-                    AppContext.videoMediaModel.renameFile(fileIndex, renameField.text.trim())
+                    AppContext.videoMediaModel.renameFile(fileIndex, trimmed)
+                }
+                if (wasSelected) {
+                    mediaViewRoot.clearSelection()
                 }
             }
         }
     }
 
-    MessageDialog {
+    Dialog {
         id: deleteDialog
-        title: "Confirm Delete"
-        buttons: MessageDialog.Yes | MessageDialog.No
-        
+        title: "Delete Media"
+        standardButtons: Dialog.Yes | Dialog.No
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        padding: 20
+        width: 380
+
         property bool isImage: true
         property int fileIndex: -1
         property string fileName: ""
-        
-        text: "Are you sure you want to delete '" + fileName + "' from the library?"
-        informativeText: "This action cannot be undone."
 
-        onButtonClicked: function(button, role) {
-            if (button === MessageDialog.Yes) {
-                if (isImage) {
-                    AppContext.imageMediaModel.deleteFile(fileIndex)
-                } else {
-                    AppContext.videoMediaModel.deleteFile(fileIndex)
-                }
+        Label {
+            width: parent.width
+            text: "Are you sure you want to permanently delete '" + deleteDialog.fileName + "' from the Media Library?\n\nThis action cannot be undone."
+            wrapMode: Text.WordWrap
+            color: "#d4d4dc"
+        }
+
+        onAccepted: {
+            let wasSelected = (mediaViewRoot.inspectorOpen && mediaViewRoot.selectedIsImage === isImage && mediaViewRoot.selectedSourceIndex === fileIndex)
+            if (wasSelected) {
+                mediaViewRoot.clearSelection()
+            }
+            if (isImage) {
+                AppContext.imageMediaModel.deleteFile(fileIndex)
+            } else {
+                AppContext.videoMediaModel.deleteFile(fileIndex)
             }
         }
     }

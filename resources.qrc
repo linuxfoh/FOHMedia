@@ -31,6 +31,10 @@
     <file alias="refresh.svg">Media/icons/refresh.svg</file>
     <file alias="lock.svg">Media/icons/lock.svg</file>
     <file alias="identify.svg">Media/icons/identify.svg</file>
+    <file alias="search.svg">Media/icons/search.svg</file>
+    <file alias="play.svg">Media/icons/play.svg</file>
+    <file alias="pause.svg">Media/icons/pause.svg</file>
+    <file alias="image.svg">Media/icons/image.svg</file>
 </qresource>
 <qresource prefix="/fohmedia/fonts">
     <file alias="BebasNeue-Regular.ttf">Media/BebasNeue-Regular.ttf</file>
