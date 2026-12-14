@@ -2,6 +2,29 @@
 <qresource prefix="/fohmedia/images">
     <file alias="splash.png">Media/logo0.png</file>
 </qresource>
+<qresource prefix="/fohmedia/icons">
+    <file alias="service-new.svg">Media/icons/service-new.svg</file>
+    <file alias="image-plus.svg">Media/icons/image-plus.svg</file>
+    <file alias="music-plus.svg">Media/icons/music-plus.svg</file>
+    <file alias="folder-open.svg">Media/icons/folder-open.svg</file>
+    <file alias="file-import.svg">Media/icons/file-import.svg</file>
+    <file alias="pro-import.svg">Media/icons/pro-import.svg</file>
+    <file alias="trash.svg">Media/icons/trash.svg</file>
+    <file alias="video.svg">Media/icons/video.svg</file>
+    <file alias="grip-vertical.svg">Media/icons/grip-vertical.svg</file>
+    <file alias="close.svg">Media/icons/close.svg</file>
+    <file alias="square-pen.svg">Media/icons/square-pen.svg</file>
+    <file alias="copy.svg">Media/icons/copy.svg</file>
+    <file alias="rename.svg">Media/icons/rename.svg</file>
+    <file alias="present-start.svg">Media/icons/present-start.svg</file>
+    <file alias="present-stop.svg">Media/icons/present-stop.svg</file>
+    <file alias="components-default.svg">Media/icons/components-default.svg</file>
+    <file alias="component-tag-menu.svg">Media/icons/component-tag-menu.svg</file>
+    <file alias="text-clean.svg">Media/icons/text-clean.svg</file>
+    <file alias="display-plus.svg">Media/icons/display-plus.svg</file>
+    <file alias="image-import.svg">Media/icons/image-import.svg</file>
+    <file alias="video-import.svg">Media/icons/video-import.svg</file>
+</qresource>
 <qresource prefix="/fohmedia/fonts">
     <file alias="BebasNeue-Regular.ttf">Media/BebasNeue-Regular.ttf</file>
 </qresource>

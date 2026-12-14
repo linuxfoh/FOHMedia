@@ -239,68 +239,42 @@ SplitView {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    ToolButton {
-                        focusPolicy: Qt.NoFocus
-                        text: "📄" // New icon
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "New Service"
-                            shortcut: "Ctrl+N"
-                        }
+                    spacing: 2
+
+                    FohIconButton {
+                        iconName: "service-new"
+                        tooltipText: "New Service"
+                        tooltipShortcut: "Ctrl+N"
                         onClicked: servicesView.openNewServiceDialog()
                     }
-                    ToolButton {
-                        focusPolicy: Qt.NoFocus
-                        text: "🖼️"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "Add Image Deck"
-                            shortcut: "Ctrl+I"
-                        }
+                    FohIconButton {
+                        iconName: "image-plus"
+                        tooltipText: "Add Image Deck"
+                        tooltipShortcut: "Ctrl+I"
                         onClicked: servicesView.openAddImageDeckDialog()
                     }
-                    ToolButton {
-                        focusPolicy: Qt.NoFocus
-                        text: "🎵" // Lyrics icon
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "Add Slide Deck"
-                            shortcut: "Ctrl+D"
-                        }
+                    FohIconButton {
+                        iconName: "music-plus"
+                        tooltipText: "Add Slide Deck"
+                        tooltipShortcut: "Ctrl+D"
                         onClicked: servicesView.openAddLyricsDialog()
                     }
-                    ToolButton {
-                        focusPolicy: Qt.NoFocus
-                        text: "⊕" // Plus/Load icon
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "Load Service"
-                            shortcut: "Ctrl+S"
-                        }
+                    FohIconButton {
+                        iconName: "folder-open"
+                        tooltipText: "Load Service"
+                        tooltipShortcut: "Ctrl+S"
                         onClicked: servicesView.openLoadServiceDialog()
                     }
-                    ToolButton {
-                        focusPolicy: Qt.NoFocus
-                        text: "⎘" // Import icon
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "Import Service"
-                        }
+                    FohIconButton {
+                        iconName: "file-import"
+                        tooltipText: "Import Service"
                         onClicked: serviceFileDialog.open()
                     }
-                    ToolButton {
-                        focusPolicy: Qt.NoFocus
-                        text: "🗑️" // Trash icon
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "Remove Services"
-                        }
+                    Item { Layout.fillWidth: true }
+                    FohIconButton {
+                        iconName: "trash"
+                        destructive: true
+                        tooltipText: "Remove Services"
                         onClicked: removeServicesDialog.open()
                     }
                 }
@@ -1038,15 +1012,14 @@ SplitView {
                                         }
                                     }
 
-                                    ToolButton {
-                                        text: "✕"
-                                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 14
+                                    FohIconButton {
+                                        iconName: "close"
+                                        iconSize: 13
+                                        implicitWidth: 24
+                                        implicitHeight: 24
+                                        tooltipText: "Unload Service"
                                         onClicked: {
                                             if (showObj) AppContext.showModel.unloadShow(showObj.name);
-                                        }
-                                        FohToolTip {
-                                            visible: parent.hovered
-                                            text: "Unload Service"
                                         }
                                     }
                                 }
@@ -1139,10 +1112,13 @@ SplitView {
                                                 anchors.rightMargin: 8
                                                 spacing: 10
 
-                                                Label {
-                                                    text: "≡"
-                                                    color: deckMouseArea.drag.active ? palette.highlight : (deckCardContainer.itemIsActive ? palette.highlightedText : palette.mid)
-                                                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 16 : 18
+                                                Image {
+                                                    source: "qrc:/fohmedia/icons/grip-vertical.svg"
+                                                    sourceSize: Qt.size(16, 16)
+                                                    width: 16
+                                                    height: 16
+                                                    smooth: true
+                                                    opacity: deckMouseArea.drag.active ? 1.0 : (deckCardContainer.itemIsActive ? 0.85 : 0.45)
                                                     Layout.alignment: Qt.AlignVCenter
                                                 }
 
@@ -1154,11 +1130,22 @@ SplitView {
                                                     font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 14
                                                 }
 
-                                                Label {
-                                                    text: "🎥"
-                                                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 14
+                                                Item {
+                                                    width: 16
+                                                    height: 16
                                                     visible: deckCardContainer.itemHasBgVideo
-                                                    color: deckCardContainer.itemIsActive ? palette.highlightedText : palette.text
+                                                    Layout.alignment: Qt.AlignVCenter
+
+                                                    Image {
+                                                        anchors.centerIn: parent
+                                                        source: "qrc:/fohmedia/icons/video.svg"
+                                                        sourceSize: Qt.size(15, 15)
+                                                        width: 15
+                                                        height: 15
+                                                        smooth: true
+                                                        opacity: deckCardContainer.itemIsActive ? 0.95 : 0.72
+                                                    }
+
                                                     FohToolTip {
                                                         visible: bgVideoMouseArea.containsMouse
                                                         text: "Has Background Video"
@@ -1171,13 +1158,15 @@ SplitView {
                                                     }
                                                 }
 
-                                                ToolButton {
-                                                    text: "🗑️"
-                                                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 14
-                                                    FohToolTip {
-                                                        visible: parent.hovered
-                                                        text: "Remove Lyrics"
-                                                    }
+                                                FohIconButton {
+                                                    iconName: "trash"
+                                                    iconSize: 14
+                                                    implicitWidth: 26
+                                                    implicitHeight: 26
+                                                    destructive: true
+                                                    normalColor: deckCardContainer.itemIsActive ? palette.highlightedText : "#9a9ca6"
+                                                    hoverColor: deckCardContainer.itemIsActive ? "#ffffff" : "#f87171"
+                                                    tooltipText: "Remove Slide Deck"
                                                     onClicked: {
                                                         confirmRemoveDeckDialog.indexToRemove = deckCardContainer.itemFlatIndex;
                                                         confirmRemoveDeckDialog.nameToRemove = deckCardContainer.itemDeckName;
@@ -1253,42 +1242,27 @@ SplitView {
                         }
                     }
                 }
-                ToolButton {
+                FohIconButton {
                     id: editArrangementBtn
-                    focusPolicy: Qt.NoFocus
-                    text: "✎"
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                    FohToolTip {
-                        visible: parent.hovered
-                        text: "Edit Arrangement"
-                        shortcut: "Ctrl+E"
-                    }
+                    iconName: "square-pen"
+                    tooltipText: "Edit Arrangement"
+                    tooltipShortcut: "Ctrl+E"
                     checkable: true
                     checked: servicesView.isEditingArrangement
                     onClicked: servicesView.toggleEditArrangement()
                 }
-                ToolButton {
+                FohIconButton {
                     id: cloneArrangementBtn
-                    focusPolicy: Qt.NoFocus
-                    text: "⧉" // Two joined squares (Clone)
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                    FohToolTip {
-                        visible: parent.hovered
-                        text: "Clone Arrangement"
-                        shortcut: "Ctrl+C"
-                    }
+                    iconName: "copy"
+                    tooltipText: "Clone Arrangement"
+                    tooltipShortcut: "Ctrl+C"
                     onClicked: servicesView.openCloneArrangementDialog()
                 }
-                ToolButton {
+                FohIconButton {
                     id: renameArrangementBtn
-                    focusPolicy: Qt.NoFocus
-                    text: "Ab" // Text for rename
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                    FohToolTip {
-                        visible: parent.hovered
-                        text: "Rename Arrangement"
-                        shortcut: "Ctrl+R"
-                    }
+                    iconName: "rename"
+                    tooltipText: "Rename Arrangement"
+                    tooltipShortcut: "Ctrl+R"
                     onClicked: servicesView.openRenameArrangementDialog()
                 }
             }

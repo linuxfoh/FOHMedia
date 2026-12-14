@@ -369,17 +369,17 @@ ApplicationWindow {
             
             Item { Layout.fillWidth: true } // Spacer
             
-            ToolButton {
+            FohIconButton {
                 id: presentButton
-                focusPolicy: Qt.NoFocus
-                text: (AppContext.displayEngine && AppContext.displayEngine.isRunning) ? "\u25A0" : "\u25B6" // Stop or Play icon
-                font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                FohToolTip {
-                    visible: parent.hovered
-                    text: (AppContext.displayEngine && AppContext.displayEngine.isRunning) ? "Stop Show" : "Present Show"
-                    shortcut: "Ctrl+Alt+P"
-                }
-                palette.buttonText: (AppContext.displayEngine && AppContext.displayEngine.isRunning) ? "#ff4444" : window.palette.buttonText
+                readonly property bool isLive: Boolean(AppContext.displayEngine && AppContext.displayEngine.isRunning)
+                iconName: isLive ? "present-stop" : "present-start"
+                iconSize: 20
+                implicitWidth: 34
+                implicitHeight: 32
+                destructive: isLive
+                checked: isLive
+                tooltipText: isLive ? "Stop Show" : "Present Show"
+                tooltipShortcut: "Ctrl+Alt+P"
                 onClicked: window.togglePresentation()
             }
 

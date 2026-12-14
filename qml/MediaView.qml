@@ -84,9 +84,12 @@ Item {
             
             Item { Layout.fillWidth: true } // spacer
 
-            ToolButton {
-                text: "📥 Import Media"
-                padding: 10
+            FohIconButton {
+                iconName: mediaTabBar.currentIndex === 0 ? "image-import" : "video-import"
+                iconSize: 20
+                implicitWidth: 34
+                implicitHeight: 34
+                tooltipText: mediaTabBar.currentIndex === 0 ? "Import Images" : "Import Videos"
                 onClicked: {
                     if (mediaTabBar.currentIndex === 0) {
                         importDialog.nameFilters = ["Image files (*.png *.jpg *.jpeg *.gif *.bmp *.webp)"]

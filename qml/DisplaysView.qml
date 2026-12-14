@@ -154,16 +154,12 @@ Item {
                 font.bold: true
                 Layout.fillWidth: true
             }
-            ToolButton {
-                text: "⊕"
-                font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 22 : 24
-                FohToolTip {
-
-                    visible: parent.hovered
-
-                    text: "Add Screen"
-
-                }
+            FohIconButton {
+                iconName: "display-plus"
+                iconSize: 20
+                implicitWidth: 34
+                implicitHeight: 34
+                tooltipText: "Add Display"
                 onClicked: newScreenDialog.open()
             }
         }

@@ -231,52 +231,31 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.margins: 8
+                    spacing: 2
                     Label {
                         text: "Library"
                         font.bold: true
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
                         Layout.fillWidth: true
                     }
-                    ToolButton {
-                        text: "⎘"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-
-                            visible: parent.hovered
-
-                            text: "Import..."
-
-                        }
+                    FohIconButton {
+                        iconName: "file-import"
+                        tooltipText: "Import Slide Deck (.fohd)..."
                         onClicked: importDialog.open()
                     }
-                    ToolButton {
-                        text: "⎘"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-
-                            visible: parent.hovered
-
-                            text: "Import Pro files..."
-
-                        }
+                    FohIconButton {
+                        iconName: "pro-import"
+                        tooltipText: "Import ProPresenter Files (.pro)..."
                         onClicked: importProDialog.open()
                     }
-                    ToolButton {
-                        text: "🖼️"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 16 : 18
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "New Image Deck"
-                        }
+                    FohIconButton {
+                        iconName: "image-plus"
+                        tooltipText: "New Image Deck"
                         onClicked: newImageDeckDialog.open()
                     }
-                    ToolButton {
-                        text: "⊕"
-                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "New Lyrics Deck"
-                        }
+                    FohIconButton {
+                        iconName: "music-plus"
+                        tooltipText: "New Lyrics Deck"
                         onClicked: AppContext.lyricsModel.newDeck()
                     }
                 }
@@ -443,20 +422,19 @@ Item {
                             }
                         }
                         
-                        ToolButton {
+                        FohIconButton {
                             id: removeLibBtn
-                            text: "\u2296" // Minus in circle
-                            font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
+                            iconName: "trash"
+                            iconSize: 14
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            destructive: true
+                            normalColor: parent.highlighted ? palette.highlightedText : "#8e909a"
+                            hoverColor: parent.highlighted ? "#ffffff" : "#f87171"
                             anchors.right: parent.right
                             anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            FohToolTip {
-
-                                visible: parent.hovered
-
-                                text: "Remove " + modelData.title
-
-                            }
+                            tooltipText: "Remove " + modelData.title
                             onClicked: {
                                 deleteDialog.filename = modelData.filename
                                 deleteDialog.deckTitle = modelData.title
@@ -535,13 +513,10 @@ Item {
                     Item { Layout.fillWidth: true }
 
                     // Lyrics Mode Tools
-                    ToolButton {
+                    FohIconButton {
                         visible: root.editorMode === "lyrics"
-                        text: "➕"
-                        FohToolTip {
-                            visible: parent.hovered
-                            text: "Insert default components..."
-                        }
+                        iconName: "components-default"
+                        tooltipText: "Insert default components..."
                         onClicked: {
                             let currentText = lyricsEditor.text.trim()
 
@@ -570,16 +545,11 @@ Item {
                             lyricsEditor.text = currentText
                         }
                     }
-                    ToolButton {
+                    FohIconButton {
                         visible: root.editorMode === "lyrics"
-                        text: "🏷️"
-                        FohToolTip {
-
-                            visible: parent.hovered
-
-                            text: "Insert Component Tag"
-
-                        }
+                        iconName: "component-tag-menu"
+                        checked: componentMenu.visible
+                        tooltipText: "Insert Component Tag"
                         onClicked: {
                             let masterComponentList = [
                                 "Verse", "Verse 1", "Verse 2", "Verse 3", "Verse 4", "Verse 5", "Verse 6",
@@ -651,16 +621,10 @@ Item {
                             }
                         }
                     }
-                    ToolButton {
+                    FohIconButton {
                         visible: root.editorMode === "lyrics"
-                        text: "🧹"
-                        FohToolTip {
-
-                            visible: parent.hovered
-
-                            text: "Clean Lyrics"
-
-                        }
+                        iconName: "text-clean"
+                        tooltipText: "Clean Lyrics"
                         onClicked: {
                             let lines = lyricsEditor.text.split('\n');
                             let punctRegex = /[!"#$%&()*+,\-./:;<=>?@\[\\\]^_`{|}~“”…«»]/g;
