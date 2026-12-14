@@ -2620,24 +2620,19 @@ SplitView {
         }
     }
     
-    // Right Panel - Monitors & Controls
+    // Right Panel - Monitors & Timers Broadcast Dock
     Rectangle {
         id: rightPanelRect
         SplitView.preferredWidth: 360
-        SplitView.minimumWidth: 150
-        color: palette.base
-        
+        SplitView.minimumWidth: 260
+        color: "#18181b"
+
         ColumnLayout {
             id: monitorsLayout
             anchors.fill: parent
-            anchors.margins: 10
-            spacing: 15
-            
-            Label {
-                text: "Monitors"
-                font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
-                font.bold: true
-            }
+            anchors.margins: 12
+            spacing: 10
+
             property var previewData: ({})
 
             Connections {
@@ -2651,7 +2646,7 @@ SplitView {
                     }
                 }
             }
-            
+
             Connections {
                 target: AppContext.slideDeckModel
                 function onSlidesUpdated() {
@@ -2671,7 +2666,7 @@ SplitView {
                     }
                 }
             }
-            
+
             Component.onCompleted: {
                 if (AppContext.displayEngine) {
                     let liveIndex = AppContext.displayEngine.currentSlideNumber - 1
@@ -2681,72 +2676,170 @@ SplitView {
                 }
             }
 
-            Repeater {
-                model: AppContext.screenModel
-                delegate: ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 5
-                    visible: !model.disabled
-                    
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Switch {
-                            id: monitorSwitch
-                            focusPolicy: Qt.NoFocus
-                            text: model.name
-                            font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 14
-                            checked: model.monitorEnabled
-                            onCheckedChanged: model.monitorEnabled = checked
+            // ── MONITORS HEADER & INLINE TOGGLE CHIPS ────────────────────────
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
 
-                            indicator: Rectangle {
-                                implicitWidth: 40
-                                implicitHeight: 22
-                                x: monitorSwitch.leftPadding
-                                y: parent.height / 2 - height / 2
-                                radius: 11
-                                color: monitorSwitch.checked ? palette.highlight : palette.mid
-                                border.color: Qt.darker(color, 1.2)
-                                border.width: 1
+                Label {
+                    text: "MONITORS"
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.letterSpacing: 0.9
+                    color: "#8a8c98"
+                    Layout.fillWidth: true
+                }
+
+                Rectangle {
+                    visible: Boolean(AppContext.displayEngine && AppContext.displayEngine.isRunning)
+                    radius: 8
+                    color: Qt.rgba(0.13, 0.77, 0.37, 0.16)
+                    border.color: Qt.rgba(0.13, 0.77, 0.37, 0.5)
+                    border.width: 1
+                    implicitHeight: 18
+                    implicitWidth: onAirRow.implicitWidth + 10
+                    RowLayout {
+                        id: onAirRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Rectangle { width: 6; height: 6; radius: 3; color: "#22c55e" }
+                        Label {
+                            text: "LIVE"
+                            font.pixelSize: 8
+                            font.bold: true
+                            font.letterSpacing: 0.6
+                            color: "#86efac"
+                        }
+                    }
+                }
+            }
+
+            // Compact inline Monitor Toggle Pills
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: AppContext.screenModel
+                    delegate: AbstractButton {
+                        id: monToggleChip
+                        visible: !model.disabled
+                        focusPolicy: Qt.NoFocus
+                        padding: 0
+                        implicitHeight: 28
+                        implicitWidth: monChipRow.implicitWidth + 18
+                        readonly property bool active: model.monitorEnabled
+                        onClicked: model.monitorEnabled = !model.monitorEnabled
+
+                        background: Rectangle {
+                            radius: 6
+                            color: monToggleChip.active
+                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                   : (monToggleChip.hovered ? "#25252e" : "#1e1e24")
+                            border.color: monToggleChip.active
+                                          ? palette.highlight
+                                          : (monToggleChip.hovered ? "#3e404e" : "#2e2e38")
+                            border.width: 1
+                            Behavior on color { ColorAnimation { duration: 100 } }
+                        }
+
+                        contentItem: Item {
+                            RowLayout {
+                                id: monChipRow
+                                anchors.centerIn: parent
+                                spacing: 6
 
                                 Rectangle {
-                                    x: monitorSwitch.checked ? parent.width - width - 2 : 2
-                                    y: 2
-                                    width: 16
-                                    height: 16
-                                    radius: 8
-                                    color: "white"
-                                    
-                                    Behavior on x {
-                                        NumberAnimation { duration: 150; easing.type: Easing.OutQuad }
-                                    }
+                                    width: 6; height: 6; radius: 3
+                                    color: monToggleChip.active ? palette.highlight : "#4e505e"
                                 }
-                            }
-
-                            contentItem: Label {
-                                text: monitorSwitch.text
-                                font: monitorSwitch.font
-                                verticalAlignment: Text.AlignVCenter
-                                leftPadding: monitorSwitch.indicator.width + monitorSwitch.spacing
+                                Label {
+                                    text: model.name
+                                    font.pixelSize: 11
+                                    font.bold: monToggleChip.active
+                                    color: monToggleChip.active ? "#ffffff" : "#9a9ca8"
+                                }
                             }
                         }
                     }
+                }
+            }
 
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: width * (9/16)
-                        color: "black"
-                        border.color: palette.dark
-                        visible: monitorSwitch.checked
+            // Active Monitor Multiviewer Previews
+            Repeater {
+                model: AppContext.screenModel
+                delegate: Rectangle {
+                    Layout.fillWidth: true
+                    visible: !model.disabled && model.monitorEnabled
+                    implicitHeight: monPrevCol.implicitHeight + 2
+                    radius: 7
+                    color: "#121318"
+                    border.color: (AppContext.displayEngine && AppContext.displayEngine.isRunning)
+                                  ? Qt.rgba(0.13, 0.77, 0.37, 0.45)
+                                  : "#2e2e38"
+                    border.width: 1
+                    clip: true
 
-                        SlidePreview {
-                            anchors.fill: parent
-                            layoutName: monitorsLayout.previewData.layouts ? (monitorsLayout.previewData.layouts[model.name] || (model.name === "Stage" ? "StageDefault" : "Default")) : (model.name === "Stage" ? "StageDefault" : "Default")
-                            slideText: monitorsLayout.previewData.slideText || ""
-                            nextSlideText: monitorsLayout.previewData.nextSlideText || ""
-                            showBackground: true
-                            globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
-                            foregroundMedia: monitorsLayout.previewData.foregroundMedia || ""
-                            quickEditEnabled: false
+                    ColumnLayout {
+                        id: monPrevCol
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.margins: 1
+                        spacing: 0
+
+                        // Subtle multiviewer label bar
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 22
+                            color: "#1b1c22"
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                spacing: 5
+
+                                Image {
+                                    source: "qrc:/fohmedia/icons/monitor.svg"
+                                    sourceSize: Qt.size(11, 11)
+                                    width: 11; height: 11
+                                    opacity: 0.65
+                                }
+                                Label {
+                                    text: model.name.toUpperCase()
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    font.letterSpacing: 0.7
+                                    color: "#9a9ca8"
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    text: monitorsLayout.previewData.layouts
+                                          ? (monitorsLayout.previewData.layouts[model.name] || (model.name === "Stage" ? "StageDefault" : "Default"))
+                                          : (model.name === "Stage" ? "StageDefault" : "Default")
+                                    font.pixelSize: 9
+                                    color: "#6a6c7a"
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.round(width * 9 / 16)
+                            color: "#000000"
+
+                            SlidePreview {
+                                anchors.fill: parent
+                                layoutName: monitorsLayout.previewData.layouts ? (monitorsLayout.previewData.layouts[model.name] || (model.name === "Stage" ? "StageDefault" : "Default")) : (model.name === "Stage" ? "StageDefault" : "Default")
+                                slideText: monitorsLayout.previewData.slideText || ""
+                                nextSlideText: monitorsLayout.previewData.nextSlideText || ""
+                                showBackground: true
+                                globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
+                                foregroundMedia: monitorsLayout.previewData.foregroundMedia || ""
+                                quickEditEnabled: false
+                            }
                         }
                     }
                 }
@@ -2755,46 +2848,113 @@ SplitView {
             Rectangle {
                 Layout.fillWidth: true
                 height: 1
-                color: palette.mid
+                color: "#2b2b34"
+                Layout.topMargin: 2
             }
-            
+
+            // ── TIMERS SECTION HEADER ────────────────────────────────────────
             RowLayout {
                 Layout.fillWidth: true
+                spacing: 8
+
                 Label {
-                    text: "Timers"
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 16 : 16
+                    text: "TIMERS"
+                    font.pixelSize: 10
                     font.bold: true
-                    Layout.fillWidth: true
+                    font.letterSpacing: 0.9
+                    color: "#8a8c98"
                 }
-                Button {
-                    text: "Add Timer"
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 12 : 12
-                    onClicked: {
-                        AppContext.timerManager.addTimer("New Timer", 0, 0, new Date())
+
+                Rectangle {
+                    radius: 8
+                    color: "#22222a"
+                    border.color: "#32323c"
+                    border.width: 1
+                    implicitHeight: 18
+                    implicitWidth: tmrCountLbl.implicitWidth + 10
+                    Label {
+                        id: tmrCountLbl
+                        anchors.centerIn: parent
+                        text: timersList.count
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: "#9a9ca8"
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                AbstractButton {
+                    id: addTimerChipBtn
+                    focusPolicy: Qt.NoFocus
+                    padding: 0
+                    implicitHeight: 26
+                    implicitWidth: addTmrRow.implicitWidth + 14
+                    onClicked: AppContext.timerManager.addTimer("New Timer", 0, 0, new Date())
+
+                    background: Rectangle {
+                        radius: 5
+                        color: addTimerChipBtn.down
+                               ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.28)
+                               : (addTimerChipBtn.hovered ? "#2a2a34" : "#1e1e24")
+                        border.color: addTimerChipBtn.hovered ? palette.highlight : "#32323c"
+                        border.width: 1
+                        Behavior on border.color { ColorAnimation { duration: 100 } }
+                    }
+
+                    contentItem: Item {
+                        RowLayout {
+                            id: addTmrRow
+                            anchors.centerIn: parent
+                            spacing: 5
+                            Image {
+                                source: "qrc:/fohmedia/icons/plus.svg"
+                                sourceSize: Qt.size(12, 12)
+                                width: 12; height: 12
+                            }
+                            Label {
+                                text: "Add Timer"
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: "#dce0ea"
+                            }
+                        }
                     }
                 }
             }
-            
+
             ListView {
                 id: timersList
                 Layout.fillHeight: true
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignTop
                 clip: true
-                spacing: 5
-                
+                spacing: 7
+
+                ScrollBar.vertical: ScrollBar {
+                    id: timersVScroll
+                    policy: ScrollBar.AsNeeded
+                    width: 6
+                    contentItem: Rectangle {
+                        implicitWidth: 4
+                        radius: 2
+                        color: timersVScroll.pressed ? palette.highlight : "#4c4c58"
+                        opacity: timersVScroll.active ? 0.85 : 0.35
+                    }
+                }
+
                 model: AppContext.timerManager
                 delegate: Item {
                     id: delegateRoot
                     width: ListView.view.width
                     height: timerCard.height
                     z: timerCard.isDragging ? 10 : 0
-                    
+
                     Behavior on y {
                         enabled: !timerCard.isDragging
                         NumberAnimation { duration: 200; easing.type: Easing.OutQuad }
                     }
-                    
+
                     TimerControlCard {
                         id: timerCard
                         width: parent.width
