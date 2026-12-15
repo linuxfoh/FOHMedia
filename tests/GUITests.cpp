@@ -3434,6 +3434,93 @@ private slots:
                      qPrintable(QStringLiteral("Expected transparent clipped corner, got %1").arg(corner.name(QColor::HexArgb))));
         }
     }
+
+    void testBatch2MediaAndImagePipelineOptimizations() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        // 1. MediaImageProvider ForceAsynchronousImageLoading & invalidatePath()
+        {
+            MediaImageProvider provider;
+            QVERIFY(provider.flags().testFlag(QQmlImageProviderBase::ForceAsynchronousImageLoading));
+
+            const QString imgPath = tempDir.filePath(QStringLiteral("inv_test.png"));
+            QImage redImg(320, 180, QImage::Format_RGB32);
+            redImg.fill(Qt::red);
+            QVERIFY(redImg.save(imgPath, "PNG"));
+
+            const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(imgPath));
+            QSize origSize;
+            const QImage thumb1 = provider.requestImage(encoded, &origSize, QSize(160, 90));
+            QCOMPARE(origSize, QSize(320, 180));
+            QCOMPARE(thumb1.pixelColor(10, 10), QColor(Qt::red));
+
+            // Overwrite with blue and invalidate -> must re-read blue, not stale red
+            QImage blueImg(320, 180, QImage::Format_RGB32);
+            blueImg.fill(Qt::blue);
+            QVERIFY(blueImg.save(imgPath, "PNG"));
+
+            provider.invalidatePath(imgPath);
+            const QImage thumb2 = provider.requestImage(encoded, &origSize, QSize(160, 90));
+            QCOMPARE(thumb2.pixelColor(10, 10), QColor(Qt::blue));
+        }
+
+        // 2. MediaViewModel header-only getImageDimensions(), no-op refresh(), and async importFiles()
+        {
+            Library::ensureDirectories();
+            const QString srcPath = tempDir.filePath(QStringLiteral("batch2_async_import.png"));
+            QImage sample(640, 360, QImage::Format_RGB32);
+            sample.fill(Qt::green);
+            QVERIFY(sample.save(srcPath, "PNG"));
+
+            MediaViewModel imgVm(QStringLiteral("images"));
+            QCOMPARE(imgVm.getImageDimensions(srcPath), QSize(640, 360));
+
+            // No-op refresh must emit 0 modelReset signals
+            QSignalSpy resetSpy(&imgVm, &QAbstractItemModel::modelReset);
+            imgVm.refresh();
+            imgVm.refresh();
+            QCOMPARE(resetSpy.count(), 0);
+
+            // Async importFiles copies on worker thread and refreshes model
+            const int beforeCount = imgVm.rowCount();
+            imgVm.importFiles({QUrl::fromLocalFile(srcPath)});
+            QTRY_VERIFY_WITH_TIMEOUT(!imgVm.isImporting() && imgVm.rowCount() >= beforeCount + 1, 5000);
+
+            // Find imported row and delete incrementally (0 modelReset, 1 rowsRemoved)
+            int importedRow = -1;
+            for (int r = 0; r < imgVm.rowCount(); ++r) {
+                const QString name = imgVm.data(imgVm.index(r), MediaViewModel::FileNameRole).toString();
+                if (name.startsWith(QStringLiteral("batch2_async_import"))) {
+                    importedRow = r;
+                    break;
+                }
+            }
+            QVERIFY(importedRow >= 0);
+
+            QSignalSpy removeSpy(&imgVm, &QAbstractItemModel::rowsRemoved);
+            const int resetsBeforeDelete = resetSpy.count();
+            imgVm.deleteFile(importedRow);
+            QCOMPARE(removeSpy.count(), 1);
+            QCOMPARE(resetSpy.count(), resetsBeforeDelete);
+        }
+
+        // 3. Verify MediaView & MediaPickerDialog do not eagerly instantiate per-delegate MediaPlayers
+        {
+            QFile mvFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/MediaView.qml");
+            QVERIFY(mvFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString mvContent = QString::fromUtf8(mvFile.readAll());
+            QVERIFY(mvContent.contains("model: mediaViewRoot.activeTab === 1 ? filteredVideoModel : null"));
+            QVERIFY(mvContent.contains("AppContext.videoMediaModel.requestThumbnail("));
+            QVERIFY(mvContent.contains("sourceSize: Qt.size(960, 540)"));
+
+            QFile mpFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/MediaPickerDialog.qml");
+            QVERIFY(mpFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString mpContent = QString::fromUtf8(mpFile.readAll());
+            QVERIFY(mpContent.contains("model: mediaPicker.visible ? mediaPicker.mediaModel : null"));
+            QVERIFY(mpContent.contains("AppContext.videoMediaModel.requestThumbnail("));
+        }
+    }
 };
 
 QTEST_MAIN(GUITests)

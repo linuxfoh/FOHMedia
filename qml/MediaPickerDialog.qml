@@ -20,13 +20,22 @@ Dialog {
     property string selectedFilePath: ""
     property string selectedFileUrl: ""
     property int selectedIndex: -1
+    property string hoveredVideoPath: ""
     
     onOpened: {
         selectedFilePath = ""
         selectedFileUrl = ""
         selectedIndex = -1
+        hoveredVideoPath = ""
         if (mediaModel) {
             mediaModel.refresh()
+        }
+    }
+
+    onClosed: {
+        hoveredVideoPath = ""
+        if (mediaType === "video" && AppContext.videoMediaModel) {
+            AppContext.videoMediaModel.cancelPendingThumbnails()
         }
     }
 
@@ -50,12 +59,43 @@ Dialog {
         }
     }
 
+    Component {
+        id: pickerHoverVideoComp
+        Item {
+            id: pickerHoverRoot
+            anchors.fill: parent
+            VideoOutput {
+                id: videoOut
+                anchors.fill: parent
+                fillMode: VideoOutput.PreserveAspectFit
+            }
+            MediaPlayer {
+                id: player
+                source: pickerHoverRoot.parent ? pickerHoverRoot.parent.mediaUrl : ""
+                audioOutput: null
+                loops: MediaPlayer.Infinite
+                videoOutput: videoOut
+                onSourceChanged: {
+                    if (source.toString() !== "") player.play()
+                    else player.stop()
+                }
+                Component.onCompleted: {
+                    if (source.toString() !== "") player.play()
+                }
+                Component.onDestruction: {
+                    player.stop()
+                    player.source = ""
+                }
+            }
+        }
+    }
+
     contentItem: Item {
         GridView {
             id: grid
             anchors.fill: parent
             anchors.margins: 10
-            model: mediaPicker.mediaModel
+            model: mediaPicker.visible ? mediaPicker.mediaModel : null
             clip: true
             
             cellWidth: mediaPicker.mediaType === "image" ? 220 : 320
@@ -83,7 +123,7 @@ Dialog {
                 Component {
                     id: imageComp
                     Image {
-                        source: fileUrl
+                        source: filePath ? AppContext.getImageProviderUrl(filePath) : ""
                         fillMode: Image.PreserveAspectFit
                         sourceSize: Qt.size(400, 400)
                         asynchronous: true
@@ -94,34 +134,28 @@ Dialog {
                 Component {
                     id: videoComp
                     Item {
-                        VideoOutput {
-                            id: videoOut
+                        Component.onCompleted: {
+                            if (filePath && AppContext.videoMediaModel) {
+                                AppContext.videoMediaModel.requestThumbnail(filePath)
+                            }
+                        }
+
+                        Image {
                             anchors.fill: parent
-                            fillMode: VideoOutput.PreserveAspectFit
+                            source: thumbnailPath ? AppContext.getImageProviderUrl(thumbnailPath) : ""
+                            fillMode: Image.PreserveAspectFit
+                            sourceSize: Qt.size(480, 270)
+                            asynchronous: true
+                            smooth: true
+                            visible: !pickerHoverLoader.active && source.toString() !== ""
                         }
-                        
-                        MediaPlayer {
-                            id: player
-                            source: fileUrl
-                            audioOutput: null
-                            loops: MediaPlayer.Infinite
-                            autoPlay: false
-                            videoOutput: videoOut
-                            
-                            Component.onCompleted: {
-                                player.play()
-                                player.pause()
-                                player.position = 0
-                            }
-                        }
-                        
-                        Connections {
-                            target: hoverArea
-                            function onEntered() { player.play() }
-                            function onExited() { 
-                                player.pause() 
-                                player.position = 0
-                            }
+
+                        Loader {
+                            id: pickerHoverLoader
+                            anchors.fill: parent
+                            active: mediaPicker.visible && mediaPicker.hoveredVideoPath === filePath
+                            property url mediaUrl: fileUrl
+                            sourceComponent: pickerHoverVideoComp
                         }
                     }
                 }
@@ -164,6 +198,18 @@ Dialog {
                     id: hoverArea
                     anchors.fill: parent
                     hoverEnabled: true
+
+                    onEntered: {
+                        if (mediaPicker.mediaType === "video") {
+                            mediaPicker.hoveredVideoPath = filePath
+                        }
+                    }
+
+                    onExited: {
+                        if (mediaPicker.hoveredVideoPath === filePath) {
+                            mediaPicker.hoveredVideoPath = ""
+                        }
+                    }
                     
                     onClicked: {
                         mediaPicker.selectedIndex = index

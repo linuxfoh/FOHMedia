@@ -14,6 +14,8 @@ Item {
     property int activeTab: 0 // 0 = Images, 1 = Videos
     property string searchQuery: ""
     property int cardBaseWidth: 230
+    property bool _completedInit: false
+    property string hoveredVideoPath: ""
 
     // Selected asset state for right-side Inspector & Preview Stage
     property bool inspectorOpen: false
@@ -22,6 +24,7 @@ Item {
     property string selectedFileName: ""
     property string selectedFilePath: ""
     property url selectedFileUrl: ""
+    property size selectedImageDims: Qt.size(0, 0)
 
     readonly property bool hasOpenDialog:
         importDialog.visible ||
@@ -73,29 +76,38 @@ Item {
     }
 
     function selectAsset(isImage, sourceIndex, name, path, url) {
-        inspectorPlayer.stop()
+        mediaViewRoot.hoveredVideoPath = ""
+        if (inspectorVideoLoader.item) {
+            inspectorVideoLoader.item.stop()
+        }
         mediaViewRoot.selectedIsImage = isImage
         mediaViewRoot.selectedSourceIndex = sourceIndex
         mediaViewRoot.selectedFileName = name
         mediaViewRoot.selectedFilePath = path
         mediaViewRoot.selectedFileUrl = url
+        mediaViewRoot.selectedImageDims = isImage
+            ? AppContext.imageMediaModel.getImageDimensions(path)
+            : Qt.size(0, 0)
         mediaViewRoot.inspectorOpen = true
         if (!isImage) {
             Qt.callLater(function() {
-                if (mediaViewRoot.inspectorOpen && !mediaViewRoot.selectedIsImage && mediaViewRoot.visible) {
-                    inspectorPlayer.play()
+                if (mediaViewRoot.inspectorOpen && !mediaViewRoot.selectedIsImage && mediaViewRoot.visible && inspectorVideoLoader.item) {
+                    inspectorVideoLoader.item.play()
                 }
             })
         }
     }
 
     function clearSelection() {
-        inspectorPlayer.stop()
+        if (inspectorVideoLoader.item) {
+            inspectorVideoLoader.item.stop()
+        }
         mediaViewRoot.inspectorOpen = false
         mediaViewRoot.selectedSourceIndex = -1
         mediaViewRoot.selectedFileName = ""
         mediaViewRoot.selectedFilePath = ""
         mediaViewRoot.selectedFileUrl = ""
+        mediaViewRoot.selectedImageDims = Qt.size(0, 0)
     }
 
     function openRename(isImage, sourceIndex, name) {
@@ -138,11 +150,20 @@ Item {
     }
 
     onSearchQueryChanged: {
-        filteredImageModel.updateFilter()
-        filteredVideoModel.updateFilter()
+        if (activeTab === 0) filteredImageModel.updateFilter()
+        else filteredVideoModel.updateFilter()
     }
 
     onActiveTabChanged: {
+        mediaViewRoot.hoveredVideoPath = ""
+        if (activeTab !== 1) {
+            AppContext.videoMediaModel.cancelPendingThumbnails()
+        } else {
+            filteredVideoModel.updateFilter()
+        }
+        if (activeTab === 0) {
+            filteredImageModel.updateFilter()
+        }
         if (mediaViewRoot.inspectorOpen && ((activeTab === 0 && !selectedIsImage) || (activeTab === 1 && selectedIsImage))) {
             clearSelection()
         }
@@ -150,8 +171,12 @@ Item {
 
     onVisibleChanged: {
         if (!visible) {
-            inspectorPlayer.pause()
-        } else {
+            mediaViewRoot.hoveredVideoPath = ""
+            if (inspectorVideoLoader.item) {
+                inspectorVideoLoader.item.pause()
+            }
+            AppContext.videoMediaModel.cancelPendingThumbnails()
+        } else if (_completedInit) {
             AppContext.imageMediaModel.refresh()
             AppContext.videoMediaModel.refresh()
         }
@@ -162,6 +187,15 @@ Item {
         AppContext.videoMediaModel.refresh()
         filteredImageModel.updateFilter()
         filteredVideoModel.updateFilter()
+        _completedInit = true
+    }
+
+    Component.onDestruction: {
+        mediaViewRoot.hoveredVideoPath = ""
+        if (inspectorVideoLoader.item) {
+            inspectorVideoLoader.item.stop()
+        }
+        AppContext.videoMediaModel.cancelPendingThumbnails()
     }
 
     // ── FILTERED DELEGATE MODELS (preserves exact source index for rename/delete) ──
@@ -196,6 +230,7 @@ Item {
             readonly property int srcIdx: DelegateModel.itemsIndex
             readonly property bool isSelected: mediaViewRoot.inspectorOpen && mediaViewRoot.selectedIsImage && mediaViewRoot.selectedFilePath === model.filePath
             readonly property string extLabel: mediaViewRoot.fileExtension(model.fileName)
+            readonly property bool hasAlphaFormat: extLabel === "PNG" || extLabel === "WEBP" || extLabel === "GIF"
 
             Rectangle {
                 id: imgCard
@@ -207,7 +242,6 @@ Item {
                               ? palette.highlight
                               : (imgHover.hovered ? "#424452" : "#2c2c35")
                 border.width: imgCell.isSelected ? 2 : 1
-                clip: true
 
                 Behavior on color { ColorAnimation { duration: 100 } }
                 Behavior on border.color { ColorAnimation { duration: 100 } }
@@ -225,17 +259,19 @@ Item {
                     Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        clip: true
 
                         Rectangle {
                             anchors.fill: parent
+                            topLeftRadius: 6
+                            topRightRadius: 6
                             color: "#111216"
                         }
 
-                        // Subtle checkerboard so transparent PNGs stand out cleanly
+                        // Subtle checkerboard only for alpha-capable formats
                         Image {
                             anchors.fill: parent
-                            source: mediaViewRoot.checkerboardSvg
+                            visible: imgCell.hasAlphaFormat
+                            source: imgCell.hasAlphaFormat ? mediaViewRoot.checkerboardSvg : ""
                             fillMode: Image.Tile
                             opacity: 0.55
                         }
@@ -244,7 +280,7 @@ Item {
                             id: thumbImg
                             anchors.fill: parent
                             anchors.margins: 4
-                            source: model.fileUrl
+                            source: model.filePath ? AppContext.getImageProviderUrl(model.filePath) : ""
                             fillMode: Image.PreserveAspectFit
                             asynchronous: true
                             cache: true
@@ -384,7 +420,17 @@ Item {
             readonly property int srcIdx: DelegateModel.itemsIndex
             readonly property bool isSelected: mediaViewRoot.inspectorOpen && !mediaViewRoot.selectedIsImage && mediaViewRoot.selectedFilePath === model.filePath
             readonly property string extLabel: mediaViewRoot.fileExtension(model.fileName)
-            readonly property bool isPlayingPreview: cardPlayer.playbackState === MediaPlayer.PlayingState
+            readonly property bool isHoverTarget: mediaViewRoot.activeTab === 1 && mediaViewRoot.visible && mediaViewRoot.hoveredVideoPath === model.filePath
+            readonly property bool isPlayingPreview: Boolean(hoverPreviewLoader.item && hoverPreviewLoader.item.playing)
+            readonly property real effectiveDuration: (hoverPreviewLoader.item && hoverPreviewLoader.item.duration > 0)
+                                                      ? hoverPreviewLoader.item.duration
+                                                      : (model.durationMs || 0)
+
+            Component.onCompleted: {
+                if (mediaViewRoot.activeTab === 1 && model.filePath) {
+                    AppContext.videoMediaModel.requestThumbnail(model.filePath)
+                }
+            }
 
             Rectangle {
                 id: vidCard
@@ -396,7 +442,6 @@ Item {
                               ? palette.highlight
                               : (vidHover.hovered ? "#424452" : "#2c2c35")
                 border.width: vidCell.isSelected ? 2 : 1
-                clip: true
 
                 Behavior on color { ColorAnimation { duration: 100 } }
                 Behavior on border.color { ColorAnimation { duration: 100 } }
@@ -405,10 +450,9 @@ Item {
                     id: vidHover
                     onHoveredChanged: {
                         if (hovered) {
-                            cardPlayer.play()
-                        } else {
-                            cardPlayer.pause()
-                            cardPlayer.position = 0
+                            mediaViewRoot.hoveredVideoPath = model.filePath
+                        } else if (mediaViewRoot.hoveredVideoPath === model.filePath) {
+                            mediaViewRoot.hoveredVideoPath = ""
                         }
                     }
                 }
@@ -418,37 +462,38 @@ Item {
                     anchors.margins: vidCell.isSelected ? 2 : 1
                     spacing: 0
 
-                    // 16:9 Video Thumbnail Stage
+                    // 16:9 Video Thumbnail Stage (static cached JPEG + single shared hover preview)
                     Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        clip: true
 
                         Rectangle {
                             anchors.fill: parent
+                            topLeftRadius: 6
+                            topRightRadius: 6
                             color: "#0e0f13"
                         }
 
-                        VideoOutput {
-                            id: cardVideoOut
+                        Image {
+                            id: vidThumbImg
                             anchors.fill: parent
                             anchors.margins: 2
-                            fillMode: VideoOutput.PreserveAspectFit
+                            source: model.thumbnailPath ? AppContext.getImageProviderUrl(model.thumbnailPath) : ""
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            cache: true
+                            sourceSize: Qt.size(480, 270)
+                            visible: !vidCell.isPlayingPreview && source.toString() !== ""
                         }
 
-                        MediaPlayer {
-                            id: cardPlayer
-                            source: model.fileUrl
-                            audioOutput: null
-                            loops: MediaPlayer.Infinite
-                            autoPlay: false
-                            videoOutput: cardVideoOut
-
-                            Component.onCompleted: {
-                                cardPlayer.play()
-                                cardPlayer.pause()
-                                cardPlayer.position = 0
-                            }
+                        // On-demand single hover video player (max 1 active decoder across the entire grid)
+                        Loader {
+                            id: hoverPreviewLoader
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            active: vidCell.isHoverTarget
+                            property url mediaUrl: model.fileUrl
+                            sourceComponent: hoverVideoPreviewComponent
                         }
 
                         // Click target to open in Inspector
@@ -456,7 +501,7 @@ Item {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                cardPlayer.pause()
+                                mediaViewRoot.hoveredVideoPath = ""
                                 mediaViewRoot.selectAsset(false, vidCell.srcIdx, model.fileName, model.filePath, model.fileUrl)
                             }
                         }
@@ -530,7 +575,7 @@ Item {
 
                         // Bottom-right duration badge
                         Rectangle {
-                            visible: cardPlayer.duration > 0
+                            visible: vidCell.effectiveDuration > 0
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             anchors.margins: 7
@@ -541,7 +586,7 @@ Item {
                             Label {
                                 id: durLbl
                                 anchors.centerIn: parent
-                                text: mediaViewRoot.formatDuration(cardPlayer.duration)
+                                text: mediaViewRoot.formatDuration(vidCell.effectiveDuration)
                                 font.pixelSize: 10
                                 font.family: AppContext.fixedFontFamily
                                 color: "#e4e6f0"
@@ -593,8 +638,8 @@ Item {
                             anchors.left: parent.left
                             anchors.bottom: parent.bottom
                             height: 2
-                            width: (cardPlayer.duration > 0 && vidCell.isPlayingPreview)
-                                   ? parent.width * Math.min(1, cardPlayer.position / cardPlayer.duration)
+                            width: (hoverPreviewLoader.item && hoverPreviewLoader.item.duration > 0 && vidCell.isPlayingPreview)
+                                   ? parent.width * Math.min(1, hoverPreviewLoader.item.position / hoverPreviewLoader.item.duration)
                                    : 0
                             color: palette.highlight
                         }
@@ -1014,7 +1059,7 @@ Item {
                             GridView {
                                 id: videoGrid
                                 anchors.fill: parent
-                                model: filteredVideoModel
+                                model: mediaViewRoot.activeTab === 1 ? filteredVideoModel : null
                                 clip: true
 
                                 readonly property int cols: Math.max(1, Math.floor(width / (Math.max(220, mediaViewRoot.cardBaseWidth) + 14)))
@@ -1239,32 +1284,27 @@ Item {
                                         opacity: 0.6
                                     }
 
-                                    // Full-quality Image Preview
+                                    // Bounded-resolution Image Preview (served via MediaImageProvider LRU cache)
                                     Image {
                                         id: inspectorImage
                                         anchors.fill: parent
                                         anchors.margins: 4
                                         visible: mediaViewRoot.selectedIsImage
-                                        source: mediaViewRoot.selectedIsImage ? mediaViewRoot.selectedFileUrl : ""
+                                        source: (mediaViewRoot.inspectorOpen && mediaViewRoot.selectedIsImage && mediaViewRoot.selectedFilePath !== "")
+                                                ? AppContext.getImageProviderUrl(mediaViewRoot.selectedFilePath)
+                                                : ""
                                         fillMode: Image.PreserveAspectFit
+                                        sourceSize: Qt.size(960, 540)
                                         asynchronous: true
                                     }
 
-                                    // Interactive Video Preview
-                                    VideoOutput {
-                                        id: inspectorVideoOut
+                                    // Interactive Video Preview (lazy-loaded only while inspecting a video)
+                                    Loader {
+                                        id: inspectorVideoLoader
                                         anchors.fill: parent
                                         anchors.margins: 2
-                                        visible: !mediaViewRoot.selectedIsImage
-                                        fillMode: VideoOutput.PreserveAspectFit
-                                    }
-
-                                    MediaPlayer {
-                                        id: inspectorPlayer
-                                        source: !mediaViewRoot.selectedIsImage ? mediaViewRoot.selectedFileUrl : ""
-                                        audioOutput: null
-                                        loops: MediaPlayer.Infinite
-                                        videoOutput: inspectorVideoOut
+                                        active: mediaViewRoot.inspectorOpen && !mediaViewRoot.selectedIsImage && mediaViewRoot.visible && mediaViewRoot.selectedFileUrl.toString() !== ""
+                                        sourceComponent: inspectorVideoComponent
                                     }
                                 }
 
@@ -1285,15 +1325,16 @@ Item {
                                         spacing: 6
 
                                         FohIconButton {
-                                            readonly property bool playing: inspectorPlayer.playbackState === MediaPlayer.PlayingState
+                                            readonly property bool playing: Boolean(inspectorVideoLoader.item && inspectorVideoLoader.item.playing)
                                             iconName: playing ? "pause" : "play"
                                             iconSize: 15
                                             implicitWidth: 28
                                             implicitHeight: 28
                                             tooltipText: playing ? "Pause Preview" : "Play Preview"
                                             onClicked: {
-                                                if (playing) inspectorPlayer.pause()
-                                                else inspectorPlayer.play()
+                                                if (!inspectorVideoLoader.item) return
+                                                if (playing) inspectorVideoLoader.item.pause()
+                                                else inspectorVideoLoader.item.play()
                                             }
                                         }
 
@@ -1302,18 +1343,22 @@ Item {
                                             Layout.fillWidth: true
                                             focusPolicy: Qt.NoFocus
                                             from: 0
-                                            to: Math.max(1, inspectorPlayer.duration)
-                                            onMoved: inspectorPlayer.position = value
+                                            to: Math.max(1, inspectorVideoLoader.item ? inspectorVideoLoader.item.duration : 1)
+                                            onMoved: {
+                                                if (inspectorVideoLoader.item) inspectorVideoLoader.item.seek(value)
+                                            }
                                         }
                                         Binding {
                                             target: scrubSlider
                                             property: "value"
-                                            value: inspectorPlayer.position
+                                            value: inspectorVideoLoader.item ? inspectorVideoLoader.item.position : 0
                                             when: !scrubSlider.pressed
                                         }
 
                                         Label {
-                                            text: mediaViewRoot.formatDuration(inspectorPlayer.position) + " / " + mediaViewRoot.formatDuration(inspectorPlayer.duration)
+                                            text: mediaViewRoot.formatDuration(inspectorVideoLoader.item ? inspectorVideoLoader.item.position : 0)
+                                                  + " / "
+                                                  + mediaViewRoot.formatDuration(inspectorVideoLoader.item ? inspectorVideoLoader.item.duration : 0)
                                             font.pixelSize: 10
                                             font.family: AppContext.fixedFontFamily
                                             color: "#9a9ca8"
@@ -1368,11 +1413,11 @@ Item {
                                             Label { text: "Resolution"; font.pixelSize: 11; color: "#808290" }
                                             Label {
                                                 readonly property int resW: mediaViewRoot.selectedIsImage
-                                                                            ? inspectorImage.implicitWidth
-                                                                            : Math.round(inspectorVideoOut.sourceRect.width)
+                                                                            ? mediaViewRoot.selectedImageDims.width
+                                                                            : (inspectorVideoLoader.item ? Math.round(inspectorVideoLoader.item.videoWidth) : 0)
                                                 readonly property int resH: mediaViewRoot.selectedIsImage
-                                                                            ? inspectorImage.implicitHeight
-                                                                            : Math.round(inspectorVideoOut.sourceRect.height)
+                                                                            ? mediaViewRoot.selectedImageDims.height
+                                                                            : (inspectorVideoLoader.item ? Math.round(inspectorVideoLoader.item.videoHeight) : 0)
                                                 text: (resW > 0 && resH > 0)
                                                       ? (resW + " × " + resH + "  (" + mediaViewRoot.formatAspectRatio(resW, resH) + ")")
                                                       : "—"
@@ -1389,7 +1434,9 @@ Item {
                                             }
                                             Label {
                                                 visible: !mediaViewRoot.selectedIsImage
-                                                text: inspectorPlayer.duration > 0 ? mediaViewRoot.formatDuration(inspectorPlayer.duration) : "—"
+                                                text: (inspectorVideoLoader.item && inspectorVideoLoader.item.duration > 0)
+                                                      ? mediaViewRoot.formatDuration(inspectorVideoLoader.item.duration)
+                                                      : "—"
                                                 font.pixelSize: 11
                                                 font.family: AppContext.fixedFontFamily
                                                 color: "#dcdee8"
@@ -1487,6 +1534,90 @@ Item {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // ── LAZY VIDEO PREVIEW COMPONENTS (at most 1 hover + 1 inspector decoder) ──
+    Component {
+        id: hoverVideoPreviewComponent
+        Item {
+            id: hoverPreviewRoot
+            anchors.fill: parent
+            readonly property bool playing: hoverPlayer.playbackState === MediaPlayer.PlayingState
+            readonly property real duration: hoverPlayer.duration
+            readonly property real position: hoverPlayer.position
+
+            VideoOutput {
+                id: hoverVideoOut
+                anchors.fill: parent
+                fillMode: VideoOutput.PreserveAspectFit
+            }
+
+            MediaPlayer {
+                id: hoverPlayer
+                source: hoverPreviewRoot.parent ? hoverPreviewRoot.parent.mediaUrl : ""
+                audioOutput: null
+                loops: MediaPlayer.Infinite
+                videoOutput: hoverVideoOut
+                onSourceChanged: {
+                    if (source.toString() !== "") hoverPlayer.play()
+                    else hoverPlayer.stop()
+                }
+                Component.onCompleted: {
+                    if (source.toString() !== "") hoverPlayer.play()
+                }
+                Component.onDestruction: {
+                    hoverPlayer.stop()
+                    hoverPlayer.source = ""
+                }
+            }
+        }
+    }
+
+    Component {
+        id: inspectorVideoComponent
+        Item {
+            anchors.fill: parent
+            readonly property bool playing: inspPlayer.playbackState === MediaPlayer.PlayingState
+            readonly property real duration: inspPlayer.duration
+            readonly property real position: inspPlayer.position
+            readonly property real videoWidth: inspVideoOut.sourceRect.width
+            readonly property real videoHeight: inspVideoOut.sourceRect.height
+
+            function play() { inspPlayer.play() }
+            function pause() { inspPlayer.pause() }
+            function stop() { inspPlayer.stop() }
+            function seek(pos) { inspPlayer.position = pos }
+
+            VideoOutput {
+                id: inspVideoOut
+                anchors.fill: parent
+                fillMode: VideoOutput.PreserveAspectFit
+            }
+
+            MediaPlayer {
+                id: inspPlayer
+                source: mediaViewRoot.selectedFileUrl
+                audioOutput: null
+                loops: MediaPlayer.Infinite
+                videoOutput: inspVideoOut
+                onSourceChanged: {
+                    if (mediaViewRoot.inspectorOpen && !mediaViewRoot.selectedIsImage && mediaViewRoot.visible && source.toString() !== "") {
+                        inspPlayer.play()
+                    } else {
+                        inspPlayer.stop()
+                    }
+                }
+                Component.onCompleted: {
+                    if (mediaViewRoot.inspectorOpen && !mediaViewRoot.selectedIsImage && mediaViewRoot.visible && source.toString() !== "") {
+                        inspPlayer.play()
+                    }
+                }
+                Component.onDestruction: {
+                    inspPlayer.stop()
+                    inspPlayer.source = ""
                 }
             }
         }

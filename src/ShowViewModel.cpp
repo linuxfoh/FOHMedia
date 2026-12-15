@@ -366,7 +366,7 @@ void ShowViewModel::loadShow(const QString& filePath) {
         emit showsChanged();
         emit loadedShowsChanged();
         
-        // Preload media
+        // Preload media (deduplicated & capped to avoid thrashing the LRU cache)
         if (MediaImageProvider::instance()) {
             auto resolveMediaPath = [](const QString& p) -> QString {
                 if (p.isEmpty()) return "";
@@ -382,20 +382,26 @@ void ShowViewModel::loadShow(const QString& filePath) {
                 return Library::mediaDir() + "/" + p;
             };
 
-            for (int i = 0; i < newShow->deckCount(); ++i) {
+            constexpr int kMaxPreloadImagesPerShow = 12;
+            QSet<QString> queuedPaths;
+            for (int i = 0; i < newShow->deckCount() && queuedPaths.size() < kMaxPreloadImagesPerShow; ++i) {
                 SlideDeck* deck = newShow->deckAt(i);
                 if (deck) {
-                    QString bgMedia = resolveMediaPath(deck->globalBackgroundMedia());
-                    if (!bgMedia.isEmpty()) {
+                    const QString bgMedia = resolveMediaPath(deck->globalBackgroundMedia());
+                    if (!bgMedia.isEmpty() && !queuedPaths.contains(bgMedia)) {
+                        queuedPaths.insert(bgMedia);
                         MediaImageProvider::instance()->preloadImage(bgMedia);
                     }
                     for (const auto& slides : deck->components()) {
                         for (const SlideData& slide : slides) {
-                            QString fgMedia = resolveMediaPath(slide.foregroundImage);
-                            if (!fgMedia.isEmpty()) {
+                            if (queuedPaths.size() >= kMaxPreloadImagesPerShow) break;
+                            const QString fgMedia = resolveMediaPath(slide.foregroundImage);
+                            if (!fgMedia.isEmpty() && !queuedPaths.contains(fgMedia)) {
+                                queuedPaths.insert(fgMedia);
                                 MediaImageProvider::instance()->preloadImage(fgMedia);
                             }
                         }
+                        if (queuedPaths.size() >= kMaxPreloadImagesPerShow) break;
                     }
                 }
             }
@@ -425,6 +431,10 @@ void ShowViewModel::unloadShow(const QString& showName) {
             emit showsChanged();
             emit loadedShowsChanged();
             
+            if (m_shows.isEmpty() && MediaImageProvider::instance()) {
+                MediaImageProvider::instance()->clearCache();
+            }
+
             // Fix active index
             if (m_activeIndex >= startRow + rowsForShow) {
                 m_activeIndex -= rowsForShow;

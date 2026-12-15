@@ -2,32 +2,37 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QRunnable>
-#include <QThreadPool>
+#include <QScopeGuard>
 #include <QUrl>
 #include <QtGlobal>
 
 namespace {
 constexpr int kMaxCacheCostKiB = 256 * 1024; // 256 MiB RAM budget
-constexpr int kMaxPreloadWidth = 3840;
-constexpr int kMaxPreloadHeight = 2160;
+constexpr int kMaxPreloadWidth = 1920;
+constexpr int kMaxPreloadHeight = 1080;
 } // namespace
 
 QMutex MediaImageProvider::s_instanceMutex;
 MediaImageProvider* MediaImageProvider::s_instance = nullptr;
 
 MediaImageProvider::MediaImageProvider()
-    : QQuickImageProvider(QQuickImageProvider::Image)
+    : QQuickImageProvider(QQuickImageProvider::Image, QQmlImageProviderBase::ForceAsynchronousImageLoading)
     , m_cache(kMaxCacheCostKiB)
 {
+    m_preloadPool.setMaxThreadCount(2);
     QMutexLocker lock(&s_instanceMutex);
     s_instance = this;
 }
 
 MediaImageProvider::~MediaImageProvider() {
-    QMutexLocker lock(&s_instanceMutex);
-    if (s_instance == this) {
-        s_instance = nullptr;
+    {
+        QMutexLocker lock(&s_instanceMutex);
+        if (s_instance == this) {
+            s_instance = nullptr;
+        }
     }
+    m_preloadPool.clear();
+    m_preloadPool.waitForDone();
 }
 
 MediaImageProvider* MediaImageProvider::instance() {
@@ -45,7 +50,8 @@ void MediaImageProvider::preloadImage(const QString &path) {
     if (path.isEmpty()) return;
     {
         QMutexLocker lock(&m_mutex);
-        if (m_cache.contains(path)) return;
+        if (m_cache.contains(path) || m_inFlightPreloads.contains(path)) return;
+        m_inFlightPreloads.insert(path);
     }
 
     class PreloadTask : public QRunnable {
@@ -53,6 +59,22 @@ void MediaImageProvider::preloadImage(const QString &path) {
         QString m_path;
         explicit PreloadTask(const QString& p) : m_path(p) {}
         void run() override {
+            const auto clearInFlight = qScopeGuard([this]() {
+                QMutexLocker instLock(&MediaImageProvider::s_instanceMutex);
+                if (MediaImageProvider* inst = MediaImageProvider::s_instance) {
+                    QMutexLocker lock(&inst->m_mutex);
+                    inst->m_inFlightPreloads.remove(m_path);
+                }
+            });
+
+            {
+                QMutexLocker instLock(&MediaImageProvider::s_instanceMutex);
+                MediaImageProvider* inst = MediaImageProvider::s_instance;
+                if (!inst) return;
+                QMutexLocker lock(&inst->m_mutex);
+                if (inst->m_cache.contains(m_path)) return;
+            }
+
             QImageReader reader(m_path);
             reader.setAutoTransform(true);
             if (!reader.canRead()) return;
@@ -77,7 +99,7 @@ void MediaImageProvider::preloadImage(const QString &path) {
             }
         }
     };
-    QThreadPool::globalInstance()->start(new PreloadTask(path));
+    m_preloadPool.start(new PreloadTask(path));
 }
 
 QImage MediaImageProvider::requestImage(const QString &id, QSize *size, const QSize &requestedSize) {
@@ -172,6 +194,18 @@ QImage MediaImageProvider::requestImage(const QString &id, QSize *size, const QS
     }
 
     return img;
+}
+
+void MediaImageProvider::invalidatePath(const QString &path) {
+    if (path.isEmpty()) return;
+    QMutexLocker lock(&m_mutex);
+    const QString scaledPrefix = path + QLatin1Char('@');
+    const QList<QString> keys = m_cache.keys();
+    for (const QString &key : keys) {
+        if (key == path || key.startsWith(scaledPrefix)) {
+            m_cache.remove(key);
+        }
+    }
 }
 
 void MediaImageProvider::clearCache() {

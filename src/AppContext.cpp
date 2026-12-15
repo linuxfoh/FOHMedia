@@ -91,11 +91,8 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
         m_settingsManager->setTimersJson(m_timerManager->saveToJson());
     });
     
-    m_imageMediaModel = new MediaViewModel(this);
-    m_imageMediaModel->setMediaTypeFilter("images");
-    
-    m_videoMediaModel = new MediaViewModel(this);
-    m_videoMediaModel->setMediaTypeFilter("videos");
+    m_imageMediaModel = new MediaViewModel(QStringLiteral("images"), this);
+    m_videoMediaModel = new MediaViewModel(QStringLiteral("videos"), this);
 
     m_chromecastManager = new ChromecastManager(this);
     m_chromecastManager->setSettingsManager(m_settingsManager);

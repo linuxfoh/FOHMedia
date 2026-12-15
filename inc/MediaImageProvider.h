@@ -3,7 +3,9 @@
 #include <QCache>
 #include <QImage>
 #include <QMutex>
+#include <QSet>
 #include <QString>
+#include <QThreadPool>
 
 class MediaImageProvider : public QQuickImageProvider {
 public:
@@ -15,6 +17,7 @@ public:
     static MediaImageProvider* instance();
     
     void preloadImage(const QString &path);
+    void invalidatePath(const QString &path);
     void clearCache();
 
 private:
@@ -22,6 +25,8 @@ private:
 
     // Byte-budgeted LRU cache (cost in KiB, capped at 256 MiB)
     QCache<QString, QImage> m_cache;
+    QSet<QString> m_inFlightPreloads;
+    QThreadPool m_preloadPool;
     QMutex m_mutex;
     static QMutex s_instanceMutex;
     static MediaImageProvider* s_instance;
