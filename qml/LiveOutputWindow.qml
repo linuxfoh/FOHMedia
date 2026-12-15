@@ -94,6 +94,10 @@ Rectangle {
             let normCur = (root.layoutName || "").replace(/\.fohl$/i, "").toLowerCase();
             if (normSaved === normCur) {
                 root.layoutRevision++;
+                if (root.dissolving && root.useShaderDissolve) {
+                    sourceLayerA.scheduleUpdate();
+                    sourceLayerB.scheduleUpdate();
+                }
             }
         }
     }
@@ -174,6 +178,8 @@ Rectangle {
             dissolveEffect.progress = 0.0;
             root.useShaderDissolve = true;
             root.dissolving = true;
+            sourceLayerA.scheduleUpdate();
+            sourceLayerB.scheduleUpdate();
             dissolveShaderAnim.start();
         } else {
             // Graceful fallback: render-thread OpacityAnimator cross-dissolve
@@ -212,10 +218,15 @@ Rectangle {
     }
 
     property bool transitionCheckScheduled: false
+    function runScheduledCheckTransition() {
+        if (root.transitionCheckScheduled) {
+            checkTransition();
+        }
+    }
     function scheduleCheckTransition() {
         if (!root.transitionCheckScheduled) {
             root.transitionCheckScheduled = true
-            Qt.callLater(checkTransition)
+            Qt.callLater(runScheduledCheckTransition)
         }
     }
 
@@ -244,11 +255,12 @@ Rectangle {
 
         if (root.currentSlideIndex === root.lastSlideIndex) {
             // Live Edit: Instant update if not mid-two-phase transition.
-            // During a Dissolve, activeLayer already holds the incoming (current) slide
-            // and ShaderEffectSource.live is true, so edits reflect immediately.
             if (!root.twoPhaseRunning) {
                 syncDisplayedFromTarget();
                 setLayerContent(root.pendingDissolve ? currentInactive : currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                if (root.dissolving && root.useShaderDissolve) {
+                    (root.activeIsA ? sourceLayerA : sourceLayerB).scheduleUpdate();
+                }
             }
             return;
         }
@@ -353,42 +365,51 @@ Rectangle {
 
     property bool hasGlobalVideo: root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia) && !root.isStage && !root.isTransparentLayout && root.layoutName !== "Disabled"
 
-    onHasGlobalVideoChanged: {
-        if (!root.hasGlobalVideo) {
-            backgroundVideo.clearOutput()
-        }
-    }
-
-    // Layer 0: Global Background Media (Video)
-    MediaPlayer {
-        id: backgroundPlayer
-        source: root.hasGlobalVideo ? AppContext.getLocalFileUrl(root.globalBackgroundMedia) : ""
-        audioOutput: null
-        loops: MediaPlayer.Infinite
-        videoOutput: backgroundVideo
-
-        onSourceChanged: {
-            if (source.toString() !== "") {
-                backgroundPlayer.play()
-            } else {
-                backgroundPlayer.stop()
-                backgroundVideo.clearOutput()
-            }
-        }
-
-        Component.onCompleted: {
-            if (source.toString() !== "") {
-                backgroundPlayer.play()
-            }
-        }
-    }
-
-    VideoOutput {
-        id: backgroundVideo
+    // Layer 0: Global Background Media (Video) — lazy-loaded only when a background video is active
+    Loader {
+        id: backgroundVideoLoader
         anchors.fill: parent
-        fillMode: VideoOutput.PreserveAspectCrop
-        endOfStreamPolicy: VideoOutput.KeepLastFrame
-        visible: root.hasGlobalVideo
+        active: root.hasGlobalVideo
+        sourceComponent: Component {
+            Item {
+                anchors.fill: parent
+
+                MediaPlayer {
+                    id: backgroundPlayer
+                    source: root.hasGlobalVideo ? AppContext.getLocalFileUrl(root.globalBackgroundMedia) : ""
+                    audioOutput: null
+                    loops: MediaPlayer.Infinite
+                    videoOutput: backgroundVideo
+
+                    onSourceChanged: {
+                        if (source.toString() !== "") {
+                            backgroundPlayer.play()
+                        } else {
+                            backgroundPlayer.stop()
+                            backgroundVideo.clearOutput()
+                        }
+                    }
+
+                    Component.onCompleted: {
+                        if (source.toString() !== "") {
+                            backgroundPlayer.play()
+                        }
+                    }
+
+                    Component.onDestruction: {
+                        backgroundPlayer.stop()
+                        backgroundVideo.clearOutput()
+                    }
+                }
+
+                VideoOutput {
+                    id: backgroundVideo
+                    anchors.fill: parent
+                    fillMode: VideoOutput.PreserveAspectCrop
+                    endOfStreamPolicy: VideoOutput.KeepLastFrame
+                }
+            }
+        }
     }
 
     // Layer 1: Stationary Slide Background (below animated slide layers)
@@ -397,6 +418,7 @@ Rectangle {
         anchors.fill: parent
         z: 0
         layoutName: root.layoutName
+        sharedLayoutProps: root.layoutProps
         slideText: ""
         nextSlideText: ""
         globalBackgroundMedia: root.globalBackgroundMedia
@@ -405,6 +427,7 @@ Rectangle {
         renderBackground: !root.isTransparentLayout && !root.hasGlobalVideo
         renderTimers: false
         renderText: false
+        renderCustomElements: false
     }
 
     // Layer 2A & 2B: Ping-pong SlidePreview buffers for animated slide content
@@ -422,20 +445,21 @@ Rectangle {
         visible: true
         opacity: 1.0
 
-        // GPU #2: Cache slide into a GPU FBO texture during two-phase Fade/Slide.
+        // GPU #2: Cache slide into a GPU FBO texture during two-phase Fade (not needed for pure X/Y slides).
         // During shader Dissolve, ShaderEffectSource owns the GPU FBO directly.
-        layer.enabled: root.twoPhaseRunning && root.activeIsA
+        layer.enabled: fadeAnim.running && root.activeIsA
         layer.smooth: true
 
+        sharedLayoutProps: (layoutName === root.layoutName) ? root.layoutProps : null
         showBackground: false
-        globalBackgroundMedia: root.globalBackgroundMedia
-
         renderBackground: false
         renderTimers: false
-        renderText: true
+        renderText: visible
+        renderCustomElements: visible
 
         quickEditEnabled: false
         textRenderType: TextEdit.QtRendering
+        textRenderQuality: Text.HighRenderTypeQuality
 
         onForegroundImageReadyChanged: {
             if (root.pendingDissolve && root.inactiveLayer === slideLayerA && foregroundImageReady) {
@@ -455,18 +479,19 @@ Rectangle {
         visible: false
         opacity: 0.0
 
-        layer.enabled: root.twoPhaseRunning && !root.activeIsA
+        layer.enabled: fadeAnim.running && !root.activeIsA
         layer.smooth: true
 
+        sharedLayoutProps: (layoutName === root.layoutName) ? root.layoutProps : null
         showBackground: false
-        globalBackgroundMedia: root.globalBackgroundMedia
-
         renderBackground: false
         renderTimers: false
-        renderText: true
+        renderText: visible
+        renderCustomElements: visible
 
         quickEditEnabled: false
         textRenderType: TextEdit.QtRendering
+        textRenderQuality: Text.HighRenderTypeQuality
 
         onForegroundImageReadyChanged: {
             if (root.pendingDissolve && root.inactiveLayer === slideLayerB && foregroundImageReady) {
@@ -481,6 +506,7 @@ Rectangle {
         anchors.fill: parent
         z: 4
         layoutName: root.layoutName
+        sharedLayoutProps: root.layoutProps
         slideText: ""
         nextSlideText: ""
         globalBackgroundMedia: ""
@@ -489,16 +515,19 @@ Rectangle {
         renderBackground: false
         renderTimers: true
         renderText: false
+        renderCustomElements: false
+        textRenderQuality: Text.HighRenderTypeQuality
     }
 
     // GPU #2: Native physical-pixel GPU FBO texture captures for Dissolve.
-    // Attached only while a shader Dissolve is running (0 VRAM overhead at rest).
+    // Attached only while a shader Dissolve is running (0 VRAM overhead at rest)
+    // and captured on-demand via scheduleUpdate() instead of re-rendering at 60 FPS.
     ShaderEffectSource {
         id: sourceLayerA
         objectName: "sourceLayerA"
         anchors.fill: parent
         sourceItem: (root.dissolving && root.useShaderDissolve) ? slideLayerA : null
-        live: root.dissolving && root.useShaderDissolve
+        live: false
         hideSource: root.dissolving && root.useShaderDissolve
         smooth: true
         recursive: false
@@ -510,7 +539,7 @@ Rectangle {
         objectName: "sourceLayerB"
         anchors.fill: parent
         sourceItem: (root.dissolving && root.useShaderDissolve) ? slideLayerB : null
-        live: root.dissolving && root.useShaderDissolve
+        live: false
         hideSource: root.dissolving && root.useShaderDissolve
         smooth: true
         recursive: false

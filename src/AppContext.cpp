@@ -166,8 +166,12 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, m_slideDeckModel, &SlideDeckViewModel::setDeck);
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, m_arrangementModel, &ArrangementViewModel::setDeck);
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, [this]() {
+        if (m_activeDeckBgConn) {
+            QObject::disconnect(m_activeDeckBgConn);
+            m_activeDeckBgConn = QMetaObject::Connection();
+        }
         if (m_showModel->activeDeck()) {
-            QObject::connect(m_showModel->activeDeck(), &SlideDeck::globalBackgroundMediaChanged, m_displayEngine, [this]() {
+            m_activeDeckBgConn = QObject::connect(m_showModel->activeDeck(), &SlideDeck::globalBackgroundMediaChanged, m_displayEngine, [this]() {
                 if (m_showModel->activeDeck()) {
                     m_displayEngine->setGlobalBackgroundMedia(m_showModel->activeDeck()->globalBackgroundMedia());
                 }

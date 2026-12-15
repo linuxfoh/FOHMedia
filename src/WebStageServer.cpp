@@ -172,6 +172,10 @@ bool WebStageServer::start(int targetPort) {
 }
 
 void WebStageServer::stop() {
+    if (!m_server && m_clients.isEmpty()) {
+        return;
+    }
+
     m_fontPaceTimer->stop();
     m_wsPingTimer->stop();
     m_periodicResyncTimer->stop();

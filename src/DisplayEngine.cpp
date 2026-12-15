@@ -144,11 +144,76 @@ int DisplayEngine::currentNextAlignment() const {
     return Qt::AlignCenter;
 }
 
+void DisplayEngine::rebuildMinimapTypes() {
+    QStringList nextTypes;
+    nextTypes.reserve(m_deck.size());
+    for (const auto& slide : m_deck) {
+        nextTypes.append(slide.componentName);
+    }
+    if (m_minimapTypes != nextTypes) {
+        m_minimapTypes = std::move(nextTypes);
+        emit deckChanged();
+    }
+}
+
+QString DisplayEngine::resolveDefaultLayoutFile(const QString& screenName, bool defaultToStage) const {
+    const QString cacheKey = screenName + (defaultToStage ? QStringLiteral("|1") : QStringLiteral("|0"));
+    auto it = m_defaultLayoutFileCache.constFind(cacheKey);
+    if (it != m_defaultLayoutFileCache.constEnd()) {
+        return it.value();
+    }
+
+    QString layoutFile;
+    const QString dir = Library::layoutsDir();
+    if (QFile::exists(dir + QLatin1Char('/') + screenName + QLatin1String(".fohl"))) {
+        layoutFile = screenName + QLatin1String(".fohl");
+    } else if (screenName.compare(QLatin1String("Overlay"), Qt::CaseInsensitive) == 0 &&
+               QFile::exists(dir + QLatin1String("/LyricsOverlay.fohl"))) {
+        layoutFile = QStringLiteral("LyricsOverlay.fohl");
+    } else if (defaultToStage) {
+        layoutFile = QStringLiteral("StageDefault.fohl");
+    } else {
+        layoutFile = QStringLiteral("Default.fohl");
+    }
+    m_defaultLayoutFileCache.insert(cacheKey, layoutFile);
+    return layoutFile;
+}
+
+void DisplayEngine::syncTransitionPropertiesToViews() {
+    if (!m_running) return;
+    for (const auto& item : m_screenViews) {
+        QQuickItem* root = item.rootObject();
+        if (!root) continue;
+        root->setProperty("transitionType", m_transitionType);
+        root->setProperty("transitionDurationMs", m_transitionDurationMs);
+    }
+}
+
+void DisplayEngine::updateCursorWatchTimerState() {
+    if (!m_cursorWatchTimer) return;
+    bool hasLocalView = false;
+    if (m_running && m_hidePointer) {
+        for (const auto& item : m_screenViews) {
+            if (item.view) {
+                hasLocalView = true;
+                break;
+            }
+        }
+    }
+    if (hasLocalView) {
+        if (!m_cursorWatchTimer->isActive()) {
+            m_cursorWatchTimer->start();
+        }
+    } else if (m_cursorWatchTimer->isActive()) {
+        m_cursorWatchTimer->stop();
+    }
+}
+
 void DisplayEngine::setTransitionType(const QString& type) {
     if (m_transitionType != type) {
         m_transitionType = type;
         emit transitionTypeChanged();
-        updateQmlContext();
+        syncTransitionPropertiesToViews();
     }
 }
 
@@ -156,7 +221,7 @@ void DisplayEngine::setTransitionDurationMs(int duration) {
     if (m_transitionDurationMs != duration) {
         m_transitionDurationMs = duration;
         emit transitionDurationMsChanged();
-        updateQmlContext();
+        syncTransitionPropertiesToViews();
     }
 }
 
@@ -180,6 +245,7 @@ void DisplayEngine::setHidePointer(bool hide) {
             }
         }
         updateCursorVisibility();
+        updateCursorWatchTimerState();
         emit hidePointerChanged();
     }
 }
@@ -252,7 +318,7 @@ DisplayEngine::DisplayEngine(const DisplayOptions& opts, QObject* parent)
     connect(m_audienceTimer, &QTimer::timeout, this, &DisplayEngine::applyAudienceUpdate);
 
     m_cursorWatchTimer = new QTimer(this);
-    m_cursorWatchTimer->setInterval(30);
+    m_cursorWatchTimer->setInterval(250);
     connect(m_cursorWatchTimer, &QTimer::timeout, this, &DisplayEngine::updateCursorVisibility);
 }
 
@@ -266,6 +332,7 @@ void DisplayEngine::setSlidesContent(const QList<SlideData>& slides)
 {
     m_deck = slides;
     m_currentSlideIndex = 0;
+    rebuildMinimapTypes();
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -276,6 +343,7 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
     if (slides.isEmpty()) {
         m_deck = slides;
         m_currentSlideIndex = 0;
+        rebuildMinimapTypes();
         updateQmlContext();
         emit slideIndexChanged(m_currentSlideIndex);
         emit currentSlideChanged();
@@ -285,6 +353,7 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
     if (newSlideIndex >= 0) {
         m_deck = slides;
         m_currentSlideIndex = qBound(0, newSlideIndex, static_cast<int>(m_deck.size()) - 1);
+        rebuildMinimapTypes();
         updateQmlContext();
         emit slideIndexChanged(m_currentSlideIndex);
         emit currentSlideChanged();
@@ -352,6 +421,7 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
         m_currentSlideIndex = qBound(0, m_currentSlideIndex, static_cast<int>(m_deck.size()) - 1);
     }
 
+    rebuildMinimapTypes();
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -407,10 +477,11 @@ void DisplayEngine::jumpToSlide(size_t index) {
 }
 
 void DisplayEngine::clearLayoutCache() {
-    // Layout cache is no longer managed by DisplayEngine (handled by QML and view models)
+    m_defaultLayoutFileCache.clear();
 }
 
 void DisplayEngine::onLayoutSaved(const QString& layoutName) {
+    m_defaultLayoutFileCache.clear();
     if (!m_running || layoutName.isEmpty()) return;
     QString normalized = layoutName;
     if (normalized.endsWith(QLatin1String(".fohl"))) normalized.chop(5);
@@ -474,16 +545,8 @@ void DisplayEngine::pushChromecastState() {
 QString DisplayEngine::resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const {
     QString layoutFile = currentSlide.layouts.value(screenName);
     if (layoutFile.isEmpty()) {
-        if (QFile::exists(Library::layoutsDir() + QLatin1Char('/') + screenName + QLatin1String(".fohl"))) {
-            layoutFile = screenName + QLatin1String(".fohl");
-        } else if (screenName.compare(QLatin1String("Overlay"), Qt::CaseInsensitive) == 0 &&
-                   QFile::exists(Library::layoutsDir() + QLatin1String("/LyricsOverlay.fohl"))) {
-            layoutFile = QStringLiteral("LyricsOverlay.fohl");
-        } else if (screenName.compare(QLatin1String("Audience"), Qt::CaseInsensitive) == 0) {
-            layoutFile = QStringLiteral("Default.fohl");
-        } else {
-            layoutFile = QStringLiteral("StageDefault.fohl");
-        }
+        const bool defaultToStage = (screenName.compare(QLatin1String("Audience"), Qt::CaseInsensitive) != 0);
+        layoutFile = resolveDefaultLayoutFile(screenName, defaultToStage);
     }
     if (layoutFile.endsWith(QLatin1String(".fohl"))) {
         layoutFile.chop(5);
@@ -834,9 +897,7 @@ void DisplayEngine::start() {
 
         m_running = true;
         m_runGeneration++;
-        if (m_cursorWatchTimer) {
-            m_cursorWatchTimer->start();
-        }
+        updateCursorWatchTimerState();
         updateCursorVisibility();
         updateQmlContext(true); // Initial display is immediate
         
@@ -915,16 +976,9 @@ void DisplayEngine::applyAudienceUpdate() {
         bool isStage = (sName.compare("Stage", Qt::CaseInsensitive) == 0);
         if (isStage) continue; // Stage is updated immediately in updateQmlContext
 
-        QString defaultLayout = "Default.fohl";
         QString layoutFile = currentSlide.layouts.value(sName);
         if (layoutFile.isEmpty()) {
-            if (QFile::exists(Library::layoutsDir() + "/" + sName + ".fohl")) {
-                layoutFile = sName + ".fohl";
-            } else if (sName.compare("Overlay", Qt::CaseInsensitive) == 0 && QFile::exists(Library::layoutsDir() + "/LyricsOverlay.fohl")) {
-                layoutFile = "LyricsOverlay.fohl";
-            } else {
-                layoutFile = defaultLayout;
-            }
+            layoutFile = resolveDefaultLayoutFile(sName, false);
         }
         QString layout = layoutFile;
         if (layout.endsWith(".fohl")) layout.chop(5);
@@ -969,6 +1023,8 @@ void DisplayEngine::updateQmlContext(bool immediate) {
     // Chromecast displays always receive instant (0 ms) updates
     updateChromecastOutputs(immediate);
 
+    const QString slideText = currentSlide.lines.join("\n");
+
     for (const auto& item : m_screenViews) {
         QQuickItem* root = item.rootObject();
         if (!root) continue;
@@ -976,23 +1032,14 @@ void DisplayEngine::updateQmlContext(bool immediate) {
         const QString& sName = item.screenName;
         bool isStage = (sName.compare("Stage", Qt::CaseInsensitive) == 0);
 
-        QString defaultLayout = isStage ? "StageDefault.fohl" : "Default.fohl";
-        QString layoutFile = currentSlide.layouts.value(sName);
-        if (layoutFile.isEmpty()) {
-            if (QFile::exists(Library::layoutsDir() + "/" + sName + ".fohl")) {
-                layoutFile = sName + ".fohl";
-            } else if (sName.compare("Overlay", Qt::CaseInsensitive) == 0 && QFile::exists(Library::layoutsDir() + "/LyricsOverlay.fohl")) {
-                layoutFile = "LyricsOverlay.fohl";
-            } else {
-                layoutFile = defaultLayout;
-            }
-        }
-        QString layout = layoutFile;
-        if (layout.endsWith(".fohl")) layout.chop(5);
-
-        QString slideText = currentSlide.lines.join("\n");
-
         if (isStage || immediate || m_audienceDelayMs <= 0) {
+            QString layoutFile = currentSlide.layouts.value(sName);
+            if (layoutFile.isEmpty()) {
+                layoutFile = resolveDefaultLayoutFile(sName, isStage);
+            }
+            QString layout = layoutFile;
+            if (layout.endsWith(".fohl")) layout.chop(5);
+
             // Stage and non-delayed updates apply immediately (0 ms latency)
             root->setProperty("layoutName", layout);
             root->setProperty("slideText", slideText);
@@ -1012,7 +1059,7 @@ void DisplayEngine::updateQmlContext(bool immediate) {
 
     if (immediate || m_audienceDelayMs <= 0) {
         if (m_audienceTimer) m_audienceTimer->stop();
-        applyAudienceUpdate();
+        // All screens (Stage + Audience) were already updated above; avoid double-updating Audience.
     } else {
         bool audienceAlreadyMatches = true;
         for (const auto& item : m_screenViews) {

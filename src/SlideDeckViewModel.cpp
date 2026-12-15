@@ -980,14 +980,23 @@ void SlideDeckViewModel::setScreenModel(ScreenModel* model) {
     }
     m_screenModel = model;
     if (m_screenModel) {
-        auto refreshSlides = [this]() {
+        auto refreshCardLayouts = [this]() {
             if (!m_slides.isEmpty()) {
-                emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0));
-                emit slidesUpdated();
+                emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0), {CardLayoutRole});
             }
         };
-        connect(m_screenModel, &ScreenModel::screensChanged, this, refreshSlides);
-        connect(m_screenModel, &ScreenModel::dataChanged, this, refreshSlides);
+        connect(m_screenModel, &ScreenModel::rowsInserted, this, refreshCardLayouts);
+        connect(m_screenModel, &ScreenModel::rowsRemoved, this, refreshCardLayouts);
+        connect(m_screenModel, &ScreenModel::modelReset, this, refreshCardLayouts);
+        connect(m_screenModel, &ScreenModel::dataChanged, this,
+                [refreshCardLayouts](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+                    if (roles.isEmpty() ||
+                        roles.contains(ScreenModel::NameRole) ||
+                        roles.contains(ScreenModel::DisabledRole) ||
+                        roles.contains(ScreenModel::HardwareDisplayIndexRole)) {
+                        refreshCardLayouts();
+                    }
+                });
     }
 }
 

@@ -83,4 +83,5 @@ private:
     MediaViewModel* m_videoMediaModel = nullptr;
     ChromecastManager* m_chromecastManager = nullptr;
     WebStageServer* m_webStageServer = nullptr;
+    QMetaObject::Connection m_activeDeckBgConn;
 };

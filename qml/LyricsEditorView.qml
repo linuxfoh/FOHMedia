@@ -2377,6 +2377,37 @@ Item {
                     clip: true
                     model: AppContext.lyricsModel.previewDeckModel
 
+                    property var _layoutPropsCache: ({})
+                    property int _layoutCacheRev: 0
+
+                    readonly property url cornerHiderTopRight: {
+                        let colorStr = palette.window.toString();
+                        let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M0,0 L12,0 L12,12 A12,12 0 0,0 0,0 Z" fill="${colorStr}"/></svg>`;
+                        return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+                    }
+                    readonly property url cornerHiderBottomRight: {
+                        let colorStr = palette.window.toString();
+                        let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M12,0 L12,12 L0,12 A12,12 0 0,0 12,0 Z" fill="${colorStr}"/></svg>`;
+                        return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+                    }
+
+                    function getCachedLayoutProps(name) {
+                        void previewGrid._layoutCacheRev;
+                        let key = (name || "Default").replace(/\.fohl$/i, "");
+                        if (previewGrid._layoutPropsCache[key] === undefined) {
+                            previewGrid._layoutPropsCache[key] = AppContext.showModel.getLayoutProperties(key);
+                        }
+                        return previewGrid._layoutPropsCache[key];
+                    }
+
+                    Connections {
+                        target: AppContext.layoutEditorModel
+                        function onLayoutSaved() {
+                            previewGrid._layoutPropsCache = ({});
+                            previewGrid._layoutCacheRev++;
+                        }
+                    }
+
                     ScrollBar.vertical: ScrollBar {
                         policy: ScrollBar.AsNeeded
                     }
@@ -2434,6 +2465,7 @@ Item {
                                     if (chosen === "Disabled.fohl") return "Disabled"
                                     return chosen
                                 }
+                                sharedLayoutProps: previewGrid.getCachedLayoutProps(layoutName)
                                 slideText: model.slideText || ""
                                 nextSlideText: model.nextSlideText || ""
                                 foregroundMedia: model.foregroundMedia || ""
@@ -2441,6 +2473,7 @@ Item {
                                 allowImageFallback: false
                                 showBackground: true
                                 renderTimers: false
+                                renderCustomElements: false
                                 topRightRadius: 11
                                 bottomRightRadius: 11
                             }
@@ -2452,14 +2485,11 @@ Item {
                             anchors.right: parent.right
                             width: 12
                             height: 12
+                            sourceSize: Qt.size(12, 12)
                             z: 9
                             smooth: true
                             antialiasing: true
-                            source: {
-                                let colorStr = palette.window.toString();
-                                let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M0,0 L12,0 L12,12 A12,12 0 0,0 0,0 Z" fill="${colorStr}"/></svg>`;
-                                return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
-                            }
+                            source: previewGrid.cornerHiderTopRight
                         }
 
                         // Bottom-right corner hider (12x12)
@@ -2468,14 +2498,11 @@ Item {
                             anchors.right: parent.right
                             width: 12
                             height: 12
+                            sourceSize: Qt.size(12, 12)
                             z: 9
                             smooth: true
                             antialiasing: true
-                            source: {
-                                let colorStr = palette.window.toString();
-                                let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M12,0 L12,12 L0,12 A12,12 0 0,0 12,0 Z" fill="${colorStr}"/></svg>`;
-                                return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
-                            }
+                            source: previewGrid.cornerHiderBottomRight
                         }
 
                         // Static border for read-only preview

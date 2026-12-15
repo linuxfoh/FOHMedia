@@ -53,6 +53,7 @@ class DisplayEngine : public QObject {
     Q_PROPERTY(int currentGroupSlideIndex READ currentGroupSlideIndex NOTIFY currentSlideChanged)
     Q_PROPERTY(int totalGroupSlideCount READ totalGroupSlideCount NOTIFY currentSlideChanged)
     Q_PROPERTY(QJsonArray minimapData READ minimapData NOTIFY currentSlideChanged)
+    Q_PROPERTY(QStringList minimapTypes READ minimapTypes NOTIFY deckChanged)
 
     Q_PROPERTY(int audienceDelayMs READ audienceDelayMs WRITE setAudienceDelayMs NOTIFY audienceDelayMsChanged)
     Q_PROPERTY(bool hidePointer READ hidePointer WRITE setHidePointer NOTIFY hidePointerChanged)
@@ -89,6 +90,7 @@ public:
     int currentGroupSlideIndex() const;
     int totalGroupSlideCount() const;
     QJsonArray minimapData() const;
+    QStringList minimapTypes() const { return m_minimapTypes; }
 
     Q_INVOKABLE QJsonArray getLayoutTimers(const QString& layoutName) const;
 
@@ -164,6 +166,7 @@ signals:
     void errorOccurred(const QString& errorMessage);
     void currentLayoutChanged();
     void currentSlideChanged();
+    void deckChanged();
     void transitionTypeChanged();
     void transitionDurationMsChanged();
     void globalBackgroundMediaChanged();
@@ -192,6 +195,10 @@ private:
 
     void updateQmlContext(bool immediate = false);
     void applyAudienceUpdate();
+    void syncTransitionPropertiesToViews();
+    void rebuildMinimapTypes();
+    QString resolveDefaultLayoutFile(const QString& screenName, bool defaultToStage) const;
+    void updateCursorWatchTimerState();
     void updateChromecastOutputs(bool forceLayoutRefresh = false);
     QJsonObject buildChromecastStateJson() const;
     QString resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const;
@@ -206,6 +213,8 @@ private:
     QPointer<QQuickView> m_hoveredDisplayView;
     
     QList<SlideData> m_deck;
+    QStringList m_minimapTypes;
+    mutable QHash<QString, QString> m_defaultLayoutFileCache;
     int m_currentSlideIndex = 0;
     
     QString m_transitionType = "Cut";

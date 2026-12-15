@@ -2209,6 +2209,37 @@ SplitView {
                 property double lastSlideStepTimeMs: 0
                 readonly property int slideStepCooldownMs: 90
 
+                property var _layoutPropsCache: ({})
+                property int _layoutCacheRev: 0
+
+                readonly property url cornerHiderTopRight: {
+                    let colorStr = palette.window.toString();
+                    let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M0,0 L12,0 L12,12 A12,12 0 0,0 0,0 Z" fill="${colorStr}"/></svg>`;
+                    return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+                }
+                readonly property url cornerHiderBottomRight: {
+                    let colorStr = palette.window.toString();
+                    let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M12,0 L12,12 L0,12 A12,12 0 0,0 12,0 Z" fill="${colorStr}"/></svg>`;
+                    return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+                }
+
+                function getCachedLayoutProps(name) {
+                    void slideGrid._layoutCacheRev;
+                    let key = (name || "Default").replace(/\.fohl$/i, "");
+                    if (slideGrid._layoutPropsCache[key] === undefined) {
+                        slideGrid._layoutPropsCache[key] = AppContext.showModel.getLayoutProperties(key);
+                    }
+                    return slideGrid._layoutPropsCache[key];
+                }
+
+                Connections {
+                    target: AppContext.layoutEditorModel
+                    function onLayoutSaved() {
+                        slideGrid._layoutPropsCache = ({});
+                        slideGrid._layoutCacheRev++;
+                    }
+                }
+
                 function canStepSlide() {
                     let now = Date.now();
                     if (now - slideGrid.lastSlideStepTimeMs < slideGrid.slideStepCooldownMs) {
@@ -2435,12 +2466,14 @@ SplitView {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             layoutName: (model.cardLayout !== undefined && model.cardLayout !== "") ? model.cardLayout : (AppContext.slideDeckModel ? AppContext.slideDeckModel.getCardLayout(index) : "Default")
+                            sharedLayoutProps: slideGrid.getCachedLayoutProps(layoutName)
                             slideText: model.slideText
                             showBackground: showBackgroundsSwitch.checked
                             globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
                             foregroundMedia: model.foregroundMedia ? model.foregroundMedia : ""
                             allowImageFallback: true
                             renderTimers: false
+                            renderCustomElements: false
                             topRightRadius: 11
                             bottomRightRadius: 11
                             quickEditEnabled: servicesView.isEditingArrangement
@@ -2465,14 +2498,11 @@ SplitView {
                         anchors.right: parent.right
                         width: 12
                         height: 12
+                        sourceSize: Qt.size(12, 12)
                         z: 9
                         smooth: true
                         antialiasing: true
-                        source: {
-                            let colorStr = palette.window.toString();
-                            let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M0,0 L12,0 L12,12 A12,12 0 0,0 0,0 Z" fill="${colorStr}"/></svg>`;
-                            return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
-                        }
+                        source: slideGrid.cornerHiderTopRight
                     }
 
                     // Bottom-right corner hider (12x12)
@@ -2481,14 +2511,11 @@ SplitView {
                         anchors.right: parent.right
                         width: 12
                         height: 12
+                        sourceSize: Qt.size(12, 12)
                         z: 9
                         smooth: true
                         antialiasing: true
-                        source: {
-                            let colorStr = palette.window.toString();
-                            let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M12,0 L12,12 L0,12 A12,12 0 0,0 12,0 Z" fill="${colorStr}"/></svg>`;
-                            return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
-                        }
+                        source: slideGrid.cornerHiderBottomRight
                     }
 
                     // Selection border overlay
@@ -2635,45 +2662,43 @@ SplitView {
 
             property var previewData: ({})
 
-            Connections {
-                target: AppContext.displayEngine
-                function onCurrentSlideChanged() {
-                    if (AppContext.displayEngine) {
-                        let liveIndex = AppContext.displayEngine.currentSlideNumber - 1
-                        if (liveIndex >= 0) {
-                            monitorsLayout.previewData = AppContext.slideDeckModel.getSlideDataForPreview(liveIndex)
-                        }
-                    }
+            function hasAnyActiveMonitor() {
+                for (let i = 0; i < monitorPreviewsRepeater.count; ++i) {
+                    let it = monitorPreviewsRepeater.itemAt(i)
+                    if (it && it.monitorActive) return true
                 }
+                return false
             }
 
-            Connections {
-                target: AppContext.slideDeckModel
-                function onSlidesUpdated() {
-                    if (AppContext.displayEngine) {
-                        let liveIndex = AppContext.displayEngine.currentSlideNumber - 1
-                        if (liveIndex >= 0) {
-                            monitorsLayout.previewData = AppContext.slideDeckModel.getSlideDataForPreview(liveIndex)
-                        }
-                    }
-                }
-                function onSlidesRebuilt() {
-                    if (AppContext.displayEngine) {
-                        let liveIndex = AppContext.displayEngine.currentSlideNumber - 1
-                        if (liveIndex >= 0) {
-                            monitorsLayout.previewData = AppContext.slideDeckModel.getSlideDataForPreview(liveIndex)
-                        }
-                    }
-                }
-            }
-
-            Component.onCompleted: {
+            function refreshPreviewData(force) {
+                if (!force && !hasAnyActiveMonitor()) return
                 if (AppContext.displayEngine) {
                     let liveIndex = AppContext.displayEngine.currentSlideNumber - 1
                     if (liveIndex >= 0) {
                         monitorsLayout.previewData = AppContext.slideDeckModel.getSlideDataForPreview(liveIndex)
                     }
                 }
+            }
+
+            Connections {
+                target: AppContext.displayEngine
+                function onCurrentSlideChanged() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+            }
+
+            Connections {
+                target: AppContext.slideDeckModel
+                function onSlidesUpdated() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+                function onSlidesRebuilt() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+            }
+
+            Component.onCompleted: {
+                monitorsLayout.refreshPreviewData(false)
             }
 
             // ── MONITORS HEADER & INLINE TOGGLE CHIPS ────────────────────────
@@ -2765,101 +2790,117 @@ SplitView {
                 }
             }
 
-            // Active Monitor Multiviewer Previews
+            // Active Monitor Multiviewer Previews (lazy-loaded so disabled/hidden monitors hold 0 GPU/RAM)
             Repeater {
+                id: monitorPreviewsRepeater
                 model: AppContext.screenModel
-                delegate: Rectangle {
+                delegate: Loader {
+                    id: monitorPreviewLoader
+                    readonly property bool monitorActive: !model.disabled && model.monitorEnabled
+                    readonly property string screenName: model.name
                     Layout.fillWidth: true
-                    visible: !model.disabled && model.monitorEnabled
-                    implicitHeight: monPrevCol.implicitHeight + 2
-                    radius: 7
-                    color: "#121318"
+                    Layout.preferredHeight: item ? item.implicitHeight : 0
+                    visible: monitorActive
+                    active: monitorActive
 
-                    ColumnLayout {
-                        id: monPrevCol
-                        anchors.top: parent.top
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.margins: 1
-                        spacing: 0
-
-                        // Subtle multiviewer label bar (rounded top corners stay inside outer border)
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 22
-                            topLeftRadius: 6
-                            topRightRadius: 6
-                            color: "#1b1c22"
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                spacing: 5
-
-                                Image {
-                                    source: "qrc:/fohmedia/icons/monitor.svg"
-                                    sourceSize: Qt.size(11, 11)
-                                    width: 11; height: 11
-                                    opacity: 0.65
-                                }
-                                Label {
-                                    text: model.name.toUpperCase()
-                                    font.pixelSize: 9
-                                    font.bold: true
-                                    font.letterSpacing: 0.7
-                                    color: "#9a9ca8"
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    text: monitorsLayout.previewData.layouts
-                                          ? (monitorsLayout.previewData.layouts[model.name] || (model.name === "Stage" ? "StageDefault" : "Default"))
-                                          : (model.name === "Stage" ? "StageDefault" : "Default")
-                                    font.pixelSize: 9
-                                    color: "#6a6c7a"
-                                    elide: Text.ElideRight
-                                }
-                            }
-                        }
-
-                        // Subtle dark bezel wrapper so SlidePreview's square corners never clip the rounded outline
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.round((width - 6) * 9 / 16) + 6
-                            bottomLeftRadius: 6
-                            bottomRightRadius: 6
-                            color: "#121318"
-
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 3
-                                color: "#000000"
-                                clip: true
-
-                                SlidePreview {
-                                    anchors.fill: parent
-                                    layoutName: monitorsLayout.previewData.layouts ? (monitorsLayout.previewData.layouts[model.name] || (model.name === "Stage" ? "StageDefault" : "Default")) : (model.name === "Stage" ? "StageDefault" : "Default")
-                                    slideText: monitorsLayout.previewData.slideText || ""
-                                    nextSlideText: monitorsLayout.previewData.nextSlideText || ""
-                                    showBackground: true
-                                    globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
-                                    foregroundMedia: monitorsLayout.previewData.foregroundMedia || ""
-                                    quickEditEnabled: false
-                                }
-                            }
+                    onActiveChanged: {
+                        if (active) {
+                            monitorsLayout.refreshPreviewData(true)
                         }
                     }
 
-                    // Top-layer rounded outline so corners stay 100% solid and uninterrupted
-                    Rectangle {
-                        anchors.fill: parent
+                    sourceComponent: Rectangle {
+                        implicitHeight: monPrevCol.implicitHeight + 2
                         radius: 7
-                        color: "transparent"
-                        border.color: (AppContext.displayEngine && AppContext.displayEngine.isRunning)
-                                      ? Qt.rgba(0.13, 0.77, 0.37, 0.50)
-                                      : "#2e2e38"
-                        border.width: 1
-                        z: 10
+                        color: "#121318"
+
+                        ColumnLayout {
+                            id: monPrevCol
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.margins: 1
+                            spacing: 0
+
+                            // Subtle multiviewer label bar (rounded top corners stay inside outer border)
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 22
+                                topLeftRadius: 6
+                                topRightRadius: 6
+                                color: "#1b1c22"
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    spacing: 5
+
+                                    Image {
+                                        source: "qrc:/fohmedia/icons/monitor.svg"
+                                        sourceSize: Qt.size(11, 11)
+                                        width: 11; height: 11
+                                        opacity: 0.65
+                                    }
+                                    Label {
+                                        text: monitorPreviewLoader.screenName.toUpperCase()
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                        font.letterSpacing: 0.7
+                                        color: "#9a9ca8"
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        text: monitorsLayout.previewData.layouts
+                                              ? (monitorsLayout.previewData.layouts[monitorPreviewLoader.screenName] || (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default"))
+                                              : (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default")
+                                        font.pixelSize: 9
+                                        color: "#6a6c7a"
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+
+                            // Subtle dark bezel wrapper so SlidePreview's square corners never clip the rounded outline
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.round((width - 6) * 9 / 16) + 6
+                                bottomLeftRadius: 6
+                                bottomRightRadius: 6
+                                color: "#121318"
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 3
+                                    color: "#000000"
+                                    clip: true
+
+                                    SlidePreview {
+                                        anchors.fill: parent
+                                        layoutName: monitorsLayout.previewData.layouts ? (monitorsLayout.previewData.layouts[monitorPreviewLoader.screenName] || (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default")) : (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default")
+                                        sharedLayoutProps: slideGrid.getCachedLayoutProps(layoutName)
+                                        slideText: monitorsLayout.previewData.slideText || ""
+                                        nextSlideText: monitorsLayout.previewData.nextSlideText || ""
+                                        showBackground: true
+                                        globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
+                                        foregroundMedia: monitorsLayout.previewData.foregroundMedia || ""
+                                        quickEditEnabled: false
+                                    }
+                                }
+                            }
+                        }
+
+                        // Top-layer rounded outline so corners stay 100% solid and uninterrupted
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 7
+                            color: "transparent"
+                            border.color: (AppContext.displayEngine && AppContext.displayEngine.isRunning)
+                                          ? Qt.rgba(0.13, 0.77, 0.37, 0.50)
+                                          : "#2e2e38"
+                            border.width: 1
+                            z: 10
+                        }
                     }
                 }
             }

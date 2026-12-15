@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QSet>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include "../inc/ShowSerializer.h"
 #include "../inc/SlideLayout.h"
 #include <algorithm>
@@ -18,14 +19,25 @@
 namespace Library {
 
 namespace {
+constexpr qint64 kLayoutStatTtlMs = 2000;
+
 struct CachedLayoutProps {
     qint64 mtimeMs = 0;
     qint64 size = 0;
+    qint64 lastVerifiedMs = 0;
     QVariantMap props;
 };
 QHash<QString, CachedLayoutProps>& layoutPropsCache() {
     static QHash<QString, CachedLayoutProps> cache;
     return cache;
+}
+qint64 monotonicNowMs() {
+    static QElapsedTimer timer = []() {
+        QElapsedTimer t;
+        t.start();
+        return t;
+    }();
+    return timer.elapsed();
 }
 } // namespace
 
@@ -226,18 +238,26 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
         filename += QLatin1String(".fohl");
     }
     const QString cacheKey = filename.toLower();
+    auto& cache = layoutPropsCache();
+    const qint64 nowMs = monotonicNowMs();
+    auto it = cache.find(cacheKey);
+    if (it != cache.end() && (nowMs - it->lastVerifiedMs) < kLayoutStatTtlMs) {
+        return it->props;
+    }
+
     const QString path = layoutsDir() + "/" + filename;
     QFileInfo info(path);
     if (!info.exists()) {
-        layoutPropsCache().remove(cacheKey);
+        if (it != cache.end()) {
+            cache.erase(it);
+        }
         return {};
     }
 
     const qint64 mtimeMs = info.lastModified().toMSecsSinceEpoch();
     const qint64 fileSize = info.size();
-    auto& cache = layoutPropsCache();
-    auto it = cache.constFind(cacheKey);
-    if (it != cache.constEnd() && it->mtimeMs == mtimeMs && it->size == fileSize) {
+    if (it != cache.end() && it->mtimeMs == mtimeMs && it->size == fileSize) {
+        it->lastVerifiedMs = nowMs;
         return it->props;
     }
 
@@ -306,7 +326,7 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
         }
     }
 
-    cache.insert(cacheKey, CachedLayoutProps{mtimeMs, fileSize, map});
+    cache.insert(cacheKey, CachedLayoutProps{mtimeMs, fileSize, nowMs, map});
     return map;
 }
 

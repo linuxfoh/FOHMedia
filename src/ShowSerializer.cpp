@@ -511,5 +511,9 @@ bool ShowSerializer::saveLayoutToFile(const SlideLayout& layout, const QString& 
         file.cancelWriting();
         return false;
     }
-    return file.commit();
+    if (!file.commit()) {
+        return false;
+    }
+    Library::invalidateLayoutCache(QFileInfo(filePath).fileName());
+    return true;
 }

@@ -2,8 +2,6 @@ import QtQuick
 import fohmedia
 import QtQuick.Controls
 import QtQuick.Window
-import QtMultimedia
-import QtQuick.Effects
 
 Rectangle {
     id: root
@@ -19,9 +17,29 @@ Rectangle {
     property bool renderBackground: true
     property bool renderText: true
     property bool renderTimers: true
+    property bool renderCustomElements: true
+    property int textRenderQuality: Text.DefaultRenderTypeQuality
+    property var sharedLayoutProps: null
 
     property bool _isDisabled: root.layoutName === "Disabled"
     readonly property real dpr: (Screen.devicePixelRatio > 0) ? Screen.devicePixelRatio : 1.0
+
+    function quantizeDecodeW(px, maxDim) {
+        let target = Math.min(maxDim, Math.max(64, Math.ceil(px)));
+        if (target <= 256) return 256;
+        if (target <= 512) return 512;
+        if (target <= 1024) return 1024;
+        if (target <= 1920) return 1920;
+        return Math.min(maxDim, 3840);
+    }
+
+    function quantizeDecodeH(px, maxDim) {
+        let target = Math.min(maxDim, Math.max(64, Math.ceil(px)));
+        if (target <= 256) return 256;
+        if (target <= 512) return 512;
+        if (target <= 1080) return 1080;
+        return Math.min(maxDim, 2160);
+    }
 
     // True when no foreground slide image is needed or the active slide image has finished decoding.
     readonly property bool foregroundImageReady:
@@ -33,12 +51,16 @@ Rectangle {
     // Reactive revision counter so layoutSaved refreshes layoutProps WITHOUT breaking the layoutName binding
     property int layoutRevision: 0
     property var layoutProps: {
+        if (root.sharedLayoutProps !== null) {
+            return root.sharedLayoutProps;
+        }
         void root.layoutRevision;
         return AppContext.showModel.getLayoutProperties(root.layoutName);
     }
     
     Connections {
         target: AppContext.layoutEditorModel
+        enabled: root.sharedLayoutProps === null
         function onLayoutSaved(savedLayoutName) {
             let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "").toLowerCase();
             let normCur = (root.layoutName || "").replace(/\.fohl$/i, "").toLowerCase();
@@ -130,7 +152,7 @@ Rectangle {
             anchors.fill: parent
             z: -100
             source: {
-                if (!root.renderBackground || !root.showBackground || root.isTransparentLayout) return "";
+                if (!root.visible || !root.renderBackground || !root.showBackground || root.isTransparentLayout) return "";
                 if (root.width <= 0 || root.height <= 0) return "";
                 
                 var url = "";
@@ -157,8 +179,8 @@ Rectangle {
             }
             fillMode: Image.PreserveAspectCrop
             sourceSize: Qt.size(
-                Math.max(128, Math.min(3840, Math.ceil((root.width * root.dpr) / 128) * 128)),
-                Math.max(128, Math.min(2160, Math.ceil((root.height * root.dpr) / 128) * 128))
+                root.quantizeDecodeW(root.width * root.dpr, 3840),
+                root.quantizeDecodeH(root.height * root.dpr, 2160)
             )
             asynchronous: true
             smooth: true
@@ -174,20 +196,19 @@ Rectangle {
             width: (layoutProps && layoutProps.slideImageBoundsWidth !== undefined) ? layoutProps.slideImageBoundsWidth : layoutContainer.width
             height: (layoutProps && layoutProps.slideImageBoundsHeight !== undefined) ? layoutProps.slideImageBoundsHeight : layoutContainer.height
             z: (layoutProps && layoutProps.slideImageZOrder !== undefined) ? layoutProps.slideImageZOrder : 0
-            clip: true
 
             readonly property int cornerRadius: (layoutProps && layoutProps.slideImageCornerRadius > 0) ? layoutProps.slideImageCornerRadius : 0
             readonly property int borderWidth: (layoutProps && layoutProps.slideImageBorderWidth > 0) ? layoutProps.slideImageBorderWidth : 0
             readonly property string fitMode: (layoutProps && layoutProps.slideImageFitMode) ? layoutProps.slideImageFitMode : "fit"
             readonly property real displayScale: Math.max(0.1, layoutContainer.layoutScale * root.dpr)
-            readonly property int targetDecodeW: Math.max(64, Math.min(3840, Math.ceil((width * displayScale) / 64) * 64))
-            readonly property int targetDecodeH: Math.max(64, Math.min(2160, Math.ceil((height * displayScale) / 64) * 64))
+            readonly property int targetDecodeW: root.quantizeDecodeW(width * displayScale, 3840)
+            readonly property int targetDecodeH: root.quantizeDecodeH(height * displayScale, 2160)
 
             Image {
                 id: slideImageItem
                 anchors.fill: parent
                 source: {
-                    if (!slideImageBox.visible || root.width <= 0 || root.height <= 0) return "";
+                    if (!root.visible || !slideImageBox.visible || root.width <= 0 || root.height <= 0) return "";
                     if (root.foregroundMedia.startsWith("qrc:/")) {
                         return root.foregroundMedia;
                     }
@@ -201,7 +222,7 @@ Rectangle {
                 sourceSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 asynchronous: true
                 smooth: true
-                // Zero FBO overhead when cornerRadius === 0 or hidden; cap FBO to decoded pixel size
+                // Zero FBO overhead when cornerRadius === 0 or hidden; single FBO + analytic SDF shader when rounded
                 property bool hasLoadedFrame: false
                 onStatusChanged: {
                     if (status === Image.Ready) {
@@ -216,33 +237,15 @@ Rectangle {
                     }
                 }
                 visible: slideImageBox.cornerRadius === 0
-                layer.enabled: slideImageBox.visible && slideImageBox.cornerRadius > 0
-                layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
-                layer.smooth: true
-            }
-
-            Rectangle {
-                id: slideImageMask
-                anchors.fill: parent
-                radius: slideImageBox.cornerRadius
-                color: "white"
-                visible: false
-                layer.enabled: slideImageBox.visible && slideImageBox.cornerRadius > 0
+                layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0
                 layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 layer.smooth: true
             }
 
             Loader {
                 anchors.fill: parent
-                active: slideImageBox.visible && slideImageBox.cornerRadius > 0
-                sourceComponent: Component {
-                    MultiEffect {
-                        source: slideImageItem
-                        maskEnabled: true
-                        maskSource: slideImageMask
-                        visible: slideImageItem.status === Image.Ready || (slideImageItem.status === Image.Loading && slideImageItem.hasLoadedFrame)
-                    }
-                }
+                active: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0
+                sourceComponent: roundedClipComponent
             }
 
             Rectangle {
@@ -263,7 +266,7 @@ Rectangle {
             z: -50
             visible: root.allowImageFallback && root.foregroundMedia !== "" && root.renderText && (!layoutProps || layoutProps.hasSlideImage !== true)
             source: {
-                if (!visible || root.width <= 0 || root.height <= 0) return "";
+                if (!root.visible || !visible || root.width <= 0 || root.height <= 0) return "";
                 if (root.foregroundMedia.startsWith("qrc:/")) {
                     return root.foregroundMedia;
                 }
@@ -271,104 +274,59 @@ Rectangle {
             }
             fillMode: Image.PreserveAspectFit
             sourceSize: Qt.size(
-                Math.max(128, Math.min(1920, Math.ceil((root.width * root.dpr) / 128) * 128)),
-                Math.max(128, Math.min(1080, Math.ceil((root.height * root.dpr) / 128) * 128))
+                root.quantizeDecodeW(root.width * root.dpr, 1920),
+                root.quantizeDecodeH(root.height * root.dpr, 1080)
             )
             asynchronous: true
             smooth: true
         }
 
-        TextEdit {
-            id: textEditItem
-            visible: root.renderText && root.quickEditEnabled && (!layoutProps || layoutProps.hasMainText !== false)
-            enabled: visible
+        Loader {
+            id: textEditLoader
+            active: root.quickEditEnabled && root.renderText && (!layoutProps || layoutProps.hasMainText !== false)
             z: (layoutProps && layoutProps.mainTextZOrder !== undefined) ? layoutProps.mainTextZOrder : 1
             x: layoutProps.textBoundsX !== undefined ? layoutProps.textBoundsX : 0
             y: layoutProps.textBoundsY !== undefined ? layoutProps.textBoundsY : 0
             width: layoutProps.textBoundsWidth !== undefined ? layoutProps.textBoundsWidth : layoutContainer.width
             height: layoutProps.textBoundsHeight !== undefined ? layoutProps.textBoundsHeight : layoutContainer.height
-
-            text: root.slideText
-            color: layoutProps.fontColor ? layoutProps.fontColor : "#ffffff"
-            font.family: layoutProps.fontFamily ? layoutProps.fontFamily : "Bebas Neue"
-            font.pixelSize: layoutProps.fontSize ? layoutProps.fontSize : 90
-            font.bold: layoutProps.isBold ? true : false
-            font.italic: layoutProps.isItalic ? true : false
-            font.capitalization: layoutProps.allCaps ? Font.AllUppercase : Font.MixedCase
-            
-            horizontalAlignment: root.getHAlign(layoutProps.alignment)
-            verticalAlignment: root.getVAlign(layoutProps.alignment)
-            wrapMode: TextEdit.WordWrap
-            textFormat: TextEdit.PlainText
-            renderType: root.textRenderType
-            readOnly: false
-            selectByMouse: true
-            cursorVisible: activeFocus
-            
-            onVisibleChanged: {
-                if (!visible && focus) {
-                    focus = false
-                }
-            }
-            
-            cursorDelegate: Component {
-                Rectangle {
-                    // Compensate for the massive scale-down so the cursor is always at least ~2 physical pixels wide
-                    width: Math.max(2, 2 * (layoutContainer.width / Math.max(1, root.width)))
-                    color: layoutProps.fontColor ? layoutProps.fontColor : "#ffffff"
-                    visible: textEditItem.cursorVisible
-                }
-            }
-            
-            onTextChanged: {
-                if (root.quickEditEnabled && activeFocus) {
-                    root.textEditFinished(text)
-                }
-            }
-            
-            onActiveFocusChanged: {
-                if (activeFocus && root.quickEditEnabled) {
-                    root.editingStarted()
-                }
-            }
-
-            Keys.onEscapePressed: (event) => {
-                textEditItem.focus = false
-                root.exitTextEditRequested()
-                event.accepted = true
-            }
+            sourceComponent: textEditComponent
         }
 
         Text {
             id: textDisplayItem
             visible: root.renderText && !root.quickEditEnabled && (!layoutProps || layoutProps.hasMainText !== false)
             z: (layoutProps && layoutProps.mainTextZOrder !== undefined) ? layoutProps.mainTextZOrder : 1
-            x: textEditItem.x
-            y: textEditItem.y
-            width: textEditItem.width
-            height: textEditItem.height
-            text: textEditItem.text
-            color: textEditItem.color
-            font: textEditItem.font
-            horizontalAlignment: textEditItem.horizontalAlignment
-            verticalAlignment: textEditItem.verticalAlignment
+            x: layoutProps.textBoundsX !== undefined ? layoutProps.textBoundsX : 0
+            y: layoutProps.textBoundsY !== undefined ? layoutProps.textBoundsY : 0
+            width: layoutProps.textBoundsWidth !== undefined ? layoutProps.textBoundsWidth : layoutContainer.width
+            height: layoutProps.textBoundsHeight !== undefined ? layoutProps.textBoundsHeight : layoutContainer.height
+            text: visible ? root.slideText : ""
+            color: layoutProps.fontColor ? layoutProps.fontColor : "#ffffff"
+            font.family: layoutProps.fontFamily ? layoutProps.fontFamily : "Bebas Neue"
+            font.pixelSize: layoutProps.fontSize ? layoutProps.fontSize : 90
+            font.bold: layoutProps.isBold ? true : false
+            font.italic: layoutProps.isItalic ? true : false
+            font.capitalization: layoutProps.allCaps ? Font.AllUppercase : Font.MixedCase
+            horizontalAlignment: root.getHAlign(layoutProps.alignment)
+            verticalAlignment: root.getVAlign(layoutProps.alignment)
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             lineHeight: 1.0
             lineHeightMode: Text.ProportionalHeight
             renderType: root.textRenderType
-            renderTypeQuality: Text.HighRenderTypeQuality
+            renderTypeQuality: root.textRenderQuality
         }
         
         Text {
             id: nextTextEditItem
+            visible: root.renderText && root.nextSlideText !== "" && layoutProps.hasNextText === true
             z: (layoutProps && layoutProps.nextTextZOrder !== undefined) ? layoutProps.nextTextZOrder : 2
             x: layoutProps.nextTextBoundsX !== undefined ? layoutProps.nextTextBoundsX : 0
             y: layoutProps.nextTextBoundsY !== undefined ? layoutProps.nextTextBoundsY : layoutContainer.height / 2
             width: layoutProps.nextTextBoundsWidth !== undefined ? layoutProps.nextTextBoundsWidth : layoutContainer.width
             height: layoutProps.nextTextBoundsHeight !== undefined ? layoutProps.nextTextBoundsHeight : layoutContainer.height / 2
 
-            text: root.nextSlideText
+            text: visible ? root.nextSlideText : ""
             color: layoutProps.nextFontColor ? layoutProps.nextFontColor : "#ffffff"
             font.family: layoutProps.nextFontFamily ? layoutProps.nextFontFamily : "Bebas Neue"
             font.pixelSize: layoutProps.nextFontSize ? layoutProps.nextFontSize : 60
@@ -383,8 +341,7 @@ Rectangle {
             lineHeight: 1.0
             lineHeightMode: Text.ProportionalHeight
             renderType: root.textRenderType
-            renderTypeQuality: Text.HighRenderTypeQuality
-            visible: root.renderText && root.nextSlideText !== "" && layoutProps.hasNextText === true
+            renderTypeQuality: root.textRenderQuality
         }
         
         // Render Timers directly in layoutContainer so zOrder interleaves with text/images
@@ -405,6 +362,7 @@ Rectangle {
                 
                 Connections {
                     target: AppContext.timerManager
+                    enabled: root.visible && root.renderTimers
                     function onTimerTicked() {
                         text = AppContext.timerManager.getTimerString(timerData.timerId)
                     }
@@ -426,19 +384,20 @@ Rectangle {
                 lineHeight: 1.0
                 lineHeightMode: Text.ProportionalHeight
                 renderType: root.textRenderType
-                renderTypeQuality: Text.HighRenderTypeQuality
+                renderTypeQuality: root.textRenderQuality
             }
         }
         
         // Render Custom Elements directly in layoutContainer so zOrder interleaves with text/images
         Repeater {
-            model: (root.renderText && layoutProps && layoutProps.customElements) ? layoutProps.customElements : []
+            model: (root.renderText && root.renderCustomElements && layoutProps && layoutProps.customElements) ? layoutProps.customElements : []
             
             delegate: Item {
+                id: customElementDelegate
                 property var elementData: modelData
                 readonly property string elementType: (elementData && elementData.elementId) ? elementData.elementId.split("_")[0] : ""
                 
-                visible: root.renderText
+                visible: root.renderText && root.renderCustomElements
                 z: (elementData && elementData.zOrder !== undefined) ? elementData.zOrder : 11
                 x: (elementData && elementData.bounds) ? elementData.bounds.x : 0
                 y: (elementData && elementData.bounds) ? elementData.bounds.y : 0
@@ -447,67 +406,9 @@ Rectangle {
                 
                 Loader {
                     anchors.fill: parent
-                    sourceComponent: elementType === "Minimap" ? minimapComponent : textComponent
-                }
-                
-                Component {
-                    id: textComponent
-                    Text {
-                        anchors.fill: parent
-                        text: {
-                            let de = AppContext.displayEngine
-                            if (!de) return ""
-                            let type = elementType
-                            if (type === "SlideCount") return de.totalSlideCount === 0 ? "" : (de.currentSlideNumber + " / " + de.totalSlideCount)
-                            if (type === "GroupSlideCount") return de.totalGroupSlideCount === 0 ? "" : (de.currentGroupSlideIndex + " / " + de.totalGroupSlideCount)
-                            if (type === "ComponentName") return de.currentComponentGroupName
-                            if (type === "NextComponentName") return de.nextComponentGroupName
-                            if (type === "ShowProgress") return AppContext.showModel ? AppContext.showModel.showProgressText : ""
-                            return ""
-                        }
-                        
-                        color: elementData.fontColor ? elementData.fontColor : "#ffffff"
-                        font.family: elementData.fontFamily ? elementData.fontFamily : "Bebas Neue"
-                        font.pixelSize: elementData.fontSize ? elementData.fontSize : 60
-                        font.bold: elementData.isBold ? true : false
-                        font.italic: elementData.isItalic ? true : false
-                        font.capitalization: elementData.allCaps ? Font.AllUppercase : Font.MixedCase
-                        
-                        horizontalAlignment: root.getHAlign(elementData.alignment)
-                        verticalAlignment: root.getVAlign(elementData.alignment)
-                        wrapMode: Text.WordWrap
-                        textFormat: (elementType === "ShowProgress") ? Text.RichText : Text.PlainText
-                        lineHeight: 1.0
-                        lineHeightMode: Text.ProportionalHeight
-                        renderType: root.textRenderType
-                        renderTypeQuality: Text.HighRenderTypeQuality
-                    }
-                }
-                
-                Component {
-                    id: minimapComponent
-                    Row {
-                        anchors.fill: parent
-                        spacing: 4
-                        
-                        Repeater {
-                            model: AppContext.displayEngine ? AppContext.displayEngine.minimapData : []
-                            delegate: Rectangle {
-                                width: (parent.width - ((AppContext.displayEngine.minimapData.length - 1) * parent.spacing)) / Math.max(1, AppContext.displayEngine.minimapData.length)
-                                height: parent.height
-                                
-                                color: {
-                                    let name = modelData.type || "";
-                                    return AppContext.getComponentColor(name, "#2d2d2d");
-                                }
-                                
-                                border.color: "white"
-                                border.width: modelData.isActive ? 2 : 0
-                                opacity: modelData.isActive ? 1.0 : 0.6
-                                radius: 2
-                            }
-                        }
-                    }
+                    property var elementData: customElementDelegate.elementData
+                    property string elementType: customElementDelegate.elementType
+                    sourceComponent: customElementDelegate.elementType === "Minimap" ? minimapComponent : textComponent
                 }
             }
         }
@@ -517,15 +418,156 @@ Rectangle {
             enabled: root.quickEditEnabled
             z: -1 // Behind the TextEdit
             onClicked: {
-                textEditItem.forceActiveFocus()
+                if (textEditLoader.item) {
+                    textEditLoader.item.forceActiveFocus()
+                }
+            }
+        }
+    }
+
+    Component {
+        id: roundedClipComponent
+        ShaderEffect {
+            anchors.fill: parent
+            property variant source: slideImageItem
+            property vector2d itemSize: Qt.vector2d(Math.max(1, slideImageBox.width), Math.max(1, slideImageBox.height))
+            property real cornerRadius: slideImageBox.cornerRadius
+            fragmentShader: "qrc:/fohmedia/shaders/rounded_clip.frag.qsb"
+            visible: slideImageItem.status === Image.Ready || (slideImageItem.status === Image.Loading && slideImageItem.hasLoadedFrame)
+        }
+    }
+
+    Component {
+        id: textEditComponent
+        TextEdit {
+            id: textEditItem
+            text: root.slideText
+            color: layoutProps.fontColor ? layoutProps.fontColor : "#ffffff"
+            font.family: layoutProps.fontFamily ? layoutProps.fontFamily : "Bebas Neue"
+            font.pixelSize: layoutProps.fontSize ? layoutProps.fontSize : 90
+            font.bold: layoutProps.isBold ? true : false
+            font.italic: layoutProps.isItalic ? true : false
+            font.capitalization: layoutProps.allCaps ? Font.AllUppercase : Font.MixedCase
+
+            horizontalAlignment: root.getHAlign(layoutProps.alignment)
+            verticalAlignment: root.getVAlign(layoutProps.alignment)
+            wrapMode: TextEdit.WordWrap
+            textFormat: TextEdit.PlainText
+            renderType: root.textRenderType
+            readOnly: false
+            selectByMouse: true
+            cursorVisible: activeFocus
+
+            onVisibleChanged: {
+                if (!visible && focus) {
+                    focus = false
+                }
+            }
+
+            cursorDelegate: Component {
+                Rectangle {
+                    // Compensate for the massive scale-down so the cursor is always at least ~2 physical pixels wide
+                    width: Math.max(2, 2 * (layoutContainer.width / Math.max(1, root.width)))
+                    color: layoutProps.fontColor ? layoutProps.fontColor : "#ffffff"
+                    visible: textEditItem.cursorVisible
+                }
+            }
+
+            onTextChanged: {
+                if (root.quickEditEnabled && activeFocus) {
+                    root.textEditFinished(text)
+                }
+            }
+
+            onActiveFocusChanged: {
+                if (activeFocus && root.quickEditEnabled) {
+                    root.editingStarted()
+                }
+            }
+
+            Keys.onEscapePressed: (event) => {
+                textEditItem.focus = false
+                root.exitTextEditRequested()
+                event.accepted = true
+            }
+        }
+    }
+
+    Component {
+        id: textComponent
+        Text {
+            anchors.fill: parent
+            readonly property var elData: parent ? parent.elementData : null
+            readonly property string elType: parent ? parent.elementType : ""
+            text: {
+                let de = AppContext.displayEngine
+                if (!de) return ""
+                let type = elType
+                if (type === "SlideCount") return de.totalSlideCount === 0 ? "" : (de.currentSlideNumber + " / " + de.totalSlideCount)
+                if (type === "GroupSlideCount") return de.totalGroupSlideCount === 0 ? "" : (de.currentGroupSlideIndex + " / " + de.totalGroupSlideCount)
+                if (type === "ComponentName") return de.currentComponentGroupName
+                if (type === "NextComponentName") return de.nextComponentGroupName
+                if (type === "ShowProgress") return AppContext.showModel ? AppContext.showModel.showProgressText : ""
+                return ""
+            }
+
+            color: (elData && elData.fontColor) ? elData.fontColor : "#ffffff"
+            font.family: (elData && elData.fontFamily) ? elData.fontFamily : "Bebas Neue"
+            font.pixelSize: (elData && elData.fontSize) ? elData.fontSize : 60
+            font.bold: (elData && elData.isBold) ? true : false
+            font.italic: (elData && elData.isItalic) ? true : false
+            font.capitalization: (elData && elData.allCaps) ? Font.AllUppercase : Font.MixedCase
+
+            horizontalAlignment: root.getHAlign(elData ? elData.alignment : 0)
+            verticalAlignment: root.getVAlign(elData ? elData.alignment : 0)
+            wrapMode: Text.WordWrap
+            textFormat: (elType === "ShowProgress") ? Text.RichText : Text.PlainText
+            lineHeight: 1.0
+            lineHeightMode: Text.ProportionalHeight
+            renderType: root.textRenderType
+            renderTypeQuality: root.textRenderQuality
+        }
+    }
+
+    Component {
+        id: minimapComponent
+        Row {
+            anchors.fill: parent
+            spacing: 4
+
+            Repeater {
+                id: minimapRepeater
+                model: AppContext.displayEngine ? AppContext.displayEngine.minimapTypes : []
+                delegate: Rectangle {
+                    readonly property bool isActive: Boolean(AppContext.displayEngine) && (index === AppContext.displayEngine.currentSlideNumber - 1)
+                    width: (parent.width - ((minimapRepeater.count - 1) * parent.spacing)) / Math.max(1, minimapRepeater.count)
+                    height: parent.height
+
+                    color: AppContext.getComponentColor(modelData || "", "#2d2d2d")
+                    border.color: "white"
+                    border.width: isActive ? 2 : 0
+                    opacity: isActive ? 1.0 : 0.6
+                    radius: 2
+                }
             }
         }
     }
     
     function forceTextEditFocus(moveCursorToEnd) {
-        textEditItem.forceActiveFocus()
-        if (moveCursorToEnd === true) {
-            textEditItem.cursorPosition = textEditItem.text.length
+        if (textEditLoader.item) {
+            textEditLoader.item.forceActiveFocus()
+            if (moveCursorToEnd === true) {
+                textEditLoader.item.cursorPosition = textEditLoader.item.text.length
+            }
+        } else if (root.quickEditEnabled) {
+            Qt.callLater(function() {
+                if (textEditLoader.item) {
+                    textEditLoader.item.forceActiveFocus()
+                    if (moveCursorToEnd === true) {
+                        textEditLoader.item.cursorPosition = textEditLoader.item.text.length
+                    }
+                }
+            })
         }
     }
 }

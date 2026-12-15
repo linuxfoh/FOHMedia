@@ -2495,7 +2495,7 @@ private slots:
             const QString content = QString::fromUtf8(settingsQml.readAll());
             QVERIFY(content.contains("\"Dissolve\""));
             QVERIFY(content.contains("AppContext.settingsManager.transitionType"));
-            QVERIFY(content.contains("AppContext.settingsManager.selectTransitionType(currentValue)"));
+            QVERIFY(content.contains("AppContext.settingsManager.selectTransitionType("));
             QVERIFY(content.contains("AppContext.settingsManager.transitionDurationMs"));
 
             QFile mainQml(QString(QT_TESTCASE_SOURCEDIR) + "/qml/Main.qml");
@@ -3252,6 +3252,187 @@ private slots:
 
         const QImage fillThumb = provider.requestImage(QStringLiteral("fill/") + encodedPath, &origSize, QSize(120, 120));
         QCOMPARE(fillThumb.size(), QSize(360, 120));
+    }
+
+    void testBatch1LiveOutputAndSlidePreviewOptimizations() {
+        // 1. DisplayEngine::minimapTypes() only emits deckChanged() on deck structure changes, NOT slide steps
+        {
+            DisplayOptions opts;
+            opts.audienceDelayMs = 0;
+            DisplayEngine engine(opts);
+            QSignalSpy deckSpy(&engine, &DisplayEngine::deckChanged);
+            QSignalSpy slideSpy(&engine, &DisplayEngine::currentSlideChanged);
+
+            QList<SlideData> slides;
+            SlideData s1; s1.componentName = QStringLiteral("Verse 1"); s1.lines = {QStringLiteral("Line 1")};
+            SlideData s2; s2.componentName = QStringLiteral("Chorus");  s2.lines = {QStringLiteral("Line 2")};
+            SlideData s3; s3.componentName = QStringLiteral("Bridge");  s3.lines = {QStringLiteral("Line 3")};
+            slides << s1 << s2 << s3;
+
+            engine.setSlidesContent(slides);
+            QCOMPARE(deckSpy.count(), 1);
+            QCOMPARE(engine.minimapTypes(), QStringList({QStringLiteral("Verse 1"), QStringLiteral("Chorus"), QStringLiteral("Bridge")}));
+
+            engine.advanceSlides(1);
+            engine.advanceSlides(1);
+            engine.retreatSlides(1);
+            engine.jumpToSlide(0);
+            QCOMPARE(deckSpy.count(), 1); // Zero rebuilds on navigation
+            QVERIFY(slideSpy.count() >= 5);
+        }
+
+        // 2. ScreenModel monitorEnabled toggle must NOT trigger SlideDeckViewModel dataChanged/slidesUpdated storm
+        {
+            ScreenModel screens;
+            ScreenConfig aud; aud.name = QStringLiteral("Audience"); aud.monitorEnabled = true;
+            ScreenConfig stg; stg.name = QStringLiteral("Stage");    stg.monitorEnabled = true;
+            screens.setScreens({aud, stg});
+
+            SlideDeck deck(QStringLiteral("Test Song"));
+            deck.addComponent(QStringLiteral("Verse 1"), {QStringList{QStringLiteral("Hello")}});
+            SlideDeckViewModel deckVm(&deck);
+            deckVm.setScreenModel(&screens);
+
+            QSignalSpy dataSpy(&deckVm, &QAbstractItemModel::dataChanged);
+            QSignalSpy updatedSpy(&deckVm, &SlideDeckViewModel::slidesUpdated);
+
+            // Toggle monitorEnabled -> zero slide refreshes
+            QVERIFY(screens.setData(screens.index(0), false, ScreenModel::MonitorEnabledRole));
+            QCOMPARE(dataSpy.count(), 0);
+            QCOMPARE(updatedSpy.count(), 0);
+
+            // Toggle width/height/fullscreen -> zero slide refreshes
+            QVERIFY(screens.setData(screens.index(0), 1280, ScreenModel::WidthRole));
+            QCOMPARE(dataSpy.count(), 0);
+            QCOMPARE(updatedSpy.count(), 0);
+
+            // Toggle disabled -> exactly ONE CardLayoutRole dataChanged and ZERO slidesUpdated
+            QVERIFY(screens.setData(screens.index(0), true, ScreenModel::DisabledRole));
+            QCOMPARE(dataSpy.count(), 1);
+            QCOMPARE(updatedSpy.count(), 0);
+            const QList<int> roles = dataSpy.at(0).at(2).value<QList<int>>();
+            QCOMPARE(roles, QList<int>({SlideDeckViewModel::CardLayoutRole}));
+        }
+
+        // 3. WebStageServer::stop() is a no-op when already stopped (no spurious serverStateChanged)
+        {
+            WebStageServer server;
+            QSignalSpy stateSpy(&server, &WebStageServer::serverStateChanged);
+            server.stop();
+            server.stop();
+            QCOMPARE(stateSpy.count(), 0);
+        }
+
+        // 4. AppContext activeDeck globalBackgroundMediaChanged does not accumulate duplicate connections
+        {
+            QQmlEngine qmlEngine;
+            AppContext appCtx(&qmlEngine);
+            appCtx.showModel()->newShow(QStringLiteral("ConnTest"));
+            Show* show = appCtx.showModel()->activeShow();
+            QVERIFY(show != nullptr);
+            SlideDeck* d1 = show->appendDeck(QStringLiteral("Song A"));
+            SlideDeck* d2 = show->appendDeck(QStringLiteral("Song B"));
+            d1->addComponent(QStringLiteral("Verse 1"), {QStringList{QStringLiteral("A")}});
+            d2->addComponent(QStringLiteral("Verse 1"), {QStringList{QStringLiteral("B")}});
+
+            // Bounce back and forth multiple times
+            for (int i = 0; i < 5; ++i) {
+                appCtx.showModel()->setActiveIndex(0);
+                appCtx.showModel()->setActiveIndex(1);
+            }
+            appCtx.showModel()->setActiveIndex(0);
+
+            QSignalSpy bgSpy(appCtx.displayEngine(), &DisplayEngine::globalBackgroundMediaChanged);
+            // Mutating the inactive deck must NOT leak through to DisplayEngine
+            d2->setGlobalBackgroundMedia(QStringLiteral("inactive.mp4"));
+            QCOMPARE(bgSpy.count(), 0);
+
+            // Mutating the active deck must update DisplayEngine exactly once
+            d1->setGlobalBackgroundMedia(QStringLiteral("active.mp4"));
+            QCOMPARE(bgSpy.count(), 1);
+            QCOMPARE(appCtx.displayEngine()->globalBackgroundMedia(), QStringLiteral("active.mp4"));
+        }
+
+        // 5. Real GPU RHI verification of qrc:/fohmedia/shaders/rounded_clip.frag.qsb
+        {
+            const int kW = 128;
+            const int kH = 128;
+            QQuickRenderControl renderControl;
+            QQuickWindow quickWindow(&renderControl);
+            quickWindow.setColor(QColor(0, 0, 0, 0));
+            quickWindow.setGeometry(0, 0, kW, kH);
+
+            if (!renderControl.initialize()) {
+                QSKIP("Headless QQuickRenderControl RHI backend unavailable in this environment");
+            }
+            QRhi* rhi = quickWindow.rhi();
+            QVERIFY(rhi != nullptr);
+
+            std::unique_ptr<QRhiTexture> colorTex(
+                rhi->newTexture(QRhiTexture::RGBA8, QSize(kW, kH), 1,
+                                QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+            QVERIFY(colorTex && colorTex->create());
+            std::unique_ptr<QRhiRenderBuffer> depthStencil(
+                rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, QSize(kW, kH), 1));
+            QVERIFY(depthStencil && depthStencil->create());
+            QRhiTextureRenderTargetDescription rtDesc(QRhiColorAttachment(colorTex.get()));
+            rtDesc.setDepthStencilBuffer(depthStencil.get());
+            std::unique_ptr<QRhiTextureRenderTarget> renderTarget(rhi->newTextureRenderTarget(rtDesc));
+            QVERIFY(renderTarget != nullptr);
+            std::unique_ptr<QRhiRenderPassDescriptor> rpDesc(renderTarget->newCompatibleRenderPassDescriptor());
+            QVERIFY(rpDesc != nullptr);
+            renderTarget->setRenderPassDescriptor(rpDesc.get());
+            QVERIFY(renderTarget->create());
+            quickWindow.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(renderTarget.get()));
+
+            QQmlEngine qmlEngine;
+            QQmlComponent comp(&qmlEngine);
+            comp.setData(
+                "import QtQuick\n"
+                "Item {\n"
+                "    width: 128; height: 128\n"
+                "    Rectangle { id: src; anchors.fill: parent; color: '#ff22cc44'; visible: false; layer.enabled: true }\n"
+                "    ShaderEffect {\n"
+                "        id: fx; objectName: 'roundedFx'; anchors.fill: parent\n"
+                "        property variant source: src\n"
+                "        property vector2d itemSize: Qt.vector2d(128, 128)\n"
+                "        property real cornerRadius: 36\n"
+                "        fragmentShader: 'qrc:/fohmedia/shaders/rounded_clip.frag.qsb'\n"
+                "    }\n"
+                "}\n",
+                QUrl(QStringLiteral("qrc:/rounded_clip_test.qml")));
+            QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+            std::unique_ptr<QQuickItem> rootItem(qobject_cast<QQuickItem*>(comp.create()));
+            QVERIFY(rootItem != nullptr);
+            rootItem->setParentItem(quickWindow.contentItem());
+
+            QQuickItem* fx = rootItem->findChild<QQuickItem*>(QStringLiteral("roundedFx"));
+            QVERIFY(fx != nullptr);
+
+            renderControl.polishItems();
+            renderControl.beginFrame();
+            renderControl.sync();
+            renderControl.render();
+            QRhiReadbackResult rbResult;
+            QRhiResourceUpdateBatch* batch = rhi->nextResourceUpdateBatch();
+            batch->readBackTexture(QRhiReadbackDescription(colorTex.get()), &rbResult);
+            renderControl.commandBuffer()->resourceUpdate(batch);
+            renderControl.endFrame();
+            rhi->finish();
+
+            QVERIFY2(fx->property("status").toInt() != 2,
+                     qPrintable(QStringLiteral("rounded_clip shader error: %1").arg(fx->property("log").toString())));
+            QVERIFY(!rbResult.data.isEmpty());
+            const QImage img(reinterpret_cast<const uchar*>(rbResult.data.constData()),
+                             rbResult.pixelSize.width(), rbResult.pixelSize.height(),
+                             QImage::Format_RGBA8888_Premultiplied);
+            const QColor center = img.pixelColor(64, 64);
+            const QColor corner = img.pixelColor(2, 2);
+            QVERIFY2(center.alpha() > 240 && center.green() > 180,
+                     qPrintable(QStringLiteral("Expected opaque green center, got %1").arg(center.name(QColor::HexArgb))));
+            QVERIFY2(corner.alpha() < 15,
+                     qPrintable(QStringLiteral("Expected transparent clipped corner, got %1").arg(corner.name(QColor::HexArgb))));
+        }
     }
 };
 

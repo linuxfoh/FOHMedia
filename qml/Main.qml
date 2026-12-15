@@ -249,26 +249,37 @@ ApplicationWindow {
         }
     }
 
-    Image {
-        id: splashImage
-        source: "qrc:/fohmedia/images/splash.png" // Loads the image we added to the QRC file
+    Loader {
+        id: splashLoader
         anchors.fill: parent
-        fillMode: Image.PreserveAspectFit
-        visible: !AppContext.settingsManager.disableSplash
         z: 99999 // Force it over everything
-        // Fade out animation
-        NumberAnimation on opacity {
-            id: fadeOut
-            to: 0
-            duration: 500
-            running: false
-            onFinished: splashImage.visible = false
+        active: false
+        Component.onCompleted: {
+            if (!AppContext.settingsManager.disableSplash) {
+                active = true
+            }
         }
-        // Start the fade out after 2 seconds
-        Timer {
-            interval: 2000
-            running: true
-            onTriggered: fadeOut.start()
+        sourceComponent: Component {
+            Image {
+                id: splashImage
+                anchors.fill: parent
+                source: "qrc:/fohmedia/images/splash.png" // Loads the image we added to the QRC file
+                fillMode: Image.PreserveAspectFit
+                // Fade out animation
+                NumberAnimation on opacity {
+                    id: fadeOut
+                    to: 0
+                    duration: 500
+                    running: false
+                    onFinished: splashLoader.active = false
+                }
+                // Start the fade out after 2 seconds
+                Timer {
+                    interval: 2000
+                    running: true
+                    onTriggered: fadeOut.start()
+                }
+            }
         }
     }
 

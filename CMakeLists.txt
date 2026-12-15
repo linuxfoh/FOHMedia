@@ -299,6 +299,7 @@ qt6_add_shaders(FOHMedia "fohmedia_shaders"
     PREFIX "/fohmedia"
     FILES
         shaders/cross_dissolve.frag
+        shaders/rounded_clip.frag
 )
 
 # Copy the resource files after compilation
@@ -386,6 +387,7 @@ qt6_add_shaders(FOHMedia_GUITest "fohmedia_test_shaders"
     PREFIX "/fohmedia"
     FILES
         shaders/cross_dissolve.frag
+        shaders/rounded_clip.frag
 )
 add_test(NAME GUITests COMMAND FOHMedia_GUITest)
 
