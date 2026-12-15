@@ -18,7 +18,7 @@ class LayoutEditorViewModel : public QAbstractListModel {
     // Active layout metadata
     Q_PROPERTY(QString layoutName READ layoutName NOTIFY layoutNameChanged)
     Q_PROPERTY(QString targetScreen READ targetScreen WRITE setTargetScreen NOTIFY targetScreenChanged)
-    Q_PROPERTY(bool hasActiveLayout READ hasActiveLayout NOTIFY activeLayoutChanged)
+    Q_PROPERTY(bool hasActiveLayout READ hasActiveLayout NOTIFY hasActiveLayoutChanged)
 
     // Selection & unified element proxies (split notify signals avoid font-list scans on pixel nudges)
     Q_PROPERTY(QString selectedElementId READ selectedElementId WRITE setSelectedElementId NOTIFY selectedElementIdChanged)
@@ -28,7 +28,7 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(int selectedZOrder READ selectedZOrder NOTIFY selectedMetaChanged)
 
     Q_PROPERTY(QRect selectedBounds READ selectedBounds WRITE setSelectedBounds NOTIFY selectedBoundsChanged)
-    Q_PROPERTY(QString selectedFontFamily READ selectedFontFamily WRITE setSelectedFontFamily NOTIFY selectedStyleChanged)
+    Q_PROPERTY(QString selectedFontFamily READ selectedFontFamily WRITE setSelectedFontFamily NOTIFY selectedFontFamilyChanged)
     Q_PROPERTY(int selectedFontSize READ selectedFontSize WRITE setSelectedFontSize NOTIFY selectedStyleChanged)
     Q_PROPERTY(QColor selectedFontColor READ selectedFontColor WRITE setSelectedFontColor NOTIFY selectedStyleChanged)
     Q_PROPERTY(bool selectedIsBold READ selectedIsBold WRITE setSelectedIsBold NOTIFY selectedStyleChanged)
@@ -251,12 +251,14 @@ public:
 
 signals:
     void activeLayoutChanged();
+    void hasActiveLayoutChanged();
     void layoutNameChanged();
     void targetScreenChanged();
     void layoutSaved(const QString& layoutName);
     void layoutsListChanged();
     void selectedElementIdChanged();
     void selectedBoundsChanged();
+    void selectedFontFamilyChanged();
     void selectedStyleChanged();
     void selectedMetaChanged();
     void timersChanged();

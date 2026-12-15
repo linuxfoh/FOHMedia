@@ -16,6 +16,7 @@
 #include "../inc/Library.h"
 #include "../inc/LyricsEditorViewModel.h"
 #include "../inc/LyricsSyntaxHighlighter.h"
+#include "../inc/LayoutEditorViewModel.h"
 #include <QTextDocument>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -3663,6 +3664,196 @@ private slots:
             QVERIFY(tcContent.contains("id: editStateLoader"));
             QVERIFY(tcContent.contains("signal deleteRequested("));
             QVERIFY(!tcContent.contains("id: deleteDialog"));
+        }
+    }
+
+    void testBatch4EditorsAndTabSwitchOptimizations() {
+        // 1. AppContext::allFontFamilies() caches a non-empty font list
+        {
+            AppContext ctx(nullptr);
+            const QStringList fonts1 = ctx.allFontFamilies();
+            const QStringList fonts2 = ctx.allFontFamilies();
+            QVERIFY(!fonts1.isEmpty());
+            QCOMPARE(fonts1, fonts2);
+        }
+
+        // 2. LayoutEditorViewModel: hasActiveLayoutChanged & selectedFontFamilyChanged stay silent on bounds/style edits
+        {
+            LayoutEditorViewModel vm;
+            vm.createNewLayout(QStringLiteral("Batch4TestLayout"), QStringLiteral("Audience"));
+            QVERIFY(vm.hasActiveLayout());
+
+            QSignalSpy hasActiveSpy(&vm, &LayoutEditorViewModel::hasActiveLayoutChanged);
+            QSignalSpy fontFamilySpy(&vm, &LayoutEditorViewModel::selectedFontFamilyChanged);
+            QSignalSpy styleSpy(&vm, &LayoutEditorViewModel::selectedStyleChanged);
+
+            vm.setSelectedElementId(QStringLiteral("mainText"));
+            fontFamilySpy.clear();
+            styleSpy.clear();
+            hasActiveSpy.clear();
+
+            // Pixel drag / font-size / bold edits must NOT emit hasActiveLayoutChanged or selectedFontFamilyChanged
+            vm.setTextBounds(QRect(120, 140, 1600, 700));
+            vm.setSelectedFontSize(72);
+            vm.setSelectedIsBold(true);
+            QCOMPARE(hasActiveSpy.count(), 0);
+            QCOMPARE(fontFamilySpy.count(), 0);
+            QVERIFY(styleSpy.count() >= 2);
+
+            // Actual font family change MUST emit selectedFontFamilyChanged
+            vm.setSelectedFontFamily(QStringLiteral("Monospace"));
+            QCOMPARE(fontFamilySpy.count(), 1);
+            QCOMPARE(hasActiveSpy.count(), 0);
+
+            // Cleanup created test layout
+            vm.removeActiveLayout();
+        }
+
+        // 3. LyricsEditorViewModel: native C++ filteredLibraryModel
+        {
+            LyricsEditorViewModel lvm;
+            lvm.newDeck();
+            lvm.setCurrentTitle(QStringLiteral("Batch4AmazingGrace"));
+            lvm.setRawLyricsText(QStringLiteral("[Verse 1]\nAmazing grace how sweet the sound\n\n[Chorus]\nI once was lost\n"));
+            lvm.saveDeck(true);
+            lvm.newImageDeck(QStringLiteral("Batch4ImageSlides"));
+            lvm.saveDeck(false);
+            lvm.refreshLibrary();
+
+            auto* filtered = qobject_cast<QAbstractItemModel*>(lvm.filteredLibraryModel());
+            QVERIFY(filtered != nullptr);
+            const int totalCount = filtered->rowCount();
+            QVERIFY(totalCount >= 2);
+
+            lvm.setLibrarySearchQuery(QStringLiteral("Batch4Amazing"));
+            QCOMPARE(filtered->rowCount(), 1);
+            QVERIFY(lvm.filteredLibraryFilenameAt(0).contains(QStringLiteral("Batch4AmazingGrace")));
+
+            lvm.setLibraryTypeFilter(QStringLiteral("images"));
+            QCOMPARE(filtered->rowCount(), 0);
+
+            lvm.setLibrarySearchQuery(QStringLiteral("Batch4Image"));
+            QCOMPARE(filtered->rowCount(), 1);
+            QVERIFY(lvm.filteredLibraryFilenameAt(0).contains(QStringLiteral("Batch4ImageSlides")));
+
+            lvm.setLibrarySearchQuery(QString());
+            lvm.setLibraryTypeFilter(QStringLiteral("all"));
+            QCOMPARE(filtered->rowCount(), totalCount);
+        }
+
+        // 4. SlideDeckViewModel: O(N) toSlideDataList() grouping + debounced setSlideText() flush
+        {
+            SlideDeck deck;
+            deck.setName(QStringLiteral("Batch4Song"));
+            SlideData v1; v1.lines = { QStringLiteral("Line A") };
+            SlideData v2; v2.lines = { QStringLiteral("Line B") };
+            SlideData c1; c1.lines = { QStringLiteral("Chorus 1") };
+            deck.addComponent(QStringLiteral("Verse 1"), { v1, v2 });
+            deck.addComponent(QStringLiteral("Chorus"), { c1 });
+            Arrangement* arr = deck.appendArrangement(QStringLiteral("Default"));
+            QVERIFY(arr != nullptr);
+            arr->setSequence({ QStringLiteral("Verse 1"), QStringLiteral("Chorus"), QStringLiteral("Chorus") });
+            deck.setActiveArrangement(QStringLiteral("Default"));
+
+            SlideDeckViewModel sdvm;
+            sdvm.setDeck(&deck);
+            QCOMPARE(sdvm.rowCount(), 4);
+
+            const QList<SlideData> previewList = sdvm.toSlideDataList();
+            QCOMPARE(previewList.size(), 4);
+            QCOMPARE(previewList[0].groupSlideCount, 2);
+            QCOMPARE(previewList[0].groupSlideIndex, 0);
+            QCOMPARE(previewList[1].groupSlideCount, 2);
+            QCOMPARE(previewList[1].groupSlideIndex, 1);
+            QCOMPARE(previewList[2].groupSlideCount, 1);
+            QCOMPARE(previewList[3].groupSlideCount, 1);
+
+            // Debounced setSlideText: rapid edits coalesce slidesUpdated() until flush / saveAllEdits()
+            QSignalSpy updatedSpy(&sdvm, &SlideDeckViewModel::slidesUpdated);
+            QSignalSpy dataSpy(&sdvm, &QAbstractItemModel::dataChanged);
+            sdvm.setSlideText(0, QStringLiteral("Edited A1"));
+            sdvm.setSlideText(0, QStringLiteral("Edited A2"));
+            sdvm.setSlideText(0, QStringLiteral("Edited A2")); // no-op must not emit dataChanged
+            QCOMPARE(updatedSpy.count(), 0); // debounced
+            QCOMPARE(dataSpy.count(), 2);    // only 2 actual changes (slide 0 has no predecessor)
+            sdvm.saveAllEdits();
+            QCOMPARE(updatedSpy.count(), 1);
+            QCOMPARE(deck.components().value(QStringLiteral("Verse 1")).first().lines.join('\n'), QStringLiteral("Edited A2"));
+        }
+
+        // 5. ShowViewModel: targeted single-row active notification & cached getShowsWithDecks()
+        {
+            ShowViewModel svm(nullptr);
+            svm.newShow(QStringLiteral("Batch4Show"));
+            SlideDeck* d1 = new SlideDeck();
+            d1->setName(QStringLiteral("DeckOne"));
+            SlideDeck* d2 = new SlideDeck();
+            d2->setName(QStringLiteral("DeckTwo"));
+            SlideDeck* d3 = new SlideDeck();
+            d3->setName(QStringLiteral("DeckThree"));
+            Show* show = svm.activeShow();
+            QVERIFY(show != nullptr);
+            show->addDeck(d1);
+            show->addDeck(d2);
+            show->addDeck(d3);
+
+            QSignalSpy showDataSpy(show, &QAbstractItemModel::dataChanged);
+            svm.setActiveIndex(1);
+            // Switching active from 0 -> 1 emits targeted single-row dataChanged (topLeft == bottomRight)
+            QVERIFY(showDataSpy.count() >= 1);
+            for (const QList<QVariant>& args : showDataSpy) {
+                QModelIndex topLeft = args[0].toModelIndex();
+                QModelIndex bottomRight = args[1].toModelIndex();
+                QCOMPARE(topLeft.row(), bottomRight.row());
+            }
+
+            const QVariantList cached1 = svm.getShowsWithDecks();
+            const QVariantList cached2 = svm.getShowsWithDecks();
+            QCOMPARE(cached1.size(), cached2.size());
+        }
+
+        // 6. VirtualDisplayOutput: demand-driven single-shot timer stops at rest
+        {
+            QQmlEngine engine;
+            VirtualDisplayOutput vdo(&engine, QStringLiteral("Batch4Virtual"), 320, 180, false);
+            QVERIFY(!vdo.isFrameTimerActive());
+        }
+
+        // 7. QML structural hygiene checks for Batch 4
+        {
+            QFile btnFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/FohIconButton.qml");
+            QVERIFY(btnFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString btnContent = QString::fromUtf8(btnFile.readAll());
+            QVERIFY(btnContent.contains("ToolTip.visible:"));
+            QVERIFY(!btnContent.contains("FohToolTip"));
+            QVERIFY(!btnContent.contains("ToolTip.text: (control.hovered"));
+
+            QFile mainFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/Main.qml");
+            QVERIFY(mainFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString mainContent = QString::fromUtf8(mainFile.readAll());
+            QVERIFY(mainContent.contains("palette.toolTipBase: \"#1e1e1e\""));
+            QVERIFY(mainContent.contains("sharedToolTipBackground"));
+
+            QFile leFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LayoutEditorView.qml");
+            QVERIFY(leFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString leContent = QString::fromUtf8(leFile.readAll());
+            QVERIFY(leContent.contains("AppContext.allFontFamilies"));
+            QVERIFY(leContent.contains("AppContext.layoutEditorModel.refreshLayouts()"));
+            QVERIFY(!leContent.contains("Qt.fontFamilies()"));
+
+            QFile lyrFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LyricsEditorView.qml");
+            QVERIFY(lyrFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString lyrContent = QString::fromUtf8(lyrFile.readAll());
+            QVERIFY(lyrContent.contains("AppContext.lyricsModel.filteredLibraryModel"));
+            QVERIFY(lyrContent.contains("id: rawLyricsSyncTimer"));
+
+            QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/ServicesView.qml");
+            QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString svContent = QString::fromUtf8(svFile.readAll());
+            QVERIFY(svContent.contains("id: arrangementEditorLoader"));
+            QVERIFY(svContent.contains("id: newServiceDialogLoader"));
+            QVERIFY(svContent.contains("id: loadServiceDialogLoader"));
+            QVERIFY(svContent.contains("id: loadLyricsDialogLoader"));
         }
     }
 };

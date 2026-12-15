@@ -70,6 +70,7 @@ public:
     void stop();
 
     bool isRunning() const { return m_running; }
+    bool isFrameTimerActive() const { return m_frameTimer && m_frameTimer->isActive(); }
     QString screenName() const { return m_screenName; }
     int width() const { return m_width; }
     int height() const { return m_height; }

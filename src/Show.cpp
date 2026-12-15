@@ -69,6 +69,13 @@ void Show::notifyActiveChanged() {
     }
 }
 
+void Show::notifyDeckActiveChanged(int deckIndex) {
+    if (deckIndex >= 0 && deckIndex < m_decks.size()) {
+        const QModelIndex idx = index(deckIndex, 0);
+        emit dataChanged(idx, idx, {IsActiveRole});
+    }
+}
+
 // ─── Name ───────────────────────────────────────────────────────────────────
 
 void Show::setName(const QString& name) {

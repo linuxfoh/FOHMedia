@@ -111,6 +111,7 @@ private slots:
     void onComponentInserted(int index, const QString& name);
     void onComponentRemoved(int index, const QString& name);
     void onComponentMoved(int fromIndex, int toIndex);
+    void performFlushAndNotify();
     void performSaveDeck();
 
 private:
@@ -125,6 +126,8 @@ private:
     bool m_isFlushing = false;
     bool m_isDeckSwitching = false;
     int m_selectedSlideIndex = 0;
+    QTimer* m_flushTimer = nullptr;
+    int m_pendingFlushSlideIndex = -1;
     QTimer* m_saveTimer = nullptr;
     ScreenModel* m_screenModel = nullptr;
 };

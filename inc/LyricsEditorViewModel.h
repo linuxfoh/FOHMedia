@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQuickTextDocument>
+#include <QSortFilterProxyModel>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
@@ -46,11 +47,62 @@ private:
     QList<Item> m_items;
 };
 
+class LibraryDeckListModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        TitleRole = Qt::UserRole + 1,
+        FilenameRole,
+        BaseFilenameRole,
+        IsImageDeckRole
+    };
+
+    struct Entry {
+        QString title;
+        QString filename;
+        QString baseFilename;
+        bool isImageDeck = false;
+    };
+
+    explicit LibraryDeckListModel(QObject* parent = nullptr);
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    void setEntries(QList<Entry> entries);
+
+private:
+    QList<Entry> m_entries;
+};
+
+class LibraryDeckFilterProxyModel : public QSortFilterProxyModel {
+    Q_OBJECT
+public:
+    explicit LibraryDeckFilterProxyModel(QObject* parent = nullptr);
+
+    void setSearchQuery(const QString& query);
+    void setTypeFilter(const QString& filter);
+
+    QString searchQuery() const { return m_searchQuery; }
+    QString typeFilter() const { return m_typeFilter; }
+
+protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override;
+
+private:
+    QString m_searchQuery;
+    QString m_typeFilter = QStringLiteral("all");
+};
+
 class LyricsEditorViewModel : public QObject {
     Q_OBJECT
     QML_ELEMENT
 
     Q_PROPERTY(QVariantList libraryFiles READ libraryFiles NOTIFY libraryFilesChanged)
+    Q_PROPERTY(QObject* filteredLibraryModel READ filteredLibraryModel CONSTANT)
+    Q_PROPERTY(QString librarySearchQuery READ librarySearchQuery WRITE setLibrarySearchQuery NOTIFY libraryFilterChanged)
+    Q_PROPERTY(QString libraryTypeFilter READ libraryTypeFilter WRITE setLibraryTypeFilter NOTIFY libraryFilterChanged)
     Q_PROPERTY(QString currentTitle READ currentTitle WRITE setCurrentTitle NOTIFY currentTitleChanged)
     Q_PROPERTY(QString currentArtists READ currentArtists WRITE setCurrentArtists NOTIFY currentArtistsChanged)
     Q_PROPERTY(QString currentCcli READ currentCcli WRITE setCurrentCcli NOTIFY currentCcliChanged)
@@ -76,6 +128,12 @@ public:
     ~LyricsEditorViewModel() override = default;
 
     QVariantList libraryFiles() const;
+    QObject* filteredLibraryModel() const;
+    QString librarySearchQuery() const;
+    void setLibrarySearchQuery(const QString& query);
+    QString libraryTypeFilter() const;
+    void setLibraryTypeFilter(const QString& filter);
+    Q_INVOKABLE QString filteredLibraryFilenameAt(int row) const;
     
     QString currentTitle() const;
     void setCurrentTitle(const QString& title);
@@ -150,6 +208,7 @@ public:
 
 signals:
     void libraryFilesChanged();
+    void libraryFilterChanged();
     void currentTitleChanged();
     void currentArtistsChanged();
     void currentCcliChanged();
@@ -178,6 +237,8 @@ private:
     QObject* m_arrangementModel = nullptr;
     SlideDeckViewModel* m_previewDeckModel = nullptr;
     ImageSlidesListModel* m_imageSlidesModel = nullptr;
+    LibraryDeckListModel* m_libraryDeckModel = nullptr;
+    LibraryDeckFilterProxyModel* m_filteredLibraryModel = nullptr;
     QString m_rawLyricsText;
     QMap<QString, QString> m_screenLayouts;
     QVariantList m_libraryFiles;

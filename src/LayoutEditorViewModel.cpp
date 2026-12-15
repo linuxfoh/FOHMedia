@@ -59,6 +59,7 @@ LayoutEditorViewModel::~LayoutEditorViewModel() {
 
 void LayoutEditorViewModel::loadLayouts() {
     flushPendingSave();
+    const bool hadActive = hasActiveLayout();
     beginResetModel();
     m_layoutFiles.clear();
     m_layoutTargetScreens.clear();
@@ -73,6 +74,9 @@ void LayoutEditorViewModel::loadLayouts() {
     m_selectedElementId.clear();
     clearUndoHistory();
     endResetModel();
+    if (hadActive) {
+        emit hasActiveLayoutChanged();
+    }
     emitAllLayoutSignals();
     emit layoutNameChanged();
     emit targetScreenChanged();
@@ -114,6 +118,7 @@ void LayoutEditorViewModel::refreshLayouts() {
     endResetModel();
 
     if (m_activeIndex < 0 && !prevActiveFile.isEmpty()) {
+        emit hasActiveLayoutChanged();
         emitAllLayoutSignals();
         emit layoutNameChanged();
         emit targetScreenChanged();
@@ -160,6 +165,7 @@ void LayoutEditorViewModel::setActiveLayoutIndex(int index) {
     flushPendingSave();
 
     const int oldIndex = m_activeIndex;
+    const bool hadActive = hasActiveLayout();
     if (!loadLayoutFromFile(m_layoutFiles.at(index))) {
         return;
     }
@@ -170,6 +176,9 @@ void LayoutEditorViewModel::setActiveLayoutIndex(int index) {
         emit dataChanged(this->index(oldIndex, 0), this->index(oldIndex, 0), {IsActiveRole});
     }
     emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {IsActiveRole});
+    if (!hadActive) {
+        emit hasActiveLayoutChanged();
+    }
     emitAllLayoutSignals();
     emit targetScreenChanged();
     emit layoutNameChanged();
@@ -492,6 +501,7 @@ void LayoutEditorViewModel::redo() {
 void LayoutEditorViewModel::emitSelectionSignals() {
     emit selectedElementIdChanged();
     emit selectedBoundsChanged();
+    emit selectedFontFamilyChanged();
     emit selectedStyleChanged();
     emit selectedMetaChanged();
 }
@@ -646,7 +656,7 @@ void LayoutEditorViewModel::setFontFamily(const QString& font) {
         m_activeLayout.fontFamily = font;
         scheduleSave();
         emit activeLayoutChanged();
-        if (m_selectedElementId == QLatin1String("mainText")) emit selectedStyleChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedFontFamilyChanged();
     }
 }
 void LayoutEditorViewModel::setFontSize(int size) {
@@ -761,7 +771,7 @@ void LayoutEditorViewModel::setNextFontFamily(const QString& font) {
         m_activeLayout.nextFontFamily = font;
         scheduleSave();
         emit activeLayoutChanged();
-        if (m_selectedElementId == QLatin1String("nextText")) emit selectedStyleChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedFontFamilyChanged();
     }
 }
 void LayoutEditorViewModel::setNextFontSize(int size) {
@@ -1457,11 +1467,11 @@ void LayoutEditorViewModel::setSelectedFontFamily(const QString& val) {
     else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
         const QString id = m_selectedElementId.mid(6);
         for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.fontFamily != val) {
-            pushUndoState(); t.fontFamily = val; scheduleSave(); emit timersChanged(); emit selectedStyleChanged(); break;
+            pushUndoState(); t.fontFamily = val; scheduleSave(); emit timersChanged(); emit selectedFontFamilyChanged(); break;
         }
     } else {
         for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.fontFamily != val) {
-            pushUndoState(); e.fontFamily = val; scheduleSave(); emit customElementsChanged(); emit selectedStyleChanged(); break;
+            pushUndoState(); e.fontFamily = val; scheduleSave(); emit customElementsChanged(); emit selectedFontFamilyChanged(); break;
         }
     }
 }

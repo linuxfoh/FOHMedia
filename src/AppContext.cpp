@@ -292,7 +292,7 @@ QStringList AppContext::monospaceFontFamilies() const {
     if (!m_monospaceFontsCached) {
         QStringList result;
         const QString defaultFixed = fixedFontFamily();
-        const QStringList allFamilies = QFontDatabase::families();
+        const QStringList allFamilies = allFontFamilies();
         for (const QString& family : allFamilies) {
             if (QFontDatabase::isFixedPitch(family)) {
                 result.append(family);
@@ -306,4 +306,12 @@ QStringList AppContext::monospaceFontFamilies() const {
         m_monospaceFontsCached = true;
     }
     return m_cachedMonospaceFontFamilies;
+}
+
+QStringList AppContext::allFontFamilies() const {
+    if (!m_allFontsCached) {
+        m_cachedAllFontFamilies = QFontDatabase::families();
+        m_allFontsCached = true;
+    }
+    return m_cachedAllFontFamilies;
 }

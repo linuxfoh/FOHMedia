@@ -54,7 +54,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            model: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.layers : []
+            model: AppContext.layoutEditorModel.layers
             spacing: 1
 
             Label {
@@ -136,7 +136,9 @@ Rectangle {
                         enabled: index > 0
                         opacity: enabled ? 1.0 : 0.35
                         onClicked: AppContext.layoutEditorModel.moveLayerUp(item.id)
-                        FohToolTip { visible: parent.hovered; text: "Bring Forward" }
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 450
+                        ToolTip.text: "Bring Forward"
                     }
 
                     // Z-Order Down
@@ -151,7 +153,9 @@ Rectangle {
                         enabled: index < layersListView.count - 1
                         opacity: enabled ? 1.0 : 0.35
                         onClicked: AppContext.layoutEditorModel.moveLayerDown(item.id)
-                        FohToolTip { visible: parent.hovered; text: "Send Backward" }
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 450
+                        ToolTip.text: "Send Backward"
                     }
 
                     // Lock Toggle
@@ -165,7 +169,9 @@ Rectangle {
                         visible: item.locked || layerRow.isHovered || layerRow.isSelected
                         opacity: item.locked ? 1.0 : 0.7
                         onClicked: AppContext.layoutEditorModel.setElementLocked(item.id, !item.locked)
-                        FohToolTip { visible: parent.hovered; text: item.locked ? "Unlock Layer" : "Lock Layer" }
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 450
+                        ToolTip.text: item.locked ? "Unlock Layer" : "Lock Layer"
                     }
 
                     // Remove
@@ -180,7 +186,9 @@ Rectangle {
                         enabled: !item.locked
                         opacity: enabled ? 1.0 : 0.35
                         onClicked: AppContext.layoutEditorModel.removeElement(item.id)
-                        FohToolTip { visible: parent.hovered; text: item.locked ? "Unlock to Remove" : "Remove Element" }
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 450
+                        ToolTip.text: item.locked ? "Unlock to Remove" : "Remove Element"
                     }
                 }
             }

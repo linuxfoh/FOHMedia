@@ -29,9 +29,9 @@ LyricsSyntaxHighlighter::LyricsSyntaxHighlighter(QObject* parent)
 LyricsSyntaxHighlighter::LyricsSyntaxHighlighter(QTextDocument* document)
     : QSyntaxHighlighter(document) {}
 
-void LyricsSyntaxHighlighter::setColorResolver(ColorResolver resolver) {
+void LyricsSyntaxHighlighter::setColorResolver(ColorResolver resolver, bool rehighlightNow) {
     m_colorResolver = std::move(resolver);
-    if (document()) {
+    if (rehighlightNow && document()) {
         rehighlight();
     }
 }
@@ -70,7 +70,7 @@ QColor LyricsSyntaxHighlighter::tagBackgroundForDarkMode(const QColor& adaptedFo
     return bg;
 }
 
-void LyricsSyntaxHighlighter::rebuildComponentIndexIfNeeded() {
+void LyricsSyntaxHighlighter::rebuildComponentIndexIfNeeded(const QTextBlock& block, const QString& text) {
     QTextDocument* doc = document();
     if (!doc) {
         return;
@@ -81,15 +81,33 @@ void LyricsSyntaxHighlighter::rebuildComponentIndexIfNeeded() {
         return;
     }
 
+    const int blockCount = doc->blockCount();
+    const int curBlockNum = block.blockNumber();
+    const QString curTrimmed = text.trimmed();
+    const bool curIsHeader = (curTrimmed.size() >= 2 &&
+                              curTrimmed.startsWith(QLatin1Char('[')) &&
+                              curTrimmed.endsWith(QLatin1Char(']')));
+
+    // Fast O(1) path: typing normal lyric text inside an existing non-header line when line count didn't change
+    if (m_cachedRevision != -1 &&
+        blockCount == m_cachedBlockCount &&
+        !curIsHeader &&
+        !m_headerBlockNames.contains(curBlockNum)) {
+        m_cachedRevision = rev;
+        return;
+    }
+
+    QHash<int, QString> newHeaderBlockNames;
     QHash<QString, int> newFirstBlock;
     QSet<int> newDuplicateBlocks;
 
-    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
-        const QString trimmed = block.text().trimmed();
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        const QString trimmed = b.text().trimmed();
         if (trimmed.size() >= 2 && trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
             const QString rawComp = trimmed.mid(1, trimmed.size() - 2);
             if (!rawComp.trimmed().isEmpty()) {
-                const int blockNum = block.blockNumber();
+                const int blockNum = b.blockNumber();
+                newHeaderBlockNames.insert(blockNum, rawComp);
                 if (!newFirstBlock.contains(rawComp)) {
                     newFirstBlock.insert(rawComp, blockNum);
                 } else {
@@ -99,22 +117,47 @@ void LyricsSyntaxHighlighter::rebuildComponentIndexIfNeeded() {
         }
     }
 
-    const bool duplicatesChanged = (m_cachedRevision != -1) && (newDuplicateBlocks != m_duplicateHeaderBlocks);
+    QSet<int> affectedBlocks;
+    if (m_cachedRevision != -1 && newDuplicateBlocks != m_duplicateHeaderBlocks) {
+        // Only rehighlight headers whose duplicate status actually flipped (Qt propagates state down each section)
+        for (int bn : m_duplicateHeaderBlocks) {
+            if (!newDuplicateBlocks.contains(bn)) affectedBlocks.insert(bn);
+        }
+        for (int bn : newDuplicateBlocks) {
+            if (!m_duplicateHeaderBlocks.contains(bn)) affectedBlocks.insert(bn);
+        }
+    }
+
     m_cachedRevision = rev;
+    m_cachedBlockCount = blockCount;
+    m_headerBlockNames = std::move(newHeaderBlockNames);
     m_firstBlockForComponent = std::move(newFirstBlock);
     m_duplicateHeaderBlocks = std::move(newDuplicateBlocks);
 
-    if (duplicatesChanged && !m_rehighlightPending) {
-        m_rehighlightPending = true;
-        QMetaObject::invokeMethod(
-            this,
-            [this]() {
-                m_rehighlightPending = false;
-                if (document()) {
-                    rehighlight();
-                }
-            },
-            Qt::QueuedConnection);
+    if (!affectedBlocks.isEmpty()) {
+        m_pendingRehighlightBlocks.unite(affectedBlocks);
+        if (!m_rehighlightPending) {
+            m_rehighlightPending = true;
+            QMetaObject::invokeMethod(
+                this,
+                [this]() {
+                    m_rehighlightPending = false;
+                    QTextDocument* d = document();
+                    if (!d) {
+                        m_pendingRehighlightBlocks.clear();
+                        return;
+                    }
+                    const QSet<int> toUpdate = std::move(m_pendingRehighlightBlocks);
+                    m_pendingRehighlightBlocks.clear();
+                    for (int bn : toUpdate) {
+                        const QTextBlock target = d->findBlockByNumber(bn);
+                        if (target.isValid()) {
+                            rehighlightBlock(target);
+                        }
+                    }
+                },
+                Qt::QueuedConnection);
+        }
     }
 }
 
@@ -159,7 +202,7 @@ void LyricsSyntaxHighlighter::highlightLyricLine(const QString& text, const QTex
 }
 
 void LyricsSyntaxHighlighter::highlightBlock(const QString& text) {
-    rebuildComponentIndexIfNeeded();
+    rebuildComponentIndexIfNeeded(currentBlock(), text);
 
     const int rawPrevState = previousBlockState();
     const int prevState = (rawPrevState < 0) ? StateNoComponent : rawPrevState;

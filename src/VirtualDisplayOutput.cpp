@@ -25,7 +25,8 @@ VirtualDisplayOutput::VirtualDisplayOutput(QQmlEngine* qmlEngine,
 {
     m_frameTimer = new QTimer(this);
     m_frameTimer->setTimerType(Qt::PreciseTimer);
-    m_frameTimer->setInterval(16); // ~60 FPS
+    m_frameTimer->setSingleShot(true);
+    m_frameTimer->setInterval(16); // ~60 FPS demand-driven pacing
     connect(m_frameTimer, &QTimer::timeout, this, &VirtualDisplayOutput::onFrameTick);
 }
 
@@ -97,7 +98,9 @@ bool VirtualDisplayOutput::start() {
     m_running = true;
     m_sceneDirty = true;
     renderNextFrame(true);
-    m_frameTimer->start();
+    if (m_sceneDirty && m_frameTimer && !m_frameTimer->isActive()) {
+        m_frameTimer->start();
+    }
     return true;
 }
 
@@ -180,15 +183,24 @@ void VirtualDisplayOutput::releaseRhiResources() {
 
 void VirtualDisplayOutput::onSceneChanged() {
     m_sceneDirty = true;
+    if (m_running && m_frameTimer && !m_frameTimer->isActive()) {
+        m_frameTimer->start();
+    }
 }
 
 void VirtualDisplayOutput::onRenderRequested() {
     m_sceneDirty = true;
+    if (m_running && m_frameTimer && !m_frameTimer->isActive()) {
+        m_frameTimer->start();
+    }
 }
 
 void VirtualDisplayOutput::onFrameTick() {
     if (!m_running) return;
     renderNextFrame(false);
+    if (m_running && m_sceneDirty && m_frameTimer && !m_frameTimer->isActive()) {
+        m_frameTimer->start();
+    }
 }
 
 void VirtualDisplayOutput::renderNextFrame(bool forceRender) {

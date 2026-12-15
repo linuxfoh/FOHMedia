@@ -62,9 +62,11 @@ ToolButton {
         Behavior on color { ColorAnimation { duration: 100 } }
     }
 
-    FohToolTip {
-        visible: control.tooltipText !== "" && control.hovered
-        text: control.tooltipText
-        shortcut: control.tooltipShortcut
-    }
+    ToolTip.visible: control.tooltipText !== "" && control.hovered
+    ToolTip.delay: 400
+    ToolTip.text: control.tooltipText !== ""
+                  ? (control.tooltipShortcut !== ""
+                     ? (control.tooltipText + " (" + AppContext.formatShortcut(control.tooltipShortcut) + ")")
+                     : control.tooltipText)
+                  : ""
 }

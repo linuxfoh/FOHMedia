@@ -44,14 +44,18 @@ Item {
         }
     }
 
+    property bool _completedInit: false
+
     Component.onCompleted: {
-        AppContext.layoutEditorModel.loadLayouts()
+        AppContext.layoutEditorModel.refreshLayouts()
+        _completedInit = true
     }
     Component.onDestruction: {
         root.spacePressed = false
         AppContext.layoutEditorModel.flushPendingSave()
     }
     onVisibleChanged: {
+        if (!_completedInit) return
         if (visible) {
             AppContext.layoutEditorModel.refreshLayouts()
         } else {
@@ -1002,17 +1006,18 @@ Item {
 
                         // ── TIMERS ──────────────────────────────────────────
                         Repeater {
-                            model: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.activeLayoutTimers : []
+                            model: AppContext.layoutEditorModel.activeLayoutTimers
 
                             delegate: ResizableCanvasItem {
                                 id: timerResizer
                                 property var timerData: modelData
+                                readonly property string resolvedTimerName: AppContext.timerManager.getTimer(timerData.timerId).name || "Timer"
                                 z: timerData.zOrder !== undefined ? timerData.zOrder : 10
                                 canvasScale: canvasContainer.effectiveScale
                                 canvasWidth: canvasContainer.targetWidth
                                 canvasHeight: canvasContainer.targetHeight
                                 elementId: "timer_" + timerData.timerId
-                                elementLabel: (AppContext.timerManager.getTimer(timerData.timerId).name || "Timer")
+                                elementLabel: resolvedTimerName
                                 strokeColor: "#e879f9"
                                 locked: timerData.locked === true
                                 snapEnabled: root.smartSnap
@@ -1037,7 +1042,7 @@ Item {
 
                                 Label {
                                     anchors.fill: parent
-                                    text: AppContext.timerManager.getTimer(timerData.timerId).name || "Timer"
+                                    text: timerResizer.resolvedTimerName
                                     color: timerData.fontColor
                                     font.family: timerData.fontFamily
                                     font.pixelSize: timerData.fontSize
@@ -1052,7 +1057,7 @@ Item {
 
                         // ── CUSTOM DATA ELEMENTS ────────────────────────────
                         Repeater {
-                            model: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.activeLayoutCustomElements : []
+                            model: AppContext.layoutEditorModel.activeLayoutCustomElements
 
                             delegate: ResizableCanvasItem {
                                 id: customElementResizer
@@ -1405,7 +1410,7 @@ Item {
                                 Label { text: "Font Family"; color: "#8b8b98"; font.pixelSize: 11 }
                                 ComboBox {
                                     Layout.fillWidth: true
-                                    model: Qt.fontFamilies()
+                                    model: AppContext.allFontFamilies
                                     currentIndex: {
                                         let c = count
                                         return AppContext.layoutEditorModel.hasActiveLayout ? find(AppContext.layoutEditorModel.selectedFontFamily) : -1

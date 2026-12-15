@@ -24,6 +24,40 @@ ApplicationWindow {
     palette.highlightedText: "#ffffff"
     palette.dark: "#121212"
     palette.mid: "#3d3d3d"
+    palette.toolTipBase: "#1e1e1e"
+    palette.toolTipText: "#ffffff"
+
+    Component {
+        id: sharedToolTipBackground
+        Rectangle {
+            color: "#1e1e1e"
+            border.color: "#444444"
+            border.width: 1
+            radius: 4
+            opacity: 0.95
+        }
+    }
+
+    Component {
+        id: sharedToolTipContent
+        Text {
+            property var tip: null
+            text: tip ? tip.text : ""
+            font: tip ? tip.font : window.font
+            color: "#ffffff"
+        }
+    }
+
+    Item {
+        visible: false
+        Component.onCompleted: {
+            let tip = ToolTip.toolTip
+            if (tip) {
+                tip.background = sharedToolTipBackground.createObject(tip)
+                tip.contentItem = sharedToolTipContent.createObject(tip, { tip: tip })
+            }
+        }
+    }
 
     property bool forceQuit: false
 

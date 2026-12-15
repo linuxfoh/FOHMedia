@@ -29,7 +29,7 @@ public:
     explicit LyricsSyntaxHighlighter(QTextDocument* document);
     ~LyricsSyntaxHighlighter() override = default;
 
-    void setColorResolver(ColorResolver resolver);
+    void setColorResolver(ColorResolver resolver, bool rehighlightNow = true);
 
     // Public helpers for dark-mode contrast normalization
     static QColor adaptColorForDarkMode(const QColor& rawColor);
@@ -39,13 +39,16 @@ protected:
     void highlightBlock(const QString& text) override;
 
 private:
-    void rebuildComponentIndexIfNeeded();
+    void rebuildComponentIndexIfNeeded(const QTextBlock& currentBlock, const QString& currentText);
     void highlightLyricLine(const QString& text, const QTextCharFormat& baseFormat);
 
     ColorResolver m_colorResolver;
 
     int m_cachedRevision = -1;
+    int m_cachedBlockCount = -1;
+    QHash<int, QString> m_headerBlockNames;
     QHash<QString, int> m_firstBlockForComponent;
     QSet<int> m_duplicateHeaderBlocks;
+    QSet<int> m_pendingRehighlightBlocks;
     bool m_rehighlightPending = false;
 };

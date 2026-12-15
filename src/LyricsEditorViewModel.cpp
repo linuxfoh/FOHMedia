@@ -106,10 +106,95 @@ void ImageSlidesListModel::removeSlide(int index) {
     }
 }
 
+LibraryDeckListModel::LibraryDeckListModel(QObject* parent)
+    : QAbstractListModel(parent) {}
+
+int LibraryDeckListModel::rowCount(const QModelIndex& parent) const {
+    if (parent.isValid()) return 0;
+    return static_cast<int>(m_entries.size());
+}
+
+QVariant LibraryDeckListModel::data(const QModelIndex& index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_entries.size()) return {};
+    const auto& e = m_entries.at(index.row());
+    switch (role) {
+    case Qt::DisplayRole:
+    case TitleRole: return e.title;
+    case FilenameRole: return e.filename;
+    case BaseFilenameRole: return e.baseFilename;
+    case IsImageDeckRole: return e.isImageDeck;
+    default: return {};
+    }
+}
+
+QHash<int, QByteArray> LibraryDeckListModel::roleNames() const {
+    return {
+        {TitleRole, "title"},
+        {FilenameRole, "filename"},
+        {BaseFilenameRole, "baseFilename"},
+        {IsImageDeckRole, "isImageDeck"}
+    };
+}
+
+void LibraryDeckListModel::setEntries(QList<Entry> entries) {
+    // Skip model reset if identical
+    if (entries.size() == m_entries.size()) {
+        bool same = true;
+        for (int i = 0; i < entries.size(); ++i) {
+            if (entries[i].filename != m_entries[i].filename ||
+                entries[i].title != m_entries[i].title ||
+                entries[i].isImageDeck != m_entries[i].isImageDeck) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return;
+    }
+    beginResetModel();
+    m_entries = std::move(entries);
+    endResetModel();
+}
+
+LibraryDeckFilterProxyModel::LibraryDeckFilterProxyModel(QObject* parent)
+    : QSortFilterProxyModel(parent) {}
+
+void LibraryDeckFilterProxyModel::setSearchQuery(const QString& query) {
+    const QString normalized = query.trimmed().toLower();
+    if (m_searchQuery != normalized) {
+        beginFilterChange();
+        m_searchQuery = normalized;
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    }
+}
+
+void LibraryDeckFilterProxyModel::setTypeFilter(const QString& filter) {
+    if (m_typeFilter != filter) {
+        beginFilterChange();
+        m_typeFilter = filter;
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    }
+}
+
+bool LibraryDeckFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const {
+    const QModelIndex idx = sourceModel()->index(sourceRow, 0, sourceParent);
+    if (!idx.isValid()) return false;
+    const bool isImg = sourceModel()->data(idx, LibraryDeckListModel::IsImageDeckRole).toBool();
+    if (m_typeFilter == QLatin1String("images") && !isImg) return false;
+    if (m_typeFilter == QLatin1String("lyrics") && isImg) return false;
+    if (!m_searchQuery.isEmpty()) {
+        const QString title = sourceModel()->data(idx, LibraryDeckListModel::TitleRole).toString();
+        if (!title.contains(m_searchQuery, Qt::CaseInsensitive)) return false;
+    }
+    return true;
+}
+
 LyricsEditorViewModel::LyricsEditorViewModel(QObject* parent)
     : QObject(parent), m_arrangementModel(new ArrangementViewModel(nullptr, this)),
       m_previewDeckModel(new SlideDeckViewModel(nullptr, this)),
-      m_imageSlidesModel(new ImageSlidesListModel(this)) {
+      m_imageSlidesModel(new ImageSlidesListModel(this)),
+      m_libraryDeckModel(new LibraryDeckListModel(this)),
+      m_filteredLibraryModel(new LibraryDeckFilterProxyModel(this)) {
+    m_filteredLibraryModel->setSourceModel(m_libraryDeckModel);
     refreshAvailableLayoutsCache();
     newDeck();
     refreshLibrary();
@@ -117,6 +202,37 @@ LyricsEditorViewModel::LyricsEditorViewModel(QObject* parent)
 
 QVariantList LyricsEditorViewModel::libraryFiles() const {
     return m_libraryFiles;
+}
+
+QObject* LyricsEditorViewModel::filteredLibraryModel() const {
+    return m_filteredLibraryModel;
+}
+
+QString LyricsEditorViewModel::librarySearchQuery() const {
+    return m_filteredLibraryModel ? m_filteredLibraryModel->searchQuery() : QString();
+}
+
+void LyricsEditorViewModel::setLibrarySearchQuery(const QString& query) {
+    if (m_filteredLibraryModel && m_filteredLibraryModel->searchQuery() != query.trimmed().toLower()) {
+        m_filteredLibraryModel->setSearchQuery(query);
+        emit libraryFilterChanged();
+    }
+}
+
+QString LyricsEditorViewModel::libraryTypeFilter() const {
+    return m_filteredLibraryModel ? m_filteredLibraryModel->typeFilter() : QStringLiteral("all");
+}
+
+void LyricsEditorViewModel::setLibraryTypeFilter(const QString& filter) {
+    if (m_filteredLibraryModel && m_filteredLibraryModel->typeFilter() != filter) {
+        m_filteredLibraryModel->setTypeFilter(filter);
+        emit libraryFilterChanged();
+    }
+}
+
+QString LyricsEditorViewModel::filteredLibraryFilenameAt(int row) const {
+    if (!m_filteredLibraryModel || row < 0 || row >= m_filteredLibraryModel->rowCount()) return {};
+    return m_filteredLibraryModel->data(m_filteredLibraryModel->index(row, 0), LibraryDeckListModel::FilenameRole).toString();
 }
 
 QString LyricsEditorViewModel::currentTitle() const {
@@ -319,12 +435,24 @@ void LyricsEditorViewModel::refreshLibrary() {
     m_libraryFiles.clear();
     const auto list = Library::listDecksWithMetadata();
     m_libraryFiles.reserve(list.size());
+    QList<LibraryDeckListModel::Entry> entries;
+    entries.reserve(list.size());
     for (const auto& meta : list) {
         QVariantMap map;
         map[QStringLiteral("title")] = meta.title;
         map[QStringLiteral("filename")] = meta.path;
         map[QStringLiteral("isImageDeck")] = meta.isImageDeck;
         m_libraryFiles.append(map);
+
+        entries.append({
+            meta.title,
+            meta.path,
+            QFileInfo(meta.path).fileName(),
+            meta.isImageDeck
+        });
+    }
+    if (m_libraryDeckModel) {
+        m_libraryDeckModel->setEntries(std::move(entries));
     }
     emit libraryFilesChanged();
 }
@@ -753,15 +881,15 @@ void LyricsEditorViewModel::attachSyntaxHighlighter(QQuickTextDocument* quickDoc
     }
 
     if (m_highlighter && m_highlighter->document() == doc) {
-        m_highlighter->setColorResolver(m_componentColorResolver);
-        m_highlighter->rehighlight();
+        m_highlighter->setColorResolver(m_componentColorResolver, true);
         return;
     }
 
-    auto* highlighter = new LyricsSyntaxHighlighter(doc);
-    highlighter->setColorResolver(m_componentColorResolver);
+    // Set color resolver BEFORE attaching document so Qt performs a single highlight pass instead of 3
+    auto* highlighter = new LyricsSyntaxHighlighter(static_cast<QObject*>(doc));
+    highlighter->setColorResolver(m_componentColorResolver, false);
+    highlighter->setDocument(doc);
     m_highlighter = highlighter;
-    highlighter->rehighlight();
 }
 
 void LyricsEditorViewModel::rehighlightLyrics() {

@@ -275,25 +275,29 @@ QHash<int, QByteArray> ShowViewModel::roleNames() const {
 void ShowViewModel::setActiveIndex(int index) {
     if (m_shows.isEmpty() || index < 0 || index >= rowCount()) {
         if (m_activeIndex != -1) {
+            int oldDeckIdx = -1;
+            Show* oldShow = showAtFlatIndex(m_activeIndex, &oldDeckIdx);
             m_activeIndex = -1;
             emit activeDeckChanged(nullptr);
             emit activeIndexChanged();
             emit loadedShowsChanged();
-            for (Show* s : m_shows) {
-                if (s) s->notifyActiveChanged();
+            if (oldShow && oldDeckIdx >= 0) {
+                oldShow->notifyDeckActiveChanged(oldDeckIdx);
             }
         }
         return;
     }
 
     if (m_activeIndex != index) {
-        int oldIndex = m_activeIndex;
-        Show* oldShow = activeShow();
+        const int oldIndex = m_activeIndex;
+        int oldDeckIdx = -1;
+        Show* oldShow = (oldIndex >= 0) ? showAtFlatIndex(oldIndex, &oldDeckIdx) : nullptr;
         
         m_activeIndex = index;
-        Show* newShow = activeShow();
+        int newDeckIdx = -1;
+        Show* newShow = showAtFlatIndex(m_activeIndex, &newDeckIdx);
         
-        // Deselect previous
+        // Deselect previous (O(1) targeted row update)
         if (oldIndex >= 0 && oldIndex < rowCount()) {
             QModelIndex idx = createIndex(oldIndex, 0);
             emit dataChanged(idx, idx, {IsActiveRole});
@@ -302,8 +306,11 @@ void ShowViewModel::setActiveIndex(int index) {
         QModelIndex newIdx = createIndex(m_activeIndex, 0);
         emit dataChanged(newIdx, newIdx, {IsActiveRole});
         
-        for (Show* s : m_shows) {
-            if (s) s->notifyActiveChanged();
+        if (oldShow && oldDeckIdx >= 0) {
+            oldShow->notifyDeckActiveChanged(oldDeckIdx);
+        }
+        if (newShow && newDeckIdx >= 0) {
+            newShow->notifyDeckActiveChanged(newDeckIdx);
         }
 
         if (oldShow != newShow) {
@@ -810,32 +817,49 @@ void ShowViewModel::newShowWithDetails(const QString& title, const QDate& date, 
 
 QVariantList ShowViewModel::getShowsWithDecks() const {
     QVariantList list;
-    auto shows = Library::listShowsWithTitles();
+    const auto shows = Library::listShowsWithTitles();
+    list.reserve(shows.size());
+    QSet<QString> presentPaths;
+
     for (const auto& pair : shows) {
         QVariantMap map;
-        map["title"] = pair.first;
-        map["path"] = pair.second; // filename
+        map[QStringLiteral("title")] = pair.first;
+        map[QStringLiteral("path")] = pair.second; // filename
+        presentPaths.insert(pair.second);
+
+        const QFileInfo fi(pair.second);
+        const qint64 mtimeMs = fi.lastModified().toMSecsSinceEpoch();
+        const qint64 fileSize = fi.size();
+
+        const auto cachedIt = m_showsWithDecksCache.constFind(pair.second);
+        if (cachedIt != m_showsWithDecksCache.constEnd() &&
+            cachedIt->mtimeMs == mtimeMs &&
+            cachedIt->fileSize == fileSize) {
+            map[QStringLiteral("decks")] = cachedIt->decks;
+            list.append(map);
+            continue;
+        }
         
         QStringList decks;
         QFile file(pair.second);
         if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
             QTextStream in(&file);
-            QString content = in.readAll();
+            const QString content = in.readAll();
             file.close();
             
-            QStringList sections = content.split("---\n", Qt::SkipEmptyParts);
+            const QStringList sections = content.split(QStringLiteral("---\n"), Qt::SkipEmptyParts);
             if (sections.size() >= 2) {
-                QStringList deckLines = sections[1].split('\n', Qt::SkipEmptyParts);
+                const QStringList deckLines = sections[1].split(QLatin1Char('\n'), Qt::SkipEmptyParts);
                 QString currentDeckFile;
                 QString currentArrangement;
                 
                 auto addDeck = [&]() {
                     if (!currentDeckFile.isEmpty()) {
-                        QString title = Library::getDeckTitle(currentDeckFile);
+                        const QString title = Library::getDeckTitle(currentDeckFile);
                         if (currentArrangement.isEmpty()) {
                             decks.append(title);
                         } else {
-                            decks.append(title + " - " + currentArrangement);
+                            decks.append(title + QStringLiteral(" - ") + currentArrangement);
                         }
                         currentDeckFile.clear();
                         currentArrangement.clear();
@@ -843,17 +867,17 @@ QVariantList ShowViewModel::getShowsWithDecks() const {
                 };
                 
                 for (const QString& line : deckLines) {
-                    QString trimmed = line.trimmed();
-                    if (trimmed.startsWith("- deck:")) {
+                    const QString trimmed = line.trimmed();
+                    if (trimmed.startsWith(QLatin1String("- deck:"))) {
                         addDeck();
-                        int firstQuote = static_cast<int>(trimmed.indexOf('"'));
-                        int lastQuote = static_cast<int>(trimmed.lastIndexOf('"'));
+                        const int firstQuote = static_cast<int>(trimmed.indexOf(QLatin1Char('"')));
+                        const int lastQuote = static_cast<int>(trimmed.lastIndexOf(QLatin1Char('"')));
                         if (firstQuote != -1 && lastQuote != -1 && lastQuote > firstQuote) {
                             currentDeckFile = trimmed.mid(firstQuote + 1, lastQuote - firstQuote - 1);
                         }
-                    } else if (trimmed.startsWith("arrangement:")) {
-                        int firstQuote = static_cast<int>(trimmed.indexOf('"'));
-                        int lastQuote = static_cast<int>(trimmed.lastIndexOf('"'));
+                    } else if (trimmed.startsWith(QLatin1String("arrangement:"))) {
+                        const int firstQuote = static_cast<int>(trimmed.indexOf(QLatin1Char('"')));
+                        const int lastQuote = static_cast<int>(trimmed.lastIndexOf(QLatin1Char('"')));
                         if (firstQuote != -1 && lastQuote != -1 && lastQuote > firstQuote) {
                             currentArrangement = trimmed.mid(firstQuote + 1, lastQuote - firstQuote - 1);
                         }
@@ -862,8 +886,18 @@ QVariantList ShowViewModel::getShowsWithDecks() const {
                 addDeck(); // last one
             }
         }
-        map["decks"] = decks;
+        m_showsWithDecksCache.insert(pair.second, CachedShowSummary{mtimeMs, fileSize, decks});
+        map[QStringLiteral("decks")] = decks;
         list.append(map);
+    }
+
+    // Prune deleted files from cache
+    for (auto it = m_showsWithDecksCache.begin(); it != m_showsWithDecksCache.end();) {
+        if (!presentPaths.contains(it.key())) {
+            it = m_showsWithDecksCache.erase(it);
+        } else {
+            ++it;
+        }
     }
     return list;
 }

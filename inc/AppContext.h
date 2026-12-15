@@ -40,6 +40,7 @@ class AppContext : public QObject {
     Q_PROPERTY(WebStageServer* webStageServer READ webStageServer CONSTANT)
     Q_PROPERTY(QString fixedFontFamily READ fixedFontFamily CONSTANT)
     Q_PROPERTY(QStringList monospaceFontFamilies READ monospaceFontFamilies CONSTANT)
+    Q_PROPERTY(QStringList allFontFamilies READ allFontFamilies CONSTANT)
 
 public:
     // Requires QQmlEngine pointer so DisplayEngine can reuse the main QML engine
@@ -62,6 +63,7 @@ public:
     WebStageServer* webStageServer() const { return m_webStageServer; }
     QString fixedFontFamily() const;
     QStringList monospaceFontFamilies() const;
+    QStringList allFontFamilies() const;
 
     Q_INVOKABLE QUrl getLocalFileUrl(const QString& path) const;
     Q_INVOKABLE QUrl getImageProviderUrl(const QString& path, bool expandToFill = false) const;
@@ -88,4 +90,6 @@ private:
     mutable bool m_fixedFontCached = false;
     mutable QStringList m_cachedMonospaceFontFamilies;
     mutable bool m_monospaceFontsCached = false;
+    mutable QStringList m_cachedAllFontFamilies;
+    mutable bool m_allFontsCached = false;
 };

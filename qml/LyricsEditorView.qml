@@ -17,6 +17,12 @@ Item {
     property string previewScreen: "Audience"
     property int replaceSlideIndex: -1
 
+    onLibraryFilterChanged: {
+        if (AppContext.lyricsModel) {
+            AppContext.lyricsModel.libraryTypeFilter = libraryFilter
+        }
+    }
+
     readonly property bool hasOpenDialog:
         slideMediaPickerDialog.visible ||
         newImageDeckDialog.visible ||
@@ -186,8 +192,34 @@ Item {
     Connections {
         target: AppContext.lyricsModel
         function onRawLyricsTextChanged() {
+            rawLyricsSyncTimer.stop()
             if (lyricsEditor.text !== AppContext.lyricsModel.rawLyricsText) {
                 lyricsEditor.text = AppContext.lyricsModel.rawLyricsText
+            }
+        }
+        function onScreenLayoutMappingsChanged() {
+            let mappings = AppContext.lyricsModel.screenLayoutMappings
+            if (!mappings || mappings.length === 0) return
+            let found = false
+            for (let i = 0; i < mappings.length; i++) {
+                if (mappings[i].screenName === root.previewScreen) {
+                    found = true
+                    break
+                }
+            }
+            if (!found) {
+                root.previewScreen = mappings[0].screenName
+            }
+        }
+    }
+
+    Timer {
+        id: rawLyricsSyncTimer
+        interval: 200
+        repeat: false
+        onTriggered: {
+            if (AppContext.lyricsModel && AppContext.lyricsModel.rawLyricsText !== lyricsEditor.text) {
+                AppContext.lyricsModel.rawLyricsText = lyricsEditor.text
             }
         }
     }
@@ -310,6 +342,9 @@ Item {
                     selectByMouse: true
                     onTextChanged: {
                         libraryList.currentIndex = -1
+                        if (AppContext.lyricsModel) {
+                            AppContext.lyricsModel.librarySearchQuery = text
+                        }
                     }
                     Keys.onUpPressed: (event) => {
                         if (libraryList.currentIndex > 0) libraryList.currentIndex--
@@ -324,14 +359,17 @@ Item {
                         event.accepted = true
                     }
                     function _activateSearchSelection() {
-                        let targetData = null;
+                        let targetIdx = -1
                         if (libraryList.currentIndex >= 0 && libraryList.currentIndex < libraryList.count) {
-                            targetData = libraryList.model[libraryList.currentIndex];
+                            targetIdx = libraryList.currentIndex
                         } else if (libraryList.count === 1) {
-                            targetData = libraryList.model[0];
+                            targetIdx = 0
                         }
-                        if (targetData) {
-                            AppContext.lyricsModel.loadFromLibrary(targetData.filename)
+                        if (targetIdx >= 0) {
+                            let fn = AppContext.lyricsModel.filteredLibraryFilenameAt(targetIdx)
+                            if (fn !== "") {
+                                AppContext.lyricsModel.loadFromLibrary(fn)
+                            }
                         }
                     }
                     Keys.onReturnPressed: (event) => {
@@ -350,17 +388,7 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     currentIndex: -1
-                    onModelChanged: currentIndex = -1
-                    model: {
-                        let allFiles = AppContext.lyricsModel.libraryFiles
-                        let query = searchField.text.toLowerCase().trim()
-                        return allFiles.filter(function(item) {
-                            if (root.libraryFilter === "images" && !item.isImageDeck) return false
-                            if (root.libraryFilter === "lyrics" && item.isImageDeck) return false
-                            if (query !== "" && !item.title.toLowerCase().includes(query)) return false
-                            return true
-                        })
-                    }
+                    model: AppContext.lyricsModel.filteredLibraryModel
 
                     ScrollBar.vertical: ScrollBar {
                         id: libraryScrollBar
@@ -384,25 +412,21 @@ Item {
                     
                     delegate: ItemDelegate {
                         width: ListView.view.width
-                        text: modelData.title
+                        text: model.title
                         leftPadding: 15
-                        rightPadding: modelData.isImageDeck ? 74 : 42
+                        rightPadding: model.isImageDeck ? 74 : 42
                         highlighted: {
                             if (ListView.isCurrentItem) return true
                             let curSrc = AppContext.lyricsModel.currentSourceFile
-                            if (curSrc !== "") {
-                                let itemFn = modelData.filename ? modelData.filename.replace(/\\/g, "/").split("/").pop() : ""
-                                return itemFn === curSrc
-                            }
-                            return false
+                            return curSrc !== "" && model.baseFilename === curSrc
                         }
                         onClicked: {
                             ListView.view.currentIndex = index
-                            AppContext.lyricsModel.loadFromLibrary(modelData.filename)
+                            AppContext.lyricsModel.loadFromLibrary(model.filename)
                         }
 
                         Rectangle {
-                            visible: modelData.isImageDeck === true
+                            visible: model.isImageDeck === true
                             anchors.right: removeLibBtn.left
                             anchors.rightMargin: 4
                             anchors.verticalCenter: parent.verticalCenter
@@ -434,10 +458,10 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            tooltipText: "Remove " + modelData.title
+                            tooltipText: "Remove " + model.title
                             onClicked: {
-                                deleteDialog.filename = modelData.filename
-                                deleteDialog.deckTitle = modelData.title
+                                deleteDialog.filename = model.filename
+                                deleteDialog.deckTitle = model.title
                                 deleteDialog.open()
                             }
                         }
@@ -646,6 +670,7 @@ Item {
                         implicitHeight: 28
                         implicitWidth: saveDeckLbl.implicitWidth + 24
                         onClicked: {
+                            rawLyricsSyncTimer.stop()
                             if (root.editorMode === "images") {
                                 AppContext.lyricsModel.saveDeck(false)
                             } else {
@@ -738,7 +763,7 @@ Item {
 
                             onTextChanged: {
                                 if (AppContext.lyricsModel.rawLyricsText !== text) {
-                                    AppContext.lyricsModel.rawLyricsText = text
+                                    rawLyricsSyncTimer.restart()
                                 }
                             }
                         }
@@ -2332,11 +2357,7 @@ Item {
                             model: {
                                 let mappings = AppContext.lyricsModel.screenLayoutMappings
                                 if (!mappings || mappings.length === 0) return ["Audience", "Stage"]
-                                let names = mappings.map(function(m) { return m.screenName })
-                                if (names.indexOf(root.previewScreen) === -1 && names.length > 0) {
-                                    Qt.callLater(function() { root.previewScreen = names[0] })
-                                }
-                                return names
+                                return mappings.map(function(m) { return m.screenName })
                             }
                             delegate: AbstractButton {
                                 id: screenChip

@@ -17,6 +17,11 @@
 
 SlideDeckViewModel::SlideDeckViewModel(SlideDeck* deck, QObject* parent)
     : QAbstractListModel(parent), m_deck(nullptr) {
+    m_flushTimer = new QTimer(this);
+    m_flushTimer->setSingleShot(true);
+    m_flushTimer->setInterval(150); // Coalesce rapid Quick Edit keystrokes before flushing components
+    connect(m_flushTimer, &QTimer::timeout, this, &SlideDeckViewModel::performFlushAndNotify);
+
     m_saveTimer = new QTimer(this);
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(500); // 500ms debounce
@@ -28,7 +33,12 @@ SlideDeckViewModel::SlideDeckViewModel(SlideDeck* deck, QObject* parent)
 void SlideDeckViewModel::setDeck(SlideDeck* deck) {
     if (m_deck == deck) return;
     
-    // Force save any pending edits for the old deck before switching
+    // Force flush & save any pending edits for the old deck before switching
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+        flushSlidesToComponents(m_pendingFlushSlideIndex);
+        m_pendingFlushSlideIndex = -1;
+    }
     if (m_saveTimer && m_saveTimer->isActive()) {
         m_saveTimer->stop();
         performSaveDeck();
@@ -63,6 +73,11 @@ void SlideDeckViewModel::setDeck(SlideDeck* deck) {
 }
 
 SlideDeckViewModel::~SlideDeckViewModel() {
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+        flushSlidesToComponents(m_pendingFlushSlideIndex);
+        m_pendingFlushSlideIndex = -1;
+    }
     if (m_saveTimer && m_saveTimer->isActive()) {
         m_saveTimer->stop();
         performSaveDeck();
@@ -717,19 +732,43 @@ void SlideDeckViewModel::setSlideText(int index, const QString& text) {
         QString sanitized = text;
         sanitized.replace(QChar(0x2028), '\n'); // QML Line Separator
         sanitized.replace(QChar(0x2029), '\n'); // QML Paragraph Separator
-        
+        if (m_slides[index]->plainText() == sanitized) {
+            return;
+        }
+
         m_slides[index]->setPlainText(sanitized);
+        emit dataChanged(this->index(index, 0), this->index(index, 0), {SlideTextRole});
+        if (index > 0) {
+            emit dataChanged(this->index(index - 1, 0), this->index(index - 1, 0), {NextSlideTextRole});
+        }
         if (m_selectedSlideIndex == index || m_selectedSlideIndex == index - 1) {
             emitSelectedSlideChanged();
         }
-        flushSlidesToComponents(index);
+        m_pendingFlushSlideIndex = index;
+        if (m_flushTimer) {
+            m_flushTimer->start();
+        } else {
+            flushSlidesToComponents(index);
+            emit slidesUpdated();
+        }
         saveDeck();
-        emit slidesUpdated();
     }
 }
 
+void SlideDeckViewModel::performFlushAndNotify() {
+    const int editedIdx = m_pendingFlushSlideIndex;
+    m_pendingFlushSlideIndex = -1;
+    flushSlidesToComponents(editedIdx);
+    emit slidesUpdated();
+}
+
 void SlideDeckViewModel::saveAllEdits() {
-    flushSlidesToComponents(-1);
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+    }
+    const int editedIdx = m_pendingFlushSlideIndex;
+    m_pendingFlushSlideIndex = -1;
+    flushSlidesToComponents(editedIdx);
     if (m_saveTimer) {
         m_saveTimer->stop();
     }
@@ -760,7 +799,11 @@ void SlideDeckViewModel::insertBlankSlideAfter(int index) {
     m_slides.insert(newIndex, slide);
     endInsertRows();
 
-    // Persist immediately
+    // Persist immediately (cancel any pending debounced flush first)
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+    }
+    m_pendingFlushSlideIndex = -1;
     flushSlidesToComponents(newIndex);
     saveDeck();
     emit slideAdded(newIndex);
@@ -775,7 +818,11 @@ void SlideDeckViewModel::removeSlideAndSave(int index) {
     endRemoveRows();
     delete slide;
 
-    // Persist immediately
+    // Persist immediately (cancel any pending debounced flush first)
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+    }
+    m_pendingFlushSlideIndex = -1;
     flushSlidesToComponents(-1);
     saveDeck();
     emit slideRemoved(index);
@@ -843,6 +890,10 @@ void SlideDeckViewModel::splitComponentGroup(int slideIndex, const QString& newC
     emit dataChanged(index(slideIndex, 0), index(static_cast<int>(m_slides.size()) - 1, 0), {ComponentNameRole, IsFirstRole});
 
     // Save modified slides to components FIRST, before changing the arrangement
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+    }
+    m_pendingFlushSlideIndex = -1;
     flushSlidesToComponents(-1);
 
     // Update the active arrangement
@@ -862,6 +913,7 @@ void SlideDeckViewModel::splitComponentGroup(int slideIndex, const QString& newC
     }
 
     // Save changes to disk
+    emit availableComponentNamesChanged();
     saveDeck();
     emit slidesUpdated();
 }
@@ -920,29 +972,30 @@ QVariantMap SlideDeckViewModel::getSlideDataForPreview(int index) const {
 }
 
 QList<SlideData> SlideDeckViewModel::toSlideDataList() const {
+    const int count = static_cast<int>(m_slides.size());
     QList<SlideData> dataList;
-    for (int i = 0; i < m_slides.size(); ++i) {
-        SlideData data;
-        data.lines = m_slides[i]->plainText().split('\n');
-        data.layouts = m_slides[i]->layouts();
-        data.foregroundImage = m_slides[i]->foregroundImage();
-        data.componentName = m_slides[i]->property("componentName").toString();
-        
-        // Calculate component instance bounds by arrangementIndex
-        int arrIdx = m_slides[i]->property("arrangementIndex").toInt();
-        int start = i;
-        while (start > 0 && m_slides[start - 1]->property("arrangementIndex").toInt() == arrIdx) {
-            start--;
+    dataList.reserve(count);
+
+    // Single-pass O(N) run-length grouping by arrangementIndex
+    int runStart = 0;
+    while (runStart < count) {
+        const int arrIdx = m_slides[runStart]->property("arrangementIndex").toInt();
+        int runEnd = runStart + 1;
+        while (runEnd < count && m_slides[runEnd]->property("arrangementIndex").toInt() == arrIdx) {
+            ++runEnd;
         }
-        int end = i;
-        while (end + 1 < m_slides.size() && m_slides[end + 1]->property("arrangementIndex").toInt() == arrIdx) {
-            end++;
+        const int runLen = runEnd - runStart;
+        for (int i = runStart; i < runEnd; ++i) {
+            SlideData data;
+            data.lines = m_slides[i]->plainText().split(QLatin1Char('\n'));
+            data.layouts = m_slides[i]->layouts();
+            data.foregroundImage = m_slides[i]->foregroundImage();
+            data.componentName = m_slides[i]->property("componentName").toString();
+            data.groupSlideCount = runLen;
+            data.groupSlideIndex = i - runStart;
+            dataList.append(std::move(data));
         }
-        
-        data.groupSlideCount = (end - start) + 1;
-        data.groupSlideIndex = i - start;
-        
-        dataList.append(data);
+        runStart = runEnd;
     }
     return dataList;
 }
@@ -1101,6 +1154,12 @@ void SlideDeckViewModel::saveDeck() {
 }
 
 void SlideDeckViewModel::performSaveDeck() {
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+        const int editedIdx = m_pendingFlushSlideIndex;
+        m_pendingFlushSlideIndex = -1;
+        flushSlidesToComponents(editedIdx);
+    }
     if (m_deck) {
         ShowSerializer::saveDeckToFile(m_deck);
     }

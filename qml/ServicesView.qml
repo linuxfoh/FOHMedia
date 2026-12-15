@@ -17,10 +17,10 @@ SplitView {
     property int activeInsertIndex: -1
 
     readonly property bool hasOpenDialog:
-        newServiceDialog.visible ||
+        (newServiceDialogLoader.item ? newServiceDialogLoader.item.visible : false) ||
         newBlankDeckDialog.visible ||
-        loadLyricsDialog.visible ||
-        loadServiceDialog.visible ||
+        (loadLyricsDialogLoader.item ? loadLyricsDialogLoader.item.visible : false) ||
+        (loadServiceDialogLoader.item ? loadServiceDialogLoader.item.visible : false) ||
         removeServicesDialog.visible ||
         confirmRemoveServiceDialog.visible ||
         confirmRemoveDeckDialog.visible ||
@@ -40,8 +40,11 @@ SplitView {
     }
 
     function openNewServiceDialog() {
-        newServiceInput.text = ""
-        newServiceDialog.open()
+        if (!newServiceDialogLoader.active) {
+            newServiceDialogLoader.active = true
+        } else if (newServiceDialogLoader.item) {
+            newServiceDialogLoader.item.open()
+        }
     }
 
     function openAddImageDeckDialog() {
@@ -49,11 +52,19 @@ SplitView {
     }
 
     function openAddLyricsDialog() {
-        loadLyricsDialog.open()
+        if (!loadLyricsDialogLoader.active) {
+            loadLyricsDialogLoader.active = true
+        } else if (loadLyricsDialogLoader.item) {
+            loadLyricsDialogLoader.item.open()
+        }
     }
 
     function openLoadServiceDialog() {
-        loadServiceDialog.open()
+        if (!loadServiceDialogLoader.active) {
+            loadServiceDialogLoader.active = true
+        } else if (loadServiceDialogLoader.item) {
+            loadServiceDialogLoader.item.open()
+        }
     }
 
     function toggleEditArrangement() {
@@ -293,15 +304,21 @@ SplitView {
                 }
             }
 
-            Dialog {
-                id: loadServiceDialog
-                title: "Load Service"
-                standardButtons: Dialog.Cancel
-                width: 400
-                height: 500
-                parent: Overlay.overlay
-                anchors.centerIn: parent
-                focus: true
+            Loader {
+                id: loadServiceDialogLoader
+                visible: false
+                active: false
+                onLoaded: if (item) item.open()
+                sourceComponent: Component {
+                    Dialog {
+                        id: loadServiceDialog
+                        title: "Load Service"
+                        standardButtons: Dialog.Cancel
+                        width: 400
+                        height: 500
+                        parent: Overlay.overlay
+                        anchors.centerIn: parent
+                        focus: true
 
                 property var allShows: []
                 property var filteredShows: []
@@ -383,15 +400,23 @@ SplitView {
                     }
                 }
             }
+                }
+            }
             
-            Dialog {
-                id: newServiceDialog
-                title: "New Service"
-                standardButtons: Dialog.Ok | Dialog.Cancel
-                width: 300
-                parent: Overlay.overlay
-                anchors.centerIn: parent
-                focus: true
+            Loader {
+                id: newServiceDialogLoader
+                visible: false
+                active: false
+                onLoaded: if (item) item.open()
+                sourceComponent: Component {
+                    Dialog {
+                        id: newServiceDialog
+                        title: "New Service"
+                        standardButtons: Dialog.Ok | Dialog.Cancel
+                        width: 300
+                        parent: Overlay.overlay
+                        anchors.centerIn: parent
+                        focus: true
 
                 property bool hasManualName: false
 
@@ -410,6 +435,7 @@ SplitView {
                 }
                 
                 onOpened: {
+                    newServiceInput.text = ""
                     hasManualName = false
                     updateAutoName()
                     Qt.callLater(function() {
@@ -543,6 +569,8 @@ SplitView {
                         onTextEdited: newServiceDialog.hasManualName = true
                         onAccepted: newServiceDialog.accept()
                     }
+                }
+            }
                 }
             }
             
@@ -701,15 +729,21 @@ SplitView {
                 }
             }
 
-            Dialog {
-                id: loadLyricsDialog
-                title: "Add Slide Deck"
-                standardButtons: Dialog.Close
-                width: 400
-                height: 520
-                parent: Overlay.overlay
-                anchors.centerIn: parent
-                focus: true
+            Loader {
+                id: loadLyricsDialogLoader
+                visible: false
+                active: false
+                onLoaded: if (item) item.open()
+                sourceComponent: Component {
+                    Dialog {
+                        id: loadLyricsDialog
+                        title: "Add Slide Deck"
+                        standardButtons: Dialog.Close
+                        width: 400
+                        height: 520
+                        parent: Overlay.overlay
+                        anchors.centerIn: parent
+                        focus: true
 
                 property var allDecks: []
                 property var filteredDecks: []
@@ -886,6 +920,8 @@ SplitView {
                             }
                         }
                     }
+                }
+            }
                 }
             }
 
@@ -1268,12 +1304,21 @@ SplitView {
                 }
             }
 
-            // Editable Arrangement Editor (matches Slide Deck Editor's Arrangement Studio)
-            Rectangle {
-                id: arrangementGroup
+            // Editable Arrangement Editor (lazy-loaded only while editing arrangement)
+            Loader {
+                id: arrangementEditorLoader
                 Layout.fillWidth: true
-                visible: servicesView.isEditingArrangement
-                implicitHeight: arrInnerCol.implicitHeight + 24
+                Layout.preferredHeight: item ? item.implicitHeight : 0
+                active: servicesView.isEditingArrangement
+                visible: active
+                sourceComponent: arrangementEditorComponent
+            }
+
+            Component {
+                id: arrangementEditorComponent
+                Rectangle {
+                    id: arrangementGroup
+                    implicitHeight: arrInnerCol.implicitHeight + 24
                 radius: 8
                 color: "#222226"
                 border.color: "#303038"
@@ -2038,6 +2083,7 @@ SplitView {
                         }
                     }
                 }
+            }
             }
 
             // Read-only Arrangement Chips (matches studio Arrangement Editor pill theme)

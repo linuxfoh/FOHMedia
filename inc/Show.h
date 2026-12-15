@@ -67,6 +67,7 @@ public:
     void replaceDeck(int index, SlideDeck* newDeck);
 
     void notifyActiveChanged();
+    void notifyDeckActiveChanged(int deckIndex);
 
     QString sourceFile() const { return m_sourceFile; }
     void setSourceFile(const QString& file) { m_sourceFile = file; }

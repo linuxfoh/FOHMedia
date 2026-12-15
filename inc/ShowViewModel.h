@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QPointer>
 #include <QList>
 
@@ -108,6 +109,13 @@ private slots:
 private:
     void connectShow(Show* show);
     void disconnectShow(Show* show);
+
+    struct CachedShowSummary {
+        qint64 mtimeMs = 0;
+        qint64 fileSize = 0;
+        QStringList decks;
+    };
+    mutable QHash<QString, CachedShowSummary> m_showsWithDecksCache;
     
     QList<QPointer<Show>> m_shows;
     int m_activeIndex = -1;
