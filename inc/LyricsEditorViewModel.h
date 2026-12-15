@@ -239,6 +239,7 @@ private:
     ImageSlidesListModel* m_imageSlidesModel = nullptr;
     LibraryDeckListModel* m_libraryDeckModel = nullptr;
     LibraryDeckFilterProxyModel* m_filteredLibraryModel = nullptr;
+    QString m_librarySearchQuery;
     QString m_rawLyricsText;
     QMap<QString, QString> m_screenLayouts;
     QVariantList m_libraryFiles;

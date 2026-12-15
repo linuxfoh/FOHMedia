@@ -209,12 +209,15 @@ QObject* LyricsEditorViewModel::filteredLibraryModel() const {
 }
 
 QString LyricsEditorViewModel::librarySearchQuery() const {
-    return m_filteredLibraryModel ? m_filteredLibraryModel->searchQuery() : QString();
+    return m_librarySearchQuery;
 }
 
 void LyricsEditorViewModel::setLibrarySearchQuery(const QString& query) {
-    if (m_filteredLibraryModel && m_filteredLibraryModel->searchQuery() != query.trimmed().toLower()) {
-        m_filteredLibraryModel->setSearchQuery(query);
+    if (m_librarySearchQuery != query) {
+        m_librarySearchQuery = query;
+        if (m_filteredLibraryModel) {
+            m_filteredLibraryModel->setSearchQuery(query);
+        }
         emit libraryFilterChanged();
     }
 }

@@ -3726,6 +3726,7 @@ private slots:
             QVERIFY(totalCount >= 2);
 
             lvm.setLibrarySearchQuery(QStringLiteral("Batch4Amazing"));
+            QCOMPARE(lvm.librarySearchQuery(), QStringLiteral("Batch4Amazing"));
             QCOMPARE(filtered->rowCount(), 1);
             QVERIFY(lvm.filteredLibraryFilenameAt(0).contains(QStringLiteral("Batch4AmazingGrace")));
 
@@ -3846,6 +3847,12 @@ private slots:
             const QString lyrContent = QString::fromUtf8(lyrFile.readAll());
             QVERIFY(lyrContent.contains("AppContext.lyricsModel.filteredLibraryModel"));
             QVERIFY(lyrContent.contains("id: rawLyricsSyncTimer"));
+            QVERIFY(lyrContent.contains("id: clearSearchBtn"));
+            QVERIFY(lyrContent.contains("iconName: \"close\""));
+            QVERIFY(lyrContent.contains("defaultArrCombo.syncIndex()"));
+            QVERIFY(lyrContent.contains("activeArrCombo.syncIndex()"));
+            QVERIFY(!lyrContent.contains("defaultArrCombo.find("));
+            QVERIFY(!lyrContent.contains("activeArrCombo.find("));
 
             QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/ServicesView.qml");
             QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));

@@ -12,7 +12,7 @@ Item {
     width: StackView.view ? StackView.view.width : (parent ? parent.width : 0)
     height: StackView.view ? StackView.view.height : (parent ? parent.height : 0)
 
-    property string libraryFilter: "all" // "all" | "lyrics" | "images"
+    property string libraryFilter: AppContext.lyricsModel ? AppContext.lyricsModel.libraryTypeFilter : "all" // "all" | "lyrics" | "images"
     property string editorMode: "lyrics" // "lyrics" | "images"
     property string previewScreen: "Audience"
     property int replaceSlideIndex: -1
@@ -41,6 +41,12 @@ Item {
         function onCurrentDeckChanged() {
             root.replaceSlideIndex = -1
             root.editorMode = AppContext.lyricsModel.isCurrentDeckImageDeck ? "images" : "lyrics"
+            defaultArrCombo.syncIndex()
+            activeArrCombo.syncIndex()
+            Qt.callLater(function() {
+                defaultArrCombo.syncIndex()
+                activeArrCombo.syncIndex()
+            })
         }
     }
 
@@ -57,6 +63,14 @@ Item {
         if (visible && _completedInit) {
             AppContext.lyricsModel.refreshLibrary()
             AppContext.lyricsModel.notifyAvailableLayoutsChanged()
+            if (searchField.text !== AppContext.lyricsModel.librarySearchQuery) {
+                searchField.text = AppContext.lyricsModel.librarySearchQuery
+            }
+            if (root.libraryFilter !== AppContext.lyricsModel.libraryTypeFilter) {
+                root.libraryFilter = AppContext.lyricsModel.libraryTypeFilter
+            }
+            defaultArrCombo.syncIndex()
+            activeArrCombo.syncIndex()
         }
     }
 
@@ -340,10 +354,41 @@ Item {
                     Layout.topMargin: 0
                     placeholderText: "Search library..."
                     selectByMouse: true
+                    rightPadding: clearSearchBtn.visible ? 28 : 8
+                    Component.onCompleted: {
+                        if (AppContext.lyricsModel && AppContext.lyricsModel.librarySearchQuery !== "") {
+                            text = AppContext.lyricsModel.librarySearchQuery
+                        }
+                    }
                     onTextChanged: {
                         libraryList.currentIndex = -1
-                        if (AppContext.lyricsModel) {
+                        if (AppContext.lyricsModel && AppContext.lyricsModel.librarySearchQuery !== text) {
                             AppContext.lyricsModel.librarySearchQuery = text
+                        }
+                    }
+                    Keys.onEscapePressed: (event) => {
+                        if (text.length > 0) {
+                            text = ""
+                            event.accepted = true
+                        }
+                    }
+                    FohIconButton {
+                        id: clearSearchBtn
+                        iconName: "close"
+                        iconSize: 12
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        normalColor: "#8a8c98"
+                        hoverColor: "#ffffff"
+                        tooltipText: "Clear search"
+                        visible: searchField.text.length > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        onClicked: {
+                            searchField.text = ""
+                            libraryList.currentIndex = -1
+                            searchField.forceActiveFocus()
                         }
                     }
                     Keys.onUpPressed: (event) => {
@@ -1743,18 +1788,23 @@ Item {
                                 id: defaultArrCombo
                                 Layout.fillWidth: true
                                 model: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.arrangementNames : []
+                                function syncIndex() {
+                                    let deck = AppContext.lyricsModel ? AppContext.lyricsModel.currentDeck : null
+                                    if (!deck || !model || model.length === 0) {
+                                        currentIndex = -1
+                                        return
+                                    }
+                                    let idx = model.indexOf(deck.defaultArrangementName)
+                                    if (currentIndex !== idx) {
+                                        currentIndex = idx
+                                    }
+                                }
+                                onModelChanged: syncIndex()
+                                Component.onCompleted: syncIndex()
                                 onActivated: function(idx) {
                                     if (AppContext.lyricsModel.currentDeck && idx >= 0) {
                                         AppContext.lyricsModel.setDefaultArrangementName(AppContext.lyricsModel.currentDeck.arrangementNames[idx])
                                     }
-                                }
-                            }
-                            Binding {
-                                target: defaultArrCombo
-                                property: "currentIndex"
-                                value: {
-                                    if (!AppContext.lyricsModel.currentDeck) return -1
-                                    return defaultArrCombo.find(AppContext.lyricsModel.currentDeck.defaultArrangementName)
                                 }
                             }
 
@@ -1768,6 +1818,19 @@ Item {
                                 id: activeArrCombo
                                 Layout.fillWidth: true
                                 model: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.arrangementNames : []
+                                function syncIndex() {
+                                    let deck = AppContext.lyricsModel ? AppContext.lyricsModel.currentDeck : null
+                                    if (!deck || !model || model.length === 0) {
+                                        currentIndex = -1
+                                        return
+                                    }
+                                    let idx = model.indexOf(deck.activeArrangementName)
+                                    if (currentIndex !== idx) {
+                                        currentIndex = idx
+                                    }
+                                }
+                                onModelChanged: syncIndex()
+                                Component.onCompleted: syncIndex()
                                 onActivated: function(idx) {
                                     if (AppContext.lyricsModel.currentDeck && idx >= 0) {
                                         AppContext.lyricsModel.setActiveArrangementName(AppContext.lyricsModel.currentDeck.arrangementNames[idx])
@@ -1775,12 +1838,13 @@ Item {
                                     }
                                 }
                             }
-                            Binding {
-                                target: activeArrCombo
-                                property: "currentIndex"
-                                value: {
-                                    if (!AppContext.lyricsModel.currentDeck) return -1
-                                    return activeArrCombo.find(AppContext.lyricsModel.currentDeck.activeArrangementName)
+                            Connections {
+                                target: AppContext.lyricsModel ? AppContext.lyricsModel.currentDeck : null
+                                function onDefaultArrangementChanged() { defaultArrCombo.syncIndex() }
+                                function onActiveArrangementChanged() { activeArrCombo.syncIndex() }
+                                function onArrangementsChanged() {
+                                    defaultArrCombo.syncIndex()
+                                    activeArrCombo.syncIndex()
                                 }
                             }
                         }
