@@ -75,9 +75,15 @@ private:
         qint64 lastSeenMs = 0;
     };
 
+    struct HostAddressEntry {
+        QString ip;
+        qint64 lastSeenMs = 0;
+    };
+
     void readPendingFromSocket(QUdpSocket* socket);
     void resolveAndUpsert(const PendingInstance& inst);
     void upsertDevice(const DiscoveredChromecast& dev);
+    void pruneStaleEntries(qint64 nowMs);
 
     QUdpSocket* m_multicastSocket = nullptr;
     QUdpSocket* m_querySocket = nullptr;
@@ -85,6 +91,6 @@ private:
     bool m_scanning = false;
 
     QList<DiscoveredChromecast> m_devices;
-    QHash<QString, PendingInstance> m_instances;   // key: lowercase instanceName
-    QHash<QString, QString> m_hostAddresses;       // key: lowercase targetHost -> IPv4 string
+    QHash<QString, PendingInstance> m_instances;        // key: lowercase instanceName
+    QHash<QString, HostAddressEntry> m_hostAddresses;   // key: lowercase targetHost -> IPv4 + timestamp
 };

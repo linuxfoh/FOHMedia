@@ -21,19 +21,49 @@ Dialog {
     property string selectedFileUrl: ""
     property int selectedIndex: -1
     property string hoveredVideoPath: ""
-    
+    property string _pendingHoverVideoPath: ""
+
+    Timer {
+        id: pickerHoverDelayTimer
+        interval: 250
+        repeat: false
+        onTriggered: {
+            if (mediaPicker.visible && mediaPicker.mediaType === "video" && mediaPicker._pendingHoverVideoPath !== "") {
+                mediaPicker.hoveredVideoPath = mediaPicker._pendingHoverVideoPath
+            }
+        }
+    }
+
+    function requestVideoHoverPreview(path) {
+        mediaPicker._pendingHoverVideoPath = path
+        if (mediaPicker.hoveredVideoPath !== path) {
+            mediaPicker.hoveredVideoPath = ""
+            pickerHoverDelayTimer.restart()
+        }
+    }
+
+    function cancelVideoHoverPreview(path) {
+        if (!path || mediaPicker._pendingHoverVideoPath === path) {
+            mediaPicker._pendingHoverVideoPath = ""
+            pickerHoverDelayTimer.stop()
+        }
+        if (!path || mediaPicker.hoveredVideoPath === path) {
+            mediaPicker.hoveredVideoPath = ""
+        }
+    }
+
     onOpened: {
         selectedFilePath = ""
         selectedFileUrl = ""
         selectedIndex = -1
-        hoveredVideoPath = ""
+        cancelVideoHoverPreview("")
         if (mediaModel) {
             mediaModel.refresh()
         }
     }
 
     onClosed: {
-        hoveredVideoPath = ""
+        cancelVideoHoverPreview("")
         if (mediaType === "video" && AppContext.videoMediaModel) {
             AppContext.videoMediaModel.cancelPendingThumbnails()
         }
@@ -201,14 +231,12 @@ Dialog {
 
                     onEntered: {
                         if (mediaPicker.mediaType === "video") {
-                            mediaPicker.hoveredVideoPath = filePath
+                            mediaPicker.requestVideoHoverPreview(filePath)
                         }
                     }
 
                     onExited: {
-                        if (mediaPicker.hoveredVideoPath === filePath) {
-                            mediaPicker.hoveredVideoPath = ""
-                        }
+                        mediaPicker.cancelVideoHoverPreview(filePath)
                     }
                     
                     onClicked: {

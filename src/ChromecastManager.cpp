@@ -49,6 +49,19 @@ void ChromecastManager::updateDeviceStatus(const QString& host,
                                            double rttMs,
                                            const QString& error) {
     const QString key = makeEndpointKey(host, port);
+    const auto existingIt = m_statuses.constFind(key);
+    if (existingIt != m_statuses.constEnd()) {
+        const DeviceStatus& prev = existingIt.value();
+        const bool sameRtt = (prev.rttMs < 0.0 && rttMs < 0.0) ||
+                             (prev.rttMs >= 0.0 && rttMs >= 0.0 && qRound(prev.rttMs) == qRound(rttMs));
+        if (prev.state == state &&
+            prev.label == label &&
+            prev.error == error &&
+            sameRtt) {
+            return;
+        }
+    }
+
     DeviceStatus status;
     status.state = state;
     status.label = label;

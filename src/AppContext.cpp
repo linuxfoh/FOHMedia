@@ -281,21 +281,29 @@ QString AppContext::formatShortcut(const QString& sequence) const {
 }
 
 QString AppContext::fixedFontFamily() const {
-    return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    if (!m_fixedFontCached) {
+        m_cachedFixedFontFamily = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+        m_fixedFontCached = true;
+    }
+    return m_cachedFixedFontFamily;
 }
 
 QStringList AppContext::monospaceFontFamilies() const {
-    QStringList result;
-    const QString defaultFixed = fixedFontFamily();
-    const QStringList allFamilies = QFontDatabase::families();
-    for (const QString& family : allFamilies) {
-        if (QFontDatabase::isFixedPitch(family)) {
-            result.append(family);
+    if (!m_monospaceFontsCached) {
+        QStringList result;
+        const QString defaultFixed = fixedFontFamily();
+        const QStringList allFamilies = QFontDatabase::families();
+        for (const QString& family : allFamilies) {
+            if (QFontDatabase::isFixedPitch(family)) {
+                result.append(family);
+            }
         }
+        if (!defaultFixed.isEmpty() && !result.contains(defaultFixed)) {
+            result.append(defaultFixed);
+        }
+        result.sort(Qt::CaseInsensitive);
+        m_cachedMonospaceFontFamilies = std::move(result);
+        m_monospaceFontsCached = true;
     }
-    if (!defaultFixed.isEmpty() && !result.contains(defaultFixed)) {
-        result.append(defaultFixed);
-    }
-    result.sort(Qt::CaseInsensitive);
-    return result;
+    return m_cachedMonospaceFontFamilies;
 }

@@ -16,6 +16,7 @@
 #include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QQuickStyle>
 
 #include "AppContext.h"
@@ -31,15 +32,14 @@
 #include "WebStageServer.h"
 
 int main(int argc, char *argv[]) {
-    // Enable alpha buffer for transparent QQuickWindow / QQuickView instances
-    QQuickWindow::setDefaultAlphaBuffer(true);
-    QSurfaceFormat defaultFormat;
-    defaultFormat.setAlphaBufferSize(8);
-    QSurfaceFormat::setDefaultFormat(defaultFormat);
-
-    // Suppress noisy FFmpeg, Qt Multimedia, and Wayland text input logs
+    // Suppress noisy FFmpeg, Qt Multimedia (including av_dump_format), and Wayland text input logs
+    // Must be set before any Qt call initializes QLoggingRegistry.
     qputenv("QT_LOGGING_RULES", "qt.multimedia.*=false;qt.qpa.wayland.textinput=false");
-    
+    QLoggingCategory::setFilterRules(QStringLiteral(
+        "qt.multimedia.*=false\n"
+        "qt.qpa.wayland.textinput=false"
+    ));
+
     // Suppress low-level FFmpeg and hardware decoder stderr spam
     qputenv("AV_LOG_LEVEL", "quiet");
     qputenv("VDPAU_LOG", "0");
@@ -48,6 +48,12 @@ int main(int argc, char *argv[]) {
     // Force Qt Quick Controls to use the Fusion style
     // (Bypasses CMake's qtquickcontrols2.conf resource nesting bug)
     qputenv("QT_QUICK_CONTROLS_STYLE", "Fusion");
+
+    // Enable alpha buffer for transparent QQuickWindow / QQuickView instances
+    QQuickWindow::setDefaultAlphaBuffer(true);
+    QSurfaceFormat defaultFormat;
+    defaultFormat.setAlphaBufferSize(8);
+    QSurfaceFormat::setDefaultFormat(defaultFormat);
 
     QApplication app(argc, argv);
     app.setWindowIcon(QIcon(":/icon.png"));

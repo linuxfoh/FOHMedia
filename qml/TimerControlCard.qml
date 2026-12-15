@@ -18,15 +18,7 @@ Rectangle {
     property bool isNegative: model.isNegative
     property int timerState: model.state // 0: Stopped, 1: Running, 2: Expired
 
-    // Edit state buffers (fast direct entry — no tumbler rollers!)
-    property int editType: 0
-    property int editDurHours: 0
-    property int editDurMins: 5
-    property int editDurSecs: 0
-    property int editTargetHour12: 10
-    property int editTargetMin: 0
-    property int editTargetSec: 0
-    property bool editTargetPM: false
+    signal deleteRequested(string timerId, string timerName)
 
     height: mainLayout.implicitHeight + 16
     radius: 8
@@ -91,137 +83,8 @@ Rectangle {
         return pad2(m) + ":" + pad2(s)
     }
 
-    function setDurationSeconds(totalSecs) {
-        let clamped = Math.max(0, Math.min(86399, Math.round(totalSecs)))
-        root.editDurHours = Math.floor(clamped / 3600)
-        root.editDurMins = Math.floor((clamped % 3600) / 60)
-        root.editDurSecs = clamped % 60
-        syncDurationFields()
-    }
-
-    function nudgeDurationSeconds(deltaSecs) {
-        let cur = root.editDurHours * 3600 + root.editDurMins * 60 + root.editDurSecs
-        setDurationSeconds(cur + deltaSecs)
-    }
-
-    function syncDurationFields() {
-        durHrField.text = pad2(root.editDurHours)
-        durMinField.text = pad2(root.editDurMins)
-        durSecField.text = pad2(root.editDurSecs)
-    }
-
-    function setTargetFromDate(d) {
-        let h24 = d.getHours()
-        root.editTargetPM = (h24 >= 12)
-        let h12 = h24 % 12
-        root.editTargetHour12 = (h12 === 0) ? 12 : h12
-        root.editTargetMin = d.getMinutes()
-        root.editTargetSec = d.getSeconds()
-        syncTargetFields()
-    }
-
-    function syncTargetFields() {
-        tgtHrField.text = pad2(root.editTargetHour12)
-        tgtMinField.text = pad2(root.editTargetMin)
-        tgtSecField.text = pad2(root.editTargetSec)
-    }
-
-    function snapTargetNextInterval(intervalMins) {
-        let now = new Date()
-        let totalMins = now.getHours() * 60 + now.getMinutes()
-        let nextBucket = (Math.floor(totalMins / intervalMins) + 1) * intervalMins
-        let d = new Date(now.getTime())
-        d.setHours(Math.floor(nextBucket / 60) % 24)
-        d.setMinutes(nextBucket % 60)
-        d.setSeconds(0)
-        setTargetFromDate(d)
-    }
-
-    function snapTargetRelativeMins(addMins) {
-        let d = new Date(Date.now() + addMins * 60000)
-        d.setSeconds(0)
-        setTargetFromDate(d)
-    }
-
     function openEditMode() {
-        nameField.text = root.timerName
-        root.editType = root.timerType
-
-        if (root.timerType === 1) {
-            setDurationSeconds(Math.floor(model.durationMs / 1000))
-        } else {
-            setDurationSeconds(300) // Sensible 5m default if user switches to Countdown
-        }
-
-        if (root.timerType === 2 && model.targetTime) {
-            setTargetFromDate(model.targetTime)
-        } else {
-            snapTargetNextInterval(30) // Sensible upcoming half-hour if user switches to Target Time
-        }
-
-        if (root.timerType === 3) {
-            let tzIdx = tzField.find(model.timezone)
-            if (tzIdx >= 0) tzField.currentIndex = tzIdx
-            else tzField.editText = model.timezone
-            is24Toggle.checked = model.is24Hour
-            dstToggle.checked = model.applyDST
-            let fmtIdx = formatCombo.find(model.formatString)
-            if (fmtIdx >= 0) formatCombo.currentIndex = fmtIdx
-            else formatCombo.editText = model.formatString
-        }
-
         root.uiState = 2
-        if (root.timerName === "New Timer") {
-            Qt.callLater(function() {
-                nameField.forceActiveFocus()
-                nameField.selectAll()
-            })
-        }
-    }
-
-    function commitEdit() {
-        let trimmedName = nameField.text.trim()
-        if (trimmedName === "") trimmedName = root.timerName
-
-        if (root.editType === 3) {
-            AppContext.timerManager.updateClock(
-                root.timerId,
-                trimmedName,
-                tzField.editText || tzField.currentText,
-                is24Toggle.checked,
-                dstToggle.checked,
-                formatCombo.editText || formatCombo.currentText
-            )
-        } else {
-            let duration = 0
-            let targetTime = new Date()
-
-            if (root.editType === 1) {
-                let h = Math.max(0, Math.min(23, parseInt(durHrField.text) || 0))
-                let m = Math.max(0, Math.min(59, parseInt(durMinField.text) || 0))
-                let s = Math.max(0, Math.min(59, parseInt(durSecField.text) || 0))
-                duration = (h * 3600 + m * 60 + s) * 1000
-            } else if (root.editType === 2) {
-                let h12 = Math.max(1, Math.min(12, parseInt(tgtHrField.text) || 12))
-                let m = Math.max(0, Math.min(59, parseInt(tgtMinField.text) || 0))
-                let s = Math.max(0, Math.min(59, parseInt(tgtSecField.text) || 0))
-                let h24 = h12
-                if (root.editTargetPM && h12 < 12) h24 = h12 + 12
-                if (!root.editTargetPM && h12 === 12) h24 = 0
-                targetTime.setHours(h24)
-                targetTime.setMinutes(m)
-                targetTime.setSeconds(s)
-            }
-
-            AppContext.timerManager.updateTimer(
-                root.timerId,
-                trimmedName,
-                root.editType,
-                duration,
-                targetTime
-            )
-        }
-        root.uiState = 1
     }
 
     Component.onCompleted: {
@@ -422,7 +285,7 @@ Rectangle {
                     }
 
                     Label {
-                        text: root.displayTimeText
+                        text: root.uiState === 0 ? root.displayTimeText : ""
                         color: root.readoutColor
                         font.pixelSize: 20
                         font.bold: true
@@ -566,7 +429,7 @@ Rectangle {
 
                 Label {
                     anchors.centerIn: parent
-                    text: root.displayTimeText
+                    text: root.uiState === 1 ? root.displayTimeText : ""
                     color: root.readoutColor
                     font.pixelSize: 30
                     font.bold: true
@@ -654,18 +517,171 @@ Rectangle {
                     implicitHeight: 28
                     destructive: true
                     tooltipText: "Delete Timer"
-                    onClicked: deleteDialog.open()
+                    onClicked: root.deleteRequested(root.timerId, root.timerName)
                 }
             }
         }
 
         // ==========================================
-        // EDIT STATE (uiState === 2) — Fast Direct Entry + Presets (NO Rollers!)
+        // EDIT STATE (uiState === 2) — Lazy-loaded only while editing!
         // ==========================================
-        ColumnLayout {
-            visible: root.uiState === 2
+        Loader {
+            id: editStateLoader
+            active: root.uiState === 2
+            visible: active
             Layout.fillWidth: true
+            sourceComponent: editStateComponent
+        }
+    }
+
+    Component {
+        id: editStateComponent
+        ColumnLayout {
+            id: editRoot
             spacing: 9
+
+            property int editType: 0
+            property int editDurHours: 0
+            property int editDurMins: 5
+            property int editDurSecs: 0
+            property int editTargetHour12: 10
+            property int editTargetMin: 0
+            property int editTargetSec: 0
+            property bool editTargetPM: false
+
+            function setDurationSeconds(totalSecs) {
+                let clamped = Math.max(0, Math.min(86399, Math.round(totalSecs)))
+                editRoot.editDurHours = Math.floor(clamped / 3600)
+                editRoot.editDurMins = Math.floor((clamped % 3600) / 60)
+                editRoot.editDurSecs = clamped % 60
+                syncDurationFields()
+            }
+
+            function nudgeDurationSeconds(deltaSecs) {
+                let cur = editRoot.editDurHours * 3600 + editRoot.editDurMins * 60 + editRoot.editDurSecs
+                setDurationSeconds(cur + deltaSecs)
+            }
+
+            function syncDurationFields() {
+                durHrField.text = root.pad2(editRoot.editDurHours)
+                durMinField.text = root.pad2(editRoot.editDurMins)
+                durSecField.text = root.pad2(editRoot.editDurSecs)
+            }
+
+            function setTargetFromDate(d) {
+                let h24 = d.getHours()
+                editRoot.editTargetPM = (h24 >= 12)
+                let h12 = h24 % 12
+                editRoot.editTargetHour12 = (h12 === 0) ? 12 : h12
+                editRoot.editTargetMin = d.getMinutes()
+                editRoot.editTargetSec = d.getSeconds()
+                syncTargetFields()
+            }
+
+            function syncTargetFields() {
+                tgtHrField.text = root.pad2(editRoot.editTargetHour12)
+                tgtMinField.text = root.pad2(editRoot.editTargetMin)
+                tgtSecField.text = root.pad2(editRoot.editTargetSec)
+            }
+
+            function snapTargetNextInterval(intervalMins) {
+                let now = new Date()
+                let totalMins = now.getHours() * 60 + now.getMinutes()
+                let nextBucket = (Math.floor(totalMins / intervalMins) + 1) * intervalMins
+                let d = new Date(now.getTime())
+                d.setHours(Math.floor(nextBucket / 60) % 24)
+                d.setMinutes(nextBucket % 60)
+                d.setSeconds(0)
+                setTargetFromDate(d)
+            }
+
+            function snapTargetRelativeMins(addMins) {
+                let d = new Date(Date.now() + addMins * 60000)
+                d.setSeconds(0)
+                setTargetFromDate(d)
+            }
+
+            function commitEdit() {
+                let trimmedName = nameField.text.trim()
+                if (trimmedName === "") trimmedName = root.timerName
+
+                if (editRoot.editType === 3) {
+                    AppContext.timerManager.updateClock(
+                        root.timerId,
+                        trimmedName,
+                        tzField.editText || tzField.currentText,
+                        is24Toggle.checked,
+                        dstToggle.checked,
+                        formatCombo.editText || formatCombo.currentText
+                    )
+                } else {
+                    let duration = 0
+                    let targetTime = new Date()
+
+                    if (editRoot.editType === 1) {
+                        let h = Math.max(0, Math.min(23, parseInt(durHrField.text) || 0))
+                        let m = Math.max(0, Math.min(59, parseInt(durMinField.text) || 0))
+                        let s = Math.max(0, Math.min(59, parseInt(durSecField.text) || 0))
+                        duration = (h * 3600 + m * 60 + s) * 1000
+                    } else if (editRoot.editType === 2) {
+                        let h12 = Math.max(1, Math.min(12, parseInt(tgtHrField.text) || 12))
+                        let m = Math.max(0, Math.min(59, parseInt(tgtMinField.text) || 0))
+                        let s = Math.max(0, Math.min(59, parseInt(tgtSecField.text) || 0))
+                        let h24 = h12
+                        if (editRoot.editTargetPM && h12 < 12) h24 = h12 + 12
+                        if (!editRoot.editTargetPM && h12 === 12) h24 = 0
+                        targetTime.setHours(h24)
+                        targetTime.setMinutes(m)
+                        targetTime.setSeconds(s)
+                    }
+
+                    AppContext.timerManager.updateTimer(
+                        root.timerId,
+                        trimmedName,
+                        editRoot.editType,
+                        duration,
+                        targetTime
+                    )
+                }
+                root.uiState = 1
+            }
+
+            Component.onCompleted: {
+                nameField.text = root.timerName
+                editRoot.editType = root.timerType
+
+                if (root.timerType === 1) {
+                    setDurationSeconds(Math.floor(model.durationMs / 1000))
+                } else {
+                    setDurationSeconds(300) // Sensible 5m default if user switches to Countdown
+                }
+
+                if (root.timerType === 2 && model.targetTime) {
+                    setTargetFromDate(model.targetTime)
+                } else {
+                    snapTargetNextInterval(30) // Sensible upcoming half-hour if user switches to Target Time
+                }
+
+                if (root.timerType === 3) {
+                    let tzIdx = tzField.find(model.timezone)
+                    if (tzIdx >= 0) tzField.currentIndex = tzIdx
+                    else tzField.editText = model.timezone
+                    is24Toggle.checked = model.is24Hour
+                    dstToggle.checked = model.applyDST
+                    let fmtIdx = formatCombo.find(model.formatString)
+                    if (fmtIdx >= 0) formatCombo.currentIndex = fmtIdx
+                    else formatCombo.editText = model.formatString
+                }
+
+                if (root.timerName === "New Timer") {
+                    Qt.callLater(function() {
+                        if (nameField) {
+                            nameField.forceActiveFocus()
+                            nameField.selectAll()
+                        }
+                    })
+                }
+            }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -692,7 +708,7 @@ Rectangle {
                 Layout.fillWidth: true
                 placeholderText: "Timer Name"
                 font.bold: true
-                onAccepted: root.commitEdit()
+                onAccepted: editRoot.commitEdit()
             }
 
             // 2x2 Segmented Timer Type Chips
@@ -715,8 +731,8 @@ Rectangle {
                         implicitHeight: 26
                         padding: 0
                         focusPolicy: Qt.NoFocus
-                        readonly property bool active: root.editType === modelData.id
-                        onClicked: root.editType = modelData.id
+                        readonly property bool active: editRoot.editType === modelData.id
+                        onClicked: editRoot.editType = modelData.id
 
                         background: Rectangle {
                             radius: 5
@@ -740,7 +756,7 @@ Rectangle {
 
             // ── COUNTDOWN DURATION (Direct HH:MM:SS + Presets + Nudge) ───────
             ColumnLayout {
-                visible: root.editType === 1
+                visible: editRoot.editType === 1
                 Layout.fillWidth: true
                 spacing: 8
 
@@ -771,12 +787,12 @@ Rectangle {
                                 selectByMouse: true
                                 validator: IntValidator { bottom: 0; top: 23 }
                                 onActiveFocusChanged: if (activeFocus) selectAll()
-                                onTextEdited: root.editDurHours = Math.max(0, Math.min(23, parseInt(text) || 0))
-                                onEditingFinished: text = root.pad2(root.editDurHours)
-                                onAccepted: root.commitEdit()
+                                onTextEdited: editRoot.editDurHours = Math.max(0, Math.min(23, parseInt(text) || 0))
+                                onEditingFinished: text = root.pad2(editRoot.editDurHours)
+                                onAccepted: editRoot.commitEdit()
                                 WheelHandler {
                                     onWheel: (ev) => {
-                                        root.nudgeDurationSeconds(ev.angleDelta.y > 0 ? 3600 : -3600)
+                                        editRoot.nudgeDurationSeconds(ev.angleDelta.y > 0 ? 3600 : -3600)
                                     }
                                 }
                             }
@@ -811,12 +827,12 @@ Rectangle {
                                 selectByMouse: true
                                 validator: IntValidator { bottom: 0; top: 59 }
                                 onActiveFocusChanged: if (activeFocus) selectAll()
-                                onTextEdited: root.editDurMins = Math.max(0, Math.min(59, parseInt(text) || 0))
-                                onEditingFinished: text = root.pad2(root.editDurMins)
-                                onAccepted: root.commitEdit()
+                                onTextEdited: editRoot.editDurMins = Math.max(0, Math.min(59, parseInt(text) || 0))
+                                onEditingFinished: text = root.pad2(editRoot.editDurMins)
+                                onAccepted: editRoot.commitEdit()
                                 WheelHandler {
                                     onWheel: (ev) => {
-                                        root.nudgeDurationSeconds(ev.angleDelta.y > 0 ? 60 : -60)
+                                        editRoot.nudgeDurationSeconds(ev.angleDelta.y > 0 ? 60 : -60)
                                     }
                                 }
                             }
@@ -851,12 +867,12 @@ Rectangle {
                                 selectByMouse: true
                                 validator: IntValidator { bottom: 0; top: 59 }
                                 onActiveFocusChanged: if (activeFocus) selectAll()
-                                onTextEdited: root.editDurSecs = Math.max(0, Math.min(59, parseInt(text) || 0))
-                                onEditingFinished: text = root.pad2(root.editDurSecs)
-                                onAccepted: root.commitEdit()
+                                onTextEdited: editRoot.editDurSecs = Math.max(0, Math.min(59, parseInt(text) || 0))
+                                onEditingFinished: text = root.pad2(editRoot.editDurSecs)
+                                onAccepted: editRoot.commitEdit()
                                 WheelHandler {
                                     onWheel: (ev) => {
-                                        root.nudgeDurationSeconds(ev.angleDelta.y > 0 ? 1 : -1)
+                                        editRoot.nudgeDurationSeconds(ev.angleDelta.y > 0 ? 1 : -1)
                                     }
                                 }
                             }
@@ -891,8 +907,8 @@ Rectangle {
                             focusPolicy: Qt.NoFocus
                             implicitHeight: 24
                             implicitWidth: 38
-                            readonly property bool active: (root.editDurHours * 3600 + root.editDurMins * 60 + root.editDurSecs) === modelData.secs
-                            onClicked: root.setDurationSeconds(modelData.secs)
+                            readonly property bool active: (editRoot.editDurHours * 3600 + editRoot.editDurMins * 60 + editRoot.editDurSecs) === modelData.secs
+                            onClicked: editRoot.setDurationSeconds(modelData.secs)
                             background: Rectangle {
                                 radius: 4
                                 color: durPresetChip.active
@@ -931,7 +947,7 @@ Rectangle {
                             padding: 0
                             focusPolicy: Qt.NoFocus
                             implicitHeight: 24
-                            onClicked: root.nudgeDurationSeconds(modelData.delta)
+                            onClicked: editRoot.nudgeDurationSeconds(modelData.delta)
                             background: Rectangle {
                                 radius: 4
                                 color: nudgeBtn.down ? "#343440" : (nudgeBtn.hovered ? "#2a2a34" : "#18181d")
@@ -953,7 +969,7 @@ Rectangle {
 
             // ── COUNTDOWN TO TARGET TIME (Direct HH:MM:SS + AM/PM + Smart Snap) ──
             ColumnLayout {
-                visible: root.editType === 2
+                visible: editRoot.editType === 2
                 Layout.fillWidth: true
                 spacing: 8
 
@@ -982,16 +998,16 @@ Rectangle {
                                 selectByMouse: true
                                 validator: IntValidator { bottom: 1; top: 12 }
                                 onActiveFocusChanged: if (activeFocus) selectAll()
-                                onTextEdited: root.editTargetHour12 = Math.max(1, Math.min(12, parseInt(text) || 12))
-                                onEditingFinished: text = root.pad2(root.editTargetHour12)
-                                onAccepted: root.commitEdit()
+                                onTextEdited: editRoot.editTargetHour12 = Math.max(1, Math.min(12, parseInt(text) || 12))
+                                onEditingFinished: text = root.pad2(editRoot.editTargetHour12)
+                                onAccepted: editRoot.commitEdit()
                                 WheelHandler {
                                     onWheel: (ev) => {
-                                        let next = root.editTargetHour12 + (ev.angleDelta.y > 0 ? 1 : -1)
+                                        let next = editRoot.editTargetHour12 + (ev.angleDelta.y > 0 ? 1 : -1)
                                         if (next > 12) next = 1
                                         if (next < 1) next = 12
-                                        root.editTargetHour12 = next
-                                        root.syncTargetFields()
+                                        editRoot.editTargetHour12 = next
+                                        editRoot.syncTargetFields()
                                     }
                                 }
                             }
@@ -1013,13 +1029,13 @@ Rectangle {
                                 selectByMouse: true
                                 validator: IntValidator { bottom: 0; top: 59 }
                                 onActiveFocusChanged: if (activeFocus) selectAll()
-                                onTextEdited: root.editTargetMin = Math.max(0, Math.min(59, parseInt(text) || 0))
-                                onEditingFinished: text = root.pad2(root.editTargetMin)
-                                onAccepted: root.commitEdit()
+                                onTextEdited: editRoot.editTargetMin = Math.max(0, Math.min(59, parseInt(text) || 0))
+                                onEditingFinished: text = root.pad2(editRoot.editTargetMin)
+                                onAccepted: editRoot.commitEdit()
                                 WheelHandler {
                                     onWheel: (ev) => {
-                                        root.editTargetMin = (root.editTargetMin + (ev.angleDelta.y > 0 ? 1 : 59)) % 60
-                                        root.syncTargetFields()
+                                        editRoot.editTargetMin = (editRoot.editTargetMin + (ev.angleDelta.y > 0 ? 1 : 59)) % 60
+                                        editRoot.syncTargetFields()
                                     }
                                 }
                             }
@@ -1041,13 +1057,13 @@ Rectangle {
                                 selectByMouse: true
                                 validator: IntValidator { bottom: 0; top: 59 }
                                 onActiveFocusChanged: if (activeFocus) selectAll()
-                                onTextEdited: root.editTargetSec = Math.max(0, Math.min(59, parseInt(text) || 0))
-                                onEditingFinished: text = root.pad2(root.editTargetSec)
-                                onAccepted: root.commitEdit()
+                                onTextEdited: editRoot.editTargetSec = Math.max(0, Math.min(59, parseInt(text) || 0))
+                                onEditingFinished: text = root.pad2(editRoot.editTargetSec)
+                                onAccepted: editRoot.commitEdit()
                                 WheelHandler {
                                     onWheel: (ev) => {
-                                        root.editTargetSec = (root.editTargetSec + (ev.angleDelta.y > 0 ? 1 : 59)) % 60
-                                        root.syncTargetFields()
+                                        editRoot.editTargetSec = (editRoot.editTargetSec + (ev.angleDelta.y > 0 ? 1 : 59)) % 60
+                                        editRoot.syncTargetFields()
                                     }
                                 }
                             }
@@ -1066,8 +1082,8 @@ Rectangle {
                                 focusPolicy: Qt.NoFocus
                                 implicitWidth: 36
                                 implicitHeight: 17
-                                readonly property bool active: !root.editTargetPM
-                                onClicked: root.editTargetPM = false
+                                readonly property bool active: !editRoot.editTargetPM
+                                onClicked: editRoot.editTargetPM = false
                                 background: Rectangle {
                                     radius: 3
                                     color: amBtn.active ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.24) : "#1c1d24"
@@ -1090,8 +1106,8 @@ Rectangle {
                                 focusPolicy: Qt.NoFocus
                                 implicitWidth: 36
                                 implicitHeight: 17
-                                readonly property bool active: root.editTargetPM
-                                onClicked: root.editTargetPM = true
+                                readonly property bool active: editRoot.editTargetPM
+                                onClicked: editRoot.editTargetPM = true
                                 background: Rectangle {
                                     radius: 3
                                     color: pmBtn.active ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.24) : "#1c1d24"
@@ -1131,8 +1147,8 @@ Rectangle {
                             implicitHeight: 24
                             implicitWidth: snapChipLbl.implicitWidth + 12
                             onClicked: {
-                                if (modelData.kind === "snap") root.snapTargetNextInterval(modelData.val)
-                                else root.snapTargetRelativeMins(modelData.val)
+                                if (modelData.kind === "snap") editRoot.snapTargetNextInterval(modelData.val)
+                                else editRoot.snapTargetRelativeMins(modelData.val)
                             }
                             background: Rectangle {
                                 radius: 4
@@ -1156,7 +1172,7 @@ Rectangle {
 
             // ── CLOCK SETTINGS ───────────────────────────────────────────────
             GridLayout {
-                visible: root.editType === 3
+                visible: editRoot.editType === 3
                 columns: 2
                 rowSpacing: 8
                 columnSpacing: 10
@@ -1221,7 +1237,7 @@ Rectangle {
                     padding: 0
                     implicitHeight: 28
                     implicitWidth: 68
-                    onClicked: root.commitEdit()
+                    onClicked: editRoot.commitEdit()
                     background: Rectangle {
                         radius: 5
                         color: saveEditBtn.down
@@ -1242,28 +1258,6 @@ Rectangle {
                     }
                 }
             }
-        }
-    }
-
-    Dialog {
-        id: deleteDialog
-        title: "Delete Timer"
-        standardButtons: Dialog.Yes | Dialog.No
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        padding: 20
-        width: 340
-
-        Label {
-            width: parent.width
-            text: "Delete the timer '" + root.timerName + "'?"
-            wrapMode: Text.WordWrap
-            color: "#d4d4dc"
-        }
-
-        onAccepted: {
-            AppContext.timerManager.removeTimer(root.timerId)
         }
     }
 }

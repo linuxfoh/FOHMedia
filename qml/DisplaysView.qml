@@ -10,7 +10,34 @@ Item {
     height: StackView.view ? StackView.view.height : (parent ? parent.height : 0)
 
     property int selectedIndex: 0
-    property var hardwareDisplaysCache: AppContext.screenModel ? AppContext.screenModel.getHardwareDisplays() : []
+    property int screenModelRev: 0
+    property bool _completedInit: false
+    property var hardwareDisplaysCache: []
+
+    readonly property var selectedScreen: {
+        let _ = root.screenModelRev
+        if (!AppContext.screenModel || root.selectedIndex < 0 || root.selectedIndex >= screenListView.count) {
+            return null
+        }
+        return AppContext.screenModel.screenAt(root.selectedIndex)
+    }
+
+    Connections {
+        target: AppContext.screenModel
+        function onScreensChanged() {
+            root.screenModelRev++
+            if (root.selectedIndex >= screenListView.count && screenListView.count > 0) {
+                root.selectedIndex = screenListView.count - 1
+            }
+        }
+    }
+
+    onSelectedIndexChanged: {
+        inspectorScroll.urlCopied = false
+        if (inspectorScroll.contentItem) {
+            inspectorScroll.contentItem.contentY = 0
+        }
+    }
 
     readonly property bool hasOpenDialog:
         newScreenDialog.visible ||
@@ -89,14 +116,27 @@ Item {
 
     Component.onCompleted: {
         refreshHardwareDisplays()
-        if (AppContext.chromecastManager) {
+        _completedInit = true
+        if (visible && AppContext.chromecastManager) {
             AppContext.chromecastManager.startDiscovery()
         }
     }
 
+    Component.onDestruction: {
+        if (AppContext.chromecastManager) {
+            AppContext.chromecastManager.stopDiscovery()
+        }
+    }
+
     onVisibleChanged: {
+        if (!_completedInit) return
         if (visible) {
             refreshHardwareDisplays()
+            if (AppContext.chromecastManager) {
+                AppContext.chromecastManager.startDiscovery()
+            }
+        } else if (AppContext.chromecastManager) {
+            AppContext.chromecastManager.stopDiscovery()
         }
     }
 
@@ -533,6 +573,7 @@ Item {
 
                                 readonly property bool isSelected: index === root.selectedIndex
                                 readonly property color dotColor: root.statusColor(model.disabled, model.presentationDisabled)
+                                readonly property var castTargets: model.hardwareDisplayIndex === -4 ? (model.chromecastTargets || []) : []
                                 readonly property int webClients: {
                                     let _ = root.webRev
                                     if (!AppContext.webStageServer) return 0
@@ -541,10 +582,11 @@ Item {
                                 }
                                 readonly property int castReadyCount: {
                                     let _ = root.castRev
-                                    if (model.hardwareDisplayIndex !== -4 || !model.chromecastTargets || !AppContext.chromecastManager) return 0
+                                    const targets = railItem.castTargets
+                                    if (!targets || targets.length === 0 || !AppContext.chromecastManager) return 0
                                     let ready = 0
-                                    for (let i = 0; i < model.chromecastTargets.length; i++) {
-                                        let t = model.chromecastTargets[i]
+                                    for (let i = 0; i < targets.length; i++) {
+                                        let t = targets[i]
                                         let st = AppContext.chromecastManager.getDeviceStatus(t.host, t.port)
                                         if (st && st.state === 5) ready++
                                     }
@@ -640,7 +682,7 @@ Item {
                                                     let kind = root.outputTypeShortName(model.hardwareDisplayIndex)
                                                     let res = model.width + "×" + model.height
                                                     if (model.hardwareDisplayIndex === -4) {
-                                                        let cnt = model.chromecastTargets ? model.chromecastTargets.length : 0
+                                                        let cnt = railItem.castTargets.length
                                                         return kind + " · " + cnt + (cnt === 1 ? " receiver" : " receivers")
                                                     }
                                                     return kind + " · " + res + (model.isFullscreen && model.hardwareDisplayIndex >= -1 ? " · FS" : "")
@@ -693,7 +735,7 @@ Item {
 
                                                 // Cast active badge
                                                 Rectangle {
-                                                    visible: !model.disabled && model.hardwareDisplayIndex === -4 && model.chromecastTargets && model.chromecastTargets.length > 0
+                                                    visible: !model.disabled && model.hardwareDisplayIndex === -4 && railItem.castTargets.length > 0
                                                     radius: 3
                                                     color: railItem.castReadyCount > 0 ? Qt.rgba(0.13, 0.77, 0.37, 0.16) : "#24242c"
                                                     border.color: railItem.castReadyCount > 0 ? Qt.rgba(0.13, 0.77, 0.37, 0.45) : "#363642"
@@ -703,7 +745,7 @@ Item {
                                                     Label {
                                                         id: castBadgeLbl
                                                         anchors.centerIn: parent
-                                                        text: "CAST " + railItem.castReadyCount + "/" + (model.chromecastTargets ? model.chromecastTargets.length : 0)
+                                                        text: "CAST " + railItem.castReadyCount + "/" + railItem.castTargets.length
                                                         font.pixelSize: 9
                                                         font.bold: true
                                                         color: railItem.castReadyCount > 0 ? "#86efac" : "#8e909c"
@@ -760,20 +802,28 @@ Item {
                         }
                     }
 
-                    // One inspector page per model item so model.<role> stays directly two-way bound
-                    Repeater {
-                        model: AppContext.screenModel
+                    // Single inspector bound to the currently selected display (replaces eager N-page Repeater)
+                    ScrollView {
+                        id: inspectorScroll
+                        anchors.fill: parent
+                        visible: inspectorScroll.hasScr
+                        clip: true
+                        contentWidth: availableWidth
 
-                        delegate: ScrollView {
-                            id: inspectorScroll
-                            anchors.fill: parent
-                            visible: index === root.selectedIndex
-                            clip: true
-                            contentWidth: availableWidth
-
-                            property var screenModel: model
-                            property int screenRowIndex: index
-                            property bool urlCopied: false
+                        readonly property var scr: root.selectedScreen
+                        readonly property bool hasScr: scr !== null && scr !== undefined && (scr.id !== undefined)
+                        readonly property int screenRowIndex: root.selectedIndex
+                        readonly property string scrName: hasScr ? scr.name : ""
+                        readonly property int scrHwIndex: hasScr ? scr.hardwareDisplayIndex : -1
+                        readonly property int scrWidth: hasScr ? scr.width : 1920
+                        readonly property int scrHeight: hasScr ? scr.height : 1080
+                        readonly property bool scrIsFullscreen: hasScr ? Boolean(scr.isFullscreen) : false
+                        readonly property bool scrIsLocked: hasScr ? Boolean(scr.isLocked) : false
+                        readonly property bool scrDisabled: hasScr ? Boolean(scr.disabled) : false
+                        readonly property bool scrPresDisabled: hasScr ? Boolean(scr.presentationDisabled) : false
+                        readonly property bool scrWebMirror: hasScr ? Boolean(scr.webMirrorEnabled) : false
+                        readonly property var scrCastTargets: hasScr && scr.chromecastTargets ? scr.chromecastTargets : []
+                        property bool urlCopied: false
 
                             Timer {
                                 id: copyResetTimer
@@ -829,8 +879,8 @@ Item {
                                                 Layout.preferredHeight: 122
                                                 Layout.alignment: Qt.AlignVCenter
 
-                                                readonly property real aspect: (model.width > 0 && model.height > 0)
-                                                                               ? Math.max(0.45, Math.min(2.6, model.width / model.height))
+                                                readonly property real aspect: (inspectorScroll.scrWidth > 0 && inspectorScroll.scrHeight > 0)
+                                                                               ? Math.max(0.45, Math.min(2.6, inspectorScroll.scrWidth / inspectorScroll.scrHeight))
                                                                                : (16.0 / 9.0)
                                                 readonly property real maxW: 188
                                                 readonly property real maxH: 106
@@ -839,7 +889,7 @@ Item {
 
                                                 // Subtle stand base for physical/windowed monitors
                                                 Rectangle {
-                                                    visible: model.hardwareDisplayIndex >= -1
+                                                    visible: inspectorScroll.scrHwIndex >= -1
                                                     anchors.top: monitorBezel.bottom
                                                     anchors.horizontalCenter: monitorBezel.horizontalCenter
                                                     width: 24
@@ -847,7 +897,7 @@ Item {
                                                     color: "#363640"
                                                 }
                                                 Rectangle {
-                                                    visible: model.hardwareDisplayIndex >= -1
+                                                    visible: inspectorScroll.scrHwIndex >= -1
                                                     anchors.top: monitorBezel.bottom
                                                     anchors.topMargin: 5
                                                     anchors.horizontalCenter: monitorBezel.horizontalCenter
@@ -860,15 +910,15 @@ Item {
                                                 Rectangle {
                                                     id: monitorBezel
                                                     anchors.centerIn: parent
-                                                    anchors.verticalCenterOffset: model.hardwareDisplayIndex >= -1 ? -4 : 0
+                                                    anchors.verticalCenterOffset: inspectorScroll.scrHwIndex >= -1 ? -4 : 0
                                                     width: parent.screenW
                                                     height: parent.screenH
                                                     radius: 6
-                                                    color: model.disabled ? "#141418" : "#111216"
+                                                    color: inspectorScroll.scrDisabled ? "#141418" : "#111216"
                                                     border.width: 2
                                                     border.color: {
-                                                        if (model.disabled) return "#34343e"
-                                                        if (model.presentationDisabled) return Qt.rgba(0.96, 0.62, 0.04, 0.75)
+                                                        if (inspectorScroll.scrDisabled) return "#34343e"
+                                                        if (inspectorScroll.scrPresDisabled) return Qt.rgba(0.96, 0.62, 0.04, 0.75)
                                                         return root.isPresenting ? "#22c55e" : "#4a4c5a"
                                                     }
 
@@ -879,7 +929,7 @@ Item {
                                                         color: "transparent"
                                                         border.color: "#ffffff"
                                                         border.width: 1
-                                                        opacity: model.disabled ? 0.04 : 0.08
+                                                        opacity: inspectorScroll.scrDisabled ? 0.04 : 0.08
                                                         radius: 2
                                                     }
 
@@ -891,7 +941,7 @@ Item {
                                                         width: 7
                                                         height: 7
                                                         radius: 3.5
-                                                        color: root.statusColor(model.disabled, model.presentationDisabled)
+                                                        color: root.statusColor(inspectorScroll.scrDisabled, inspectorScroll.scrPresDisabled)
                                                     }
 
                                                     // Top-right aspect badge
@@ -906,7 +956,7 @@ Item {
                                                         Label {
                                                             id: aspectLbl
                                                             anchors.centerIn: parent
-                                                            text: root.formatAspectRatio(model.width, model.height)
+                                                            text: root.formatAspectRatio(inspectorScroll.scrWidth, inspectorScroll.scrHeight)
                                                             font.pixelSize: 9
                                                             font.family: AppContext.fixedFontFamily
                                                             color: "#9a9ca8"
@@ -922,18 +972,18 @@ Item {
                                                         Label {
                                                             Layout.alignment: Qt.AlignHCenter
                                                             Layout.maximumWidth: parent.width
-                                                            text: model.name
+                                                            text: inspectorScroll.scrName
                                                             font.pixelSize: 12
                                                             font.bold: true
-                                                            color: model.disabled ? "#5c5e6a" : "#eef0f6"
+                                                            color: inspectorScroll.scrDisabled ? "#5c5e6a" : "#eef0f6"
                                                             elide: Text.ElideRight
                                                         }
                                                         Label {
                                                             Layout.alignment: Qt.AlignHCenter
-                                                            text: model.width + " × " + model.height
+                                                            text: inspectorScroll.scrWidth + " × " + inspectorScroll.scrHeight
                                                             font.pixelSize: 10
                                                             font.family: AppContext.fixedFontFamily
-                                                            color: model.disabled ? "#484a54" : "#8c8e9c"
+                                                            color: inspectorScroll.scrDisabled ? "#484a54" : "#8c8e9c"
                                                         }
                                                     }
                                                 }
@@ -962,7 +1012,7 @@ Item {
                                                                 color: "#8a8c98"
                                                             }
                                                             Rectangle {
-                                                                visible: model.isLocked === true
+                                                                visible: inspectorScroll.scrIsLocked
                                                                 radius: 3
                                                                 color: "#2b2b34"
                                                                 border.color: "#3c3c48"
@@ -992,16 +1042,16 @@ Item {
 
                                                         TextField {
                                                             Layout.fillWidth: true
-                                                            text: model.name
-                                                            enabled: !model.disabled
-                                                            opacity: model.disabled ? 0.55 : 1.0
+                                                            text: inspectorScroll.scrName
+                                                            enabled: !inspectorScroll.scrDisabled
+                                                            opacity: inspectorScroll.scrDisabled ? 0.55 : 1.0
                                                             font.pixelSize: 14
                                                             font.bold: true
                                                             onEditingFinished: {
                                                                 if (text.trim() !== "") {
-                                                                    model.name = text.trim()
+                                                                    AppContext.screenModel.setScreenName(inspectorScroll.screenRowIndex, text.trim())
                                                                 } else {
-                                                                    text = model.name
+                                                                    text = inspectorScroll.scrName
                                                                 }
                                                             }
                                                         }
@@ -1013,12 +1063,12 @@ Item {
                                                         implicitWidth: 34
                                                         implicitHeight: 34
                                                         destructive: true
-                                                        enabled: !model.isLocked
+                                                        enabled: !inspectorScroll.scrIsLocked
                                                         Layout.alignment: Qt.AlignBottom
-                                                        tooltipText: model.isLocked ? "System display cannot be removed" : "Remove Display"
+                                                        tooltipText: inspectorScroll.scrIsLocked ? "System display cannot be removed" : "Remove Display"
                                                         onClicked: {
                                                             deleteScreenDialog.screenIndex = inspectorScroll.screenRowIndex
-                                                            deleteScreenDialog.screenName = model.name
+                                                            deleteScreenDialog.screenName = inspectorScroll.scrName
                                                             deleteScreenDialog.open()
                                                         }
                                                     }
@@ -1057,11 +1107,8 @@ Item {
                                                                 Layout.fillHeight: true
                                                                 padding: 0
                                                                 focusPolicy: Qt.NoFocus
-                                                                readonly property bool active: !model.disabled && !model.presentationDisabled
-                                                                onClicked: {
-                                                                    if (model.disabled) model.disabled = false
-                                                                    if (model.presentationDisabled) model.presentationDisabled = false
-                                                                }
+                                                                readonly property bool active: !inspectorScroll.scrDisabled && !inspectorScroll.scrPresDisabled
+                                                                onClicked: AppContext.screenModel.setScreenOutputState(inspectorScroll.screenRowIndex, false, false)
                                                                 background: Rectangle {
                                                                     radius: 4
                                                                     color: modeLiveBtn.active
@@ -1095,11 +1142,8 @@ Item {
                                                                 Layout.fillHeight: true
                                                                 padding: 0
                                                                 focusPolicy: Qt.NoFocus
-                                                                readonly property bool active: !model.disabled && model.presentationDisabled
-                                                                onClicked: {
-                                                                    if (model.disabled) model.disabled = false
-                                                                    if (!model.presentationDisabled) model.presentationDisabled = true
-                                                                }
+                                                                readonly property bool active: !inspectorScroll.scrDisabled && inspectorScroll.scrPresDisabled
+                                                                onClicked: AppContext.screenModel.setScreenOutputState(inspectorScroll.screenRowIndex, false, true)
                                                                 background: Rectangle {
                                                                     radius: 4
                                                                     color: modeMonitorBtn.active
@@ -1133,11 +1177,8 @@ Item {
                                                                 Layout.fillHeight: true
                                                                 padding: 0
                                                                 focusPolicy: Qt.NoFocus
-                                                                readonly property bool active: model.disabled
-                                                                onClicked: {
-                                                                    if (!model.disabled) model.disabled = true
-                                                                    if (!model.presentationDisabled) model.presentationDisabled = true
-                                                                }
+                                                                readonly property bool active: inspectorScroll.scrDisabled
+                                                                onClicked: AppContext.screenModel.setScreenOutputState(inspectorScroll.screenRowIndex, true, true)
                                                                 background: Rectangle {
                                                                     radius: 4
                                                                     color: modeOffBtn.active
@@ -1170,8 +1211,8 @@ Item {
                                                         font.pixelSize: 11
                                                         color: "#7c7e8c"
                                                         text: {
-                                                            if (model.disabled) return "Display is completely disabled for both monitoring and live presentation."
-                                                            if (model.presentationDisabled) return "Active for layout & preview monitoring; muted during live presentation."
+                                                            if (inspectorScroll.scrDisabled) return "Display is completely disabled for both monitoring and live presentation."
+                                                            if (inspectorScroll.scrPresDisabled) return "Active for layout & preview monitoring; muted during live presentation."
                                                             return "Active for both monitoring and live show presentation."
                                                         }
                                                     }
@@ -1188,8 +1229,8 @@ Item {
                                         color: "#222226"
                                         border.color: "#303038"
                                         border.width: 1
-                                        enabled: !model.disabled
-                                        opacity: model.disabled ? 0.5 : 1.0
+                                        enabled: !inspectorScroll.scrDisabled
+                                        opacity: inspectorScroll.scrDisabled ? 0.5 : 1.0
 
                                         ColumnLayout {
                                             id: routingCardCol
@@ -1228,7 +1269,7 @@ Item {
                                                         focusPolicy: Qt.NoFocus
 
                                                         readonly property bool isSelected: {
-                                                            let hw = inspectorScroll.screenModel.hardwareDisplayIndex
+                                                            let hw = inspectorScroll.scrHwIndex
                                                             if (modelData.key === "obs") return hw === -3
                                                             if (modelData.key === "cast") return hw === -4
                                                             if (modelData.key === "web") return hw === -5
@@ -1237,21 +1278,18 @@ Item {
 
                                                         onClicked: {
                                                             if (modelData.key === "physical") {
-                                                                if (inspectorScroll.screenModel.hardwareDisplayIndex < -1) {
-                                                                    inspectorScroll.screenModel.hardwareDisplayIndex = -1
+                                                                if (inspectorScroll.scrHwIndex < -1) {
+                                                                    AppContext.screenModel.setScreenMode(inspectorScroll.screenRowIndex, -1)
                                                                 }
                                                             } else if (modelData.key === "obs") {
-                                                                inspectorScroll.screenModel.hardwareDisplayIndex = -3
-                                                                inspectorScroll.screenModel.isFullscreen = false
+                                                                AppContext.screenModel.setScreenMode(inspectorScroll.screenRowIndex, -3)
                                                             } else if (modelData.key === "cast") {
-                                                                inspectorScroll.screenModel.hardwareDisplayIndex = -4
-                                                                inspectorScroll.screenModel.isFullscreen = false
+                                                                AppContext.screenModel.setScreenMode(inspectorScroll.screenRowIndex, -4)
                                                                 if (AppContext.chromecastManager) {
                                                                     AppContext.chromecastManager.startDiscovery()
                                                                 }
                                                             } else if (modelData.key === "web") {
-                                                                inspectorScroll.screenModel.hardwareDisplayIndex = -5
-                                                                inspectorScroll.screenModel.isFullscreen = false
+                                                                AppContext.screenModel.setScreenMode(inspectorScroll.screenRowIndex, -5)
                                                             }
                                                         }
 
@@ -1311,7 +1349,7 @@ Item {
                                             // Sub-bar for Physical / Window monitor selection & Fullscreen
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                visible: model.hardwareDisplayIndex >= -1
+                                                visible: inspectorScroll.scrHwIndex >= -1
                                                 spacing: 12
 
                                                 Label {
@@ -1327,10 +1365,7 @@ Item {
                                                     model: root.physicalDisplayOptions()
                                                     onActivated: function(cbIndex) {
                                                         let hwIndex = (cbIndex === 0) ? -1 : (cbIndex - 1)
-                                                        inspectorScroll.screenModel.hardwareDisplayIndex = hwIndex
-                                                        if (hwIndex >= 0) {
-                                                            AppContext.screenModel.applyHardwareDisplayGeometry(inspectorScroll.screenRowIndex, hwIndex)
-                                                        }
+                                                        AppContext.screenModel.setScreenMode(inspectorScroll.screenRowIndex, hwIndex)
                                                     }
                                                 }
 
@@ -1338,7 +1373,7 @@ Item {
                                                     target: physicalMonitorCombo
                                                     property: "currentIndex"
                                                     value: {
-                                                        let hw = inspectorScroll.screenModel.hardwareDisplayIndex
+                                                        let hw = inspectorScroll.scrHwIndex
                                                         return (hw >= 0 && (hw + 1) < physicalMonitorCombo.count) ? (hw + 1) : 0
                                                     }
                                                 }
@@ -1347,7 +1382,7 @@ Item {
                                                 Rectangle {
                                                     radius: 6
                                                     color: "#1a1a1f"
-                                                    border.color: model.isFullscreen ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.5) : "#2e2e36"
+                                                    border.color: inspectorScroll.scrIsFullscreen ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.5) : "#2e2e36"
                                                     border.width: 1
                                                     implicitHeight: 32
                                                     implicitWidth: fsRow.implicitWidth + 18
@@ -1360,18 +1395,14 @@ Item {
                                                         Label {
                                                             text: "Fullscreen"
                                                             font.pixelSize: 12
-                                                            color: model.isFullscreen ? "#ffffff" : "#b4b6c2"
+                                                            color: inspectorScroll.scrIsFullscreen ? "#ffffff" : "#b4b6c2"
                                                         }
 
                                                         Switch {
                                                             id: fullscreenSwitch
                                                             padding: 0
-                                                            checked: model.isFullscreen
-                                                            onToggled: {
-                                                                if (model.isFullscreen !== checked) {
-                                                                    model.isFullscreen = checked
-                                                                }
-                                                            }
+                                                            checked: inspectorScroll.scrIsFullscreen
+                                                            onToggled: AppContext.screenModel.setScreenFullscreen(inspectorScroll.screenRowIndex, checked)
                                                             indicator: Rectangle {
                                                                 implicitWidth: 34
                                                                 implicitHeight: 18
@@ -1395,7 +1426,7 @@ Item {
                                             // Sub-bar for Virtual OBS Source info
                                             Rectangle {
                                                 Layout.fillWidth: true
-                                                visible: model.hardwareDisplayIndex === -3
+                                                visible: inspectorScroll.scrHwIndex === -3
                                                 implicitHeight: obsInfoRow.implicitHeight + 16
                                                 radius: 6
                                                 color: "#191b20"
@@ -1427,7 +1458,7 @@ Item {
                                                     }
 
                                                     Label {
-                                                        text: "OBS Source:  FOHMedia - " + model.name
+                                                        text: "OBS Source:  FOHMedia - " + inspectorScroll.scrName
                                                         font.family: AppContext.fixedFontFamily
                                                         font.pixelSize: 12
                                                         color: "#e2e4ec"
@@ -1447,8 +1478,8 @@ Item {
                                         color: "#222226"
                                         border.color: "#303038"
                                         border.width: 1
-                                        enabled: !model.disabled
-                                        opacity: model.disabled ? 0.5 : 1.0
+                                        enabled: !inspectorScroll.scrDisabled
+                                        opacity: inspectorScroll.scrDisabled ? 0.5 : 1.0
 
                                         ColumnLayout {
                                             id: geomCardCol
@@ -1467,15 +1498,15 @@ Item {
                                                     Layout.fillWidth: true
                                                 }
                                                 Label {
-                                                    visible: model.hardwareDisplayIndex >= 0
+                                                    visible: inspectorScroll.scrHwIndex >= 0
                                                     text: "Auto-matched to physical monitor"
                                                     font.pixelSize: 11
                                                     font.italic: true
                                                     color: "#828492"
                                                 }
                                                 Label {
-                                                    visible: model.hardwareDisplayIndex < 0
-                                                    text: "Aspect " + root.formatAspectRatio(model.width, model.height)
+                                                    visible: inspectorScroll.scrHwIndex < 0
+                                                    text: "Aspect " + root.formatAspectRatio(inspectorScroll.scrWidth, inspectorScroll.scrHeight)
                                                     font.pixelSize: 11
                                                     font.family: AppContext.fixedFontFamily
                                                     color: "#9a9ca8"
@@ -1497,13 +1528,13 @@ Item {
                                                     from: 1
                                                     to: 99999
                                                     editable: true
-                                                    enabled: model.hardwareDisplayIndex < 0
-                                                    onValueModified: model.width = value
+                                                    enabled: inspectorScroll.scrHwIndex < 0
+                                                    onValueModified: AppContext.screenModel.setScreenSize(inspectorScroll.screenRowIndex, value, inspectorScroll.scrHeight)
                                                 }
                                                 Binding {
                                                     target: widthSpin
                                                     property: "value"
-                                                    value: model.width
+                                                    value: inspectorScroll.scrWidth
                                                 }
                                                 Label {
                                                     text: "×"
@@ -1521,20 +1552,20 @@ Item {
                                                     from: 1
                                                     to: 99999
                                                     editable: true
-                                                    enabled: model.hardwareDisplayIndex < 0
-                                                    onValueModified: model.height = value
+                                                    enabled: inspectorScroll.scrHwIndex < 0
+                                                    onValueModified: AppContext.screenModel.setScreenSize(inspectorScroll.screenRowIndex, inspectorScroll.scrWidth, value)
                                                 }
                                                 Binding {
                                                     target: heightSpin
                                                     property: "value"
-                                                    value: model.height
+                                                    value: inspectorScroll.scrHeight
                                                 }
 
                                                 Item { Layout.fillWidth: true }
 
                                                 // Quick studio resolution presets (when custom geometry is editable)
                                                 RowLayout {
-                                                    visible: model.hardwareDisplayIndex < 0
+                                                    visible: inspectorScroll.scrHwIndex < 0
                                                     spacing: 5
 
                                                     Repeater {
@@ -1551,11 +1582,8 @@ Item {
                                                             implicitHeight: 26
                                                             implicitWidth: resChipLbl.implicitWidth + 14
                                                             focusPolicy: Qt.NoFocus
-                                                            readonly property bool isCurrent: inspectorScroll.screenModel.width === modelData.w && inspectorScroll.screenModel.height === modelData.h
-                                                            onClicked: {
-                                                                inspectorScroll.screenModel.width = modelData.w
-                                                                inspectorScroll.screenModel.height = modelData.h
-                                                            }
+                                                            readonly property bool isCurrent: inspectorScroll.scrWidth === modelData.w && inspectorScroll.scrHeight === modelData.h
+                                                            onClicked: AppContext.screenModel.setScreenSize(inspectorScroll.screenRowIndex, modelData.w, modelData.h)
                                                             background: Rectangle {
                                                                 radius: 4
                                                                 color: resChip.isCurrent
@@ -1580,288 +1608,295 @@ Item {
                                         }
                                     }
 
-                                    // ── 4. CHROMECAST RECEIVERS CONSOLE (when Output = Cast) ──
-                                    Rectangle {
+                                    // ── 4. CHROMECAST RECEIVERS CONSOLE (lazy-loaded when Output = Cast) ──
+                                    Loader {
                                         Layout.fillWidth: true
-                                        visible: model.hardwareDisplayIndex === -4
-                                        implicitHeight: castCardCol.implicitHeight + 24
-                                        radius: 8
-                                        color: "#222226"
-                                        border.color: "#303038"
-                                        border.width: 1
-                                        enabled: !model.disabled
-                                        opacity: model.disabled ? 0.5 : 1.0
-
-                                        ColumnLayout {
-                                            id: castCardCol
-                                            anchors.fill: parent
-                                            anchors.margins: 12
-                                            spacing: 10
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 8
-                                                Image {
-                                                    source: "qrc:/fohmedia/icons/cast.svg"
-                                                    sourceSize: Qt.size(14, 14)
-                                                    width: 14; height: 14
-                                                    opacity: 0.75
-                                                }
-                                                Label {
-                                                    text: "CHROMECAST RECEIVERS"
-                                                    font.pixelSize: 10
-                                                    font.bold: true
-                                                    font.letterSpacing: 0.9
-                                                    color: "#8a8c98"
-                                                    Layout.fillWidth: true
-                                                }
-                                                Label {
-                                                    text: (model.chromecastTargets ? model.chromecastTargets.length : 0) + " assigned"
-                                                    font.pixelSize: 11
-                                                    color: "#9a9ca8"
-                                                }
-                                            }
-
-                                            // Monitor-only notice
+                                        active: inspectorScroll.hasScr && inspectorScroll.scrHwIndex === -4
+                                        visible: active
+                                        sourceComponent: Component {
                                             Rectangle {
-                                                Layout.fillWidth: true
-                                                visible: model.presentationDisabled && !model.disabled
-                                                implicitHeight: castPresWarnLbl.implicitHeight + 14
-                                                radius: 5
-                                                color: Qt.rgba(0.96, 0.62, 0.04, 0.12)
-                                                border.color: Qt.rgba(0.96, 0.62, 0.04, 0.45)
+                                                width: parent ? parent.width : 0
+                                                implicitHeight: castCardCol.implicitHeight + 24
+                                                radius: 8
+                                                color: "#222226"
+                                                border.color: "#303038"
                                                 border.width: 1
+                                                enabled: !inspectorScroll.scrDisabled
+                                                opacity: inspectorScroll.scrDisabled ? 0.5 : 1.0
 
-                                                Label {
-                                                    id: castPresWarnLbl
+                                                ColumnLayout {
+                                                    id: castCardCol
                                                     anchors.fill: parent
-                                                    anchors.margins: 7
-                                                    text: "Output State is set to Monitor Only — Chromecast receivers will not start casting until switched to Live Output."
-                                                    color: "#fde68a"
-                                                    font.pixelSize: 11
-                                                    wrapMode: Text.WordWrap
-                                                }
-                                            }
-
-                                            // Missing App ID warning
-                                            Rectangle {
-                                                Layout.fillWidth: true
-                                                visible: AppContext.settingsManager.chromecastAppId.trim() === ""
-                                                implicitHeight: appIdWarnLabel.implicitHeight + 14
-                                                radius: 5
-                                                color: Qt.rgba(0.97, 0.44, 0.44, 0.12)
-                                                border.color: Qt.rgba(0.97, 0.44, 0.44, 0.5)
-                                                border.width: 1
-
-                                                Label {
-                                                    id: appIdWarnLabel
-                                                    anchors.fill: parent
-                                                    anchors.margins: 7
-                                                    text: "Cast Receiver App ID is not configured. Set it in Settings → Global Settings → Chromecast before presenting."
-                                                    color: "#fecaca"
-                                                    font.pixelSize: 11
-                                                    wrapMode: Text.WordWrap
-                                                }
-                                            }
-
-                                            // Discovery & add controls
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 6
-
-                                                ComboBox {
-                                                    id: discoveredCastCombo
-                                                    Layout.fillWidth: true
-                                                    model: AppContext.chromecastManager ? AppContext.chromecastManager.discoveryModel.displayLabels : []
-                                                    displayText: count > 0 ? currentText : "No Chromecasts discovered on network..."
-                                                }
-
-                                                FohIconButton {
-                                                    iconName: "refresh"
-                                                    iconSize: 16
-                                                    implicitWidth: 32
-                                                    implicitHeight: 32
-                                                    tooltipText: "Scan network for Chromecast / Google TV devices"
-                                                    onClicked: {
-                                                        if (AppContext.chromecastManager) {
-                                                            AppContext.chromecastManager.refreshDiscovery()
-                                                        }
-                                                    }
-                                                }
-
-                                                Button {
-                                                    text: "+ Add"
-                                                    implicitHeight: 32
-                                                    enabled: discoveredCastCombo.count > 0 && discoveredCastCombo.currentIndex >= 0
-                                                    onClicked: {
-                                                        let dev = AppContext.chromecastManager.discoveryModel.deviceAt(discoveredCastCombo.currentIndex)
-                                                        if (dev && dev.host) {
-                                                            AppContext.screenModel.addChromecastTarget(
-                                                                inspectorScroll.screenRowIndex,
-                                                                dev.id || "",
-                                                                dev.name || dev.host,
-                                                                dev.host,
-                                                                dev.port || 8009,
-                                                                false
-                                                            )
-                                                        }
-                                                    }
-                                                }
-
-                                                Button {
-                                                    text: "+ Manual IP"
-                                                    implicitHeight: 32
-                                                    onClicked: {
-                                                        manualChromecastDialog.screenIndex = inspectorScroll.screenRowIndex
-                                                        manualChromecastDialog.open()
-                                                    }
-                                                }
-                                            }
-
-                                            // Empty state
-                                            Rectangle {
-                                                Layout.fillWidth: true
-                                                visible: !model.chromecastTargets || model.chromecastTargets.length === 0
-                                                implicitHeight: 48
-                                                radius: 6
-                                                color: "#1a1a1f"
-                                                border.color: "#2b2b34"
-                                                border.width: 1
-
-                                                Label {
-                                                    anchors.centerIn: parent
-                                                    text: "No Chromecast receivers assigned yet. Select a discovered device or add by IP."
-                                                    color: "#7e808c"
-                                                    font.pixelSize: 11
-                                                    font.italic: true
-                                                }
-                                            }
-
-                                            // Assigned receiver rows
-                                            Repeater {
-                                                model: inspectorScroll.screenModel.chromecastTargets ? inspectorScroll.screenModel.chromecastTargets : []
-
-                                                delegate: Rectangle {
-                                                    Layout.fillWidth: true
-                                                    implicitHeight: targetRow.implicitHeight + 14
-                                                    radius: 6
-                                                    color: "#1a1a1f"
-                                                    border.color: devStatus.state === 5
-                                                                  ? Qt.rgba(0.13, 0.77, 0.37, 0.4)
-                                                                  : (devStatus.state === 6 ? Qt.rgba(0.97, 0.44, 0.44, 0.45) : "#2d2d36")
-                                                    border.width: 1
-
-                                                    property var devStatus: {
-                                                        let _ = root.castRev
-                                                        return AppContext.chromecastManager
-                                                            ? AppContext.chromecastManager.getDeviceStatus(modelData.host, modelData.port)
-                                                            : ({ state: 0, label: "Disconnected", rttMs: -1, error: "" })
-                                                    }
+                                                    anchors.margins: 12
+                                                    spacing: 10
 
                                                     RowLayout {
-                                                        id: targetRow
-                                                        anchors.fill: parent
-                                                        anchors.margins: 7
-                                                        anchors.leftMargin: 10
-                                                        spacing: 10
-
-                                                        Rectangle {
-                                                            width: 9
-                                                            height: 9
-                                                            radius: 4.5
-                                                            color: {
-                                                                let st = devStatus.state || 0
-                                                                if (st === 5) return "#22c55e"
-                                                                if (st >= 1 && st <= 4) return "#f59e0b"
-                                                                if (st === 6) return "#f87171"
-                                                                return "#6b7280"
-                                                            }
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
+                                                        Image {
+                                                            source: "qrc:/fohmedia/icons/cast.svg"
+                                                            sourceSize: Qt.size(14, 14)
+                                                            width: 14; height: 14
+                                                            opacity: 0.75
                                                         }
-
-                                                        ColumnLayout {
+                                                        Label {
+                                                            text: "CHROMECAST RECEIVERS"
+                                                            font.pixelSize: 10
+                                                            font.bold: true
+                                                            font.letterSpacing: 0.9
+                                                            color: "#8a8c98"
                                                             Layout.fillWidth: true
-                                                            spacing: 2
+                                                        }
+                                                        Label {
+                                                            text: inspectorScroll.scrCastTargets.length + " assigned"
+                                                            font.pixelSize: 11
+                                                            color: "#9a9ca8"
+                                                        }
+                                                    }
 
-                                                            RowLayout {
-                                                                spacing: 6
-                                                                Label {
-                                                                    text: modelData.name || modelData.host
-                                                                    font.bold: true
-                                                                    font.pixelSize: 12
-                                                                    color: "#eceef4"
-                                                                    elide: Text.ElideRight
-                                                                }
-                                                                Rectangle {
-                                                                    visible: modelData.isManual === true
-                                                                    radius: 3
-                                                                    color: "#282832"
-                                                                    border.color: "#3d3d4a"
-                                                                    border.width: 1
-                                                                    implicitHeight: 15
-                                                                    implicitWidth: manLbl.implicitWidth + 8
-                                                                    Label {
-                                                                        id: manLbl
-                                                                        anchors.centerIn: parent
-                                                                        text: "MANUAL"
-                                                                        font.pixelSize: 8
-                                                                        font.bold: true
-                                                                        color: "#a4a6b4"
-                                                                    }
-                                                                }
-                                                            }
+                                                    // Monitor-only notice
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        visible: inspectorScroll.scrPresDisabled && !inspectorScroll.scrDisabled
+                                                        implicitHeight: castPresWarnLbl.implicitHeight + 14
+                                                        radius: 5
+                                                        color: Qt.rgba(0.96, 0.62, 0.04, 0.12)
+                                                        border.color: Qt.rgba(0.96, 0.62, 0.04, 0.45)
+                                                        border.width: 1
 
-                                                            Label {
-                                                                text: {
-                                                                    let base = modelData.host + ":" + (modelData.port || 8009) + "  •  " + (devStatus.label || "Disconnected")
-                                                                    if (devStatus.rttMs !== undefined && devStatus.rttMs >= 0) {
-                                                                        base += " (" + Math.round(devStatus.rttMs) + " ms)"
-                                                                    }
-                                                                    return base
-                                                                }
-                                                                font.pixelSize: 11
-                                                                font.family: AppContext.fixedFontFamily
-                                                                color: (devStatus.state === 6) ? "#fca5a5" : "#8c8e9c"
-                                                                elide: Text.ElideRight
-                                                                Layout.fillWidth: true
-                                                            }
+                                                        Label {
+                                                            id: castPresWarnLbl
+                                                            anchors.fill: parent
+                                                            anchors.margins: 7
+                                                            text: "Output State is set to Monitor Only — Chromecast receivers will not start casting until switched to Live Output."
+                                                            color: "#fde68a"
+                                                            font.pixelSize: 11
+                                                            wrapMode: Text.WordWrap
+                                                        }
+                                                    }
 
-                                                            Label {
-                                                                visible: devStatus.error !== undefined && devStatus.error !== ""
-                                                                text: devStatus.error || ""
-                                                                font.pixelSize: 10
-                                                                color: "#f87171"
-                                                                wrapMode: Text.WordWrap
-                                                                Layout.fillWidth: true
-                                                            }
+                                                    // Missing App ID warning
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        visible: AppContext.settingsManager.chromecastAppId.trim() === ""
+                                                        implicitHeight: appIdWarnLabel.implicitHeight + 14
+                                                        radius: 5
+                                                        color: Qt.rgba(0.97, 0.44, 0.44, 0.12)
+                                                        border.color: Qt.rgba(0.97, 0.44, 0.44, 0.5)
+                                                        border.width: 1
+
+                                                        Label {
+                                                            id: appIdWarnLabel
+                                                            anchors.fill: parent
+                                                            anchors.margins: 7
+                                                            text: "Cast Receiver App ID is not configured. Set it in Settings → Global Settings → Chromecast before presenting."
+                                                            color: "#fecaca"
+                                                            font.pixelSize: 11
+                                                            wrapMode: Text.WordWrap
+                                                        }
+                                                    }
+
+                                                    // Discovery & add controls (bound directly to QAbstractListModel)
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 6
+
+                                                        ComboBox {
+                                                            id: discoveredCastCombo
+                                                            Layout.fillWidth: true
+                                                            model: AppContext.chromecastManager ? AppContext.chromecastManager.discoveryModel : null
+                                                            textRole: "displayLabel"
+                                                            displayText: count > 0 ? currentText : "No Chromecasts discovered on network..."
                                                         }
 
                                                         FohIconButton {
-                                                            iconName: "identify"
+                                                            iconName: "refresh"
                                                             iconSize: 16
-                                                            implicitWidth: 30
-                                                            implicitHeight: 30
-                                                            tooltipText: "Identify — Flash screen name on this TV"
+                                                            implicitWidth: 32
+                                                            implicitHeight: 32
+                                                            tooltipText: "Scan network for Chromecast / Google TV devices"
                                                             onClicked: {
                                                                 if (AppContext.chromecastManager) {
-                                                                    AppContext.chromecastManager.identifyDevice(
-                                                                        inspectorScroll.screenModel.name,
-                                                                        modelData.name || modelData.host,
-                                                                        modelData.host,
-                                                                        modelData.port || 8009
+                                                                    AppContext.chromecastManager.refreshDiscovery()
+                                                                }
+                                                            }
+                                                        }
+
+                                                        Button {
+                                                            text: "+ Add"
+                                                            implicitHeight: 32
+                                                            enabled: discoveredCastCombo.count > 0 && discoveredCastCombo.currentIndex >= 0
+                                                            onClicked: {
+                                                                let dev = AppContext.chromecastManager.discoveryModel.deviceAt(discoveredCastCombo.currentIndex)
+                                                                if (dev && dev.host) {
+                                                                    AppContext.screenModel.addChromecastTarget(
+                                                                        inspectorScroll.screenRowIndex,
+                                                                        dev.id || "",
+                                                                        dev.name || dev.host,
+                                                                        dev.host,
+                                                                        dev.port || 8009,
+                                                                        false
                                                                     )
                                                                 }
                                                             }
                                                         }
 
-                                                        FohIconButton {
-                                                            iconName: "trash"
-                                                            iconSize: 15
-                                                            implicitWidth: 30
-                                                            implicitHeight: 30
-                                                            destructive: true
-                                                            tooltipText: "Remove Chromecast from this display"
+                                                        Button {
+                                                            text: "+ Manual IP"
+                                                            implicitHeight: 32
                                                             onClicked: {
-                                                                AppContext.screenModel.removeChromecastTarget(inspectorScroll.screenRowIndex, index)
+                                                                manualChromecastDialog.screenIndex = inspectorScroll.screenRowIndex
+                                                                manualChromecastDialog.open()
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Empty state
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        visible: inspectorScroll.scrCastTargets.length === 0
+                                                        implicitHeight: 48
+                                                        radius: 6
+                                                        color: "#1a1a1f"
+                                                        border.color: "#2b2b34"
+                                                        border.width: 1
+
+                                                        Label {
+                                                            anchors.centerIn: parent
+                                                            text: "No Chromecast receivers assigned yet. Select a discovered device or add by IP."
+                                                            color: "#7e808c"
+                                                            font.pixelSize: 11
+                                                            font.italic: true
+                                                        }
+                                                    }
+
+                                                    // Assigned receiver rows
+                                                    Repeater {
+                                                        model: inspectorScroll.scrCastTargets
+
+                                                        delegate: Rectangle {
+                                                            Layout.fillWidth: true
+                                                            implicitHeight: targetRow.implicitHeight + 14
+                                                            radius: 6
+                                                            color: "#1a1a1f"
+                                                            border.color: devStatus.state === 5
+                                                                          ? Qt.rgba(0.13, 0.77, 0.37, 0.4)
+                                                                          : (devStatus.state === 6 ? Qt.rgba(0.97, 0.44, 0.44, 0.45) : "#2d2d36")
+                                                            border.width: 1
+
+                                                            property var devStatus: {
+                                                                let _ = root.castRev
+                                                                return AppContext.chromecastManager
+                                                                    ? AppContext.chromecastManager.getDeviceStatus(modelData.host, modelData.port)
+                                                                    : ({ state: 0, label: "Disconnected", rttMs: -1, error: "" })
+                                                            }
+
+                                                            RowLayout {
+                                                                id: targetRow
+                                                                anchors.fill: parent
+                                                                anchors.margins: 7
+                                                                anchors.leftMargin: 10
+                                                                spacing: 10
+
+                                                                Rectangle {
+                                                                    width: 9
+                                                                    height: 9
+                                                                    radius: 4.5
+                                                                    color: {
+                                                                        let st = devStatus.state || 0
+                                                                        if (st === 5) return "#22c55e"
+                                                                        if (st >= 1 && st <= 4) return "#f59e0b"
+                                                                        if (st === 6) return "#f87171"
+                                                                        return "#6b7280"
+                                                                    }
+                                                                }
+
+                                                                ColumnLayout {
+                                                                    Layout.fillWidth: true
+                                                                    spacing: 2
+
+                                                                    RowLayout {
+                                                                        spacing: 6
+                                                                        Label {
+                                                                            text: modelData.name || modelData.host
+                                                                            font.bold: true
+                                                                            font.pixelSize: 12
+                                                                            color: "#eceef4"
+                                                                            elide: Text.ElideRight
+                                                                        }
+                                                                        Rectangle {
+                                                                            visible: modelData.isManual === true
+                                                                            radius: 3
+                                                                            color: "#282832"
+                                                                            border.color: "#3d3d4a"
+                                                                            border.width: 1
+                                                                            implicitHeight: 15
+                                                                            implicitWidth: manLbl.implicitWidth + 8
+                                                                            Label {
+                                                                                id: manLbl
+                                                                                anchors.centerIn: parent
+                                                                                text: "MANUAL"
+                                                                                font.pixelSize: 8
+                                                                                font.bold: true
+                                                                                color: "#a4a6b4"
+                                                                            }
+                                                                        }
+                                                                    }
+
+                                                                    Label {
+                                                                        text: {
+                                                                            let base = modelData.host + ":" + (modelData.port || 8009) + "  •  " + (devStatus.label || "Disconnected")
+                                                                            if (devStatus.rttMs !== undefined && devStatus.rttMs >= 0) {
+                                                                                base += " (" + Math.round(devStatus.rttMs) + " ms)"
+                                                                            }
+                                                                            return base
+                                                                        }
+                                                                        font.pixelSize: 11
+                                                                        font.family: AppContext.fixedFontFamily
+                                                                        color: (devStatus.state === 6) ? "#fca5a5" : "#8c8e9c"
+                                                                        elide: Text.ElideRight
+                                                                        Layout.fillWidth: true
+                                                                    }
+
+                                                                    Label {
+                                                                        visible: devStatus.error !== undefined && devStatus.error !== ""
+                                                                        text: devStatus.error || ""
+                                                                        font.pixelSize: 10
+                                                                        color: "#f87171"
+                                                                        wrapMode: Text.WordWrap
+                                                                        Layout.fillWidth: true
+                                                                    }
+                                                                }
+
+                                                                FohIconButton {
+                                                                    iconName: "identify"
+                                                                    iconSize: 16
+                                                                    implicitWidth: 30
+                                                                    implicitHeight: 30
+                                                                    tooltipText: "Identify — Flash screen name on this TV"
+                                                                    onClicked: {
+                                                                        if (AppContext.chromecastManager) {
+                                                                            AppContext.chromecastManager.identifyDevice(
+                                                                                inspectorScroll.scrName,
+                                                                                modelData.name || modelData.host,
+                                                                                modelData.host,
+                                                                                modelData.port || 8009
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+
+                                                                FohIconButton {
+                                                                    iconName: "trash"
+                                                                    iconSize: 15
+                                                                    implicitWidth: 30
+                                                                    implicitHeight: 30
+                                                                    destructive: true
+                                                                    tooltipText: "Remove Chromecast from this display"
+                                                                    onClicked: {
+                                                                        AppContext.screenModel.removeChromecastTarget(inspectorScroll.screenRowIndex, index)
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -1879,18 +1914,18 @@ Item {
                                         color: "#222226"
                                         border.color: "#303038"
                                         border.width: 1
-                                        enabled: !model.disabled
-                                        opacity: model.disabled ? 0.5 : 1.0
+                                        enabled: !inspectorScroll.scrDisabled
+                                        opacity: inspectorScroll.scrDisabled ? 0.5 : 1.0
 
-                                        readonly property bool isWebActive: model.hardwareDisplayIndex === -5 || model.webMirrorEnabled
+                                        readonly property bool isWebActive: inspectorScroll.scrHwIndex === -5 || inspectorScroll.scrWebMirror
                                         readonly property int viewerCount: {
                                             let _ = root.webRev
-                                            return AppContext.webStageServer ? AppContext.webStageServer.connectedClientCount(model.name) : 0
+                                            return AppContext.webStageServer ? AppContext.webStageServer.connectedClientCount(inspectorScroll.scrName) : 0
                                         }
                                         readonly property string viewerUrl: {
                                             let _port = AppContext.webStageServer ? AppContext.webStageServer.port : 8090
                                             let _ip = AppContext.webStageServer ? AppContext.webStageServer.primaryLanIp : ""
-                                            return AppContext.webStageServer ? AppContext.webStageServer.screenUrl(model.name) : ""
+                                            return AppContext.webStageServer ? AppContext.webStageServer.screenUrl(inspectorScroll.scrName) : ""
                                         }
 
                                         ColumnLayout {
@@ -1914,14 +1949,14 @@ Item {
                                                     Layout.fillWidth: true
                                                     spacing: 1
                                                     Label {
-                                                        text: model.hardwareDisplayIndex === -5 ? "WEB / TABLET DISPLAY" : "LAN WEB / TABLET MIRROR"
+                                                        text: inspectorScroll.scrHwIndex === -5 ? "WEB / TABLET DISPLAY" : "LAN WEB / TABLET MIRROR"
                                                         font.pixelSize: 10
                                                         font.bold: true
                                                         font.letterSpacing: 0.9
                                                         color: "#8a8c98"
                                                     }
                                                     Label {
-                                                        visible: model.hardwareDisplayIndex !== -5 && !model.webMirrorEnabled
+                                                        visible: inspectorScroll.scrHwIndex !== -5 && !inspectorScroll.scrWebMirror
                                                         text: "Allow browsers, tablets, or phones on the local network to mirror this display"
                                                         font.pixelSize: 11
                                                         color: "#767886"
@@ -1931,14 +1966,10 @@ Item {
                                                 // Mirror toggle (hidden when display is already dedicated Web Display)
                                                 Switch {
                                                     id: webMirrorSwitch
-                                                    visible: model.hardwareDisplayIndex !== -5
+                                                    visible: inspectorScroll.scrHwIndex !== -5
                                                     padding: 0
-                                                    checked: model.webMirrorEnabled
-                                                    onToggled: {
-                                                        if (model.webMirrorEnabled !== checked) {
-                                                            model.webMirrorEnabled = checked
-                                                        }
-                                                    }
+                                                    checked: inspectorScroll.scrWebMirror
+                                                    onToggled: AppContext.screenModel.setScreenWebMirrorEnabled(inspectorScroll.screenRowIndex, checked)
                                                     indicator: Rectangle {
                                                         implicitWidth: 38
                                                         implicitHeight: 20
@@ -1965,7 +1996,7 @@ Item {
 
                                                 Rectangle {
                                                     Layout.fillWidth: true
-                                                    visible: model.presentationDisabled && !model.disabled && model.hardwareDisplayIndex !== -4
+                                                    visible: inspectorScroll.scrPresDisabled && !inspectorScroll.scrDisabled && inspectorScroll.scrHwIndex !== -4
                                                     implicitHeight: webPresDisabledLabel.implicitHeight + 14
                                                     radius: 5
                                                     color: Qt.rgba(0.96, 0.62, 0.04, 0.12)
@@ -2024,7 +2055,7 @@ Item {
                                                         opacity: enabled ? 1.0 : 0.4
                                                         onClicked: {
                                                             if (AppContext.webStageServer) {
-                                                                AppContext.webStageServer.identifyScreen(model.name)
+                                                                AppContext.webStageServer.identifyScreen(inspectorScroll.scrName)
                                                             }
                                                         }
                                                         background: Rectangle {
@@ -2079,7 +2110,7 @@ Item {
                                                         implicitWidth: copyUrlRow.implicitWidth + 18
                                                         onClicked: {
                                                             if (AppContext.webStageServer) {
-                                                                AppContext.webStageServer.copyUrlToClipboard(model.name)
+                                                                AppContext.webStageServer.copyUrlToClipboard(inspectorScroll.scrName)
                                                                 inspectorScroll.urlCopied = true
                                                                 copyResetTimer.restart()
                                                             }
@@ -2119,7 +2150,6 @@ Item {
                                 }
                             }
                         }
-                    }
                 }
             }
         }

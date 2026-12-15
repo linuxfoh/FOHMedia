@@ -14,6 +14,9 @@ constexpr quint16 kDnsTypeA   = 1;
 constexpr quint16 kDnsTypePtr = 12;
 constexpr quint16 kDnsTypeTxt = 16;
 constexpr quint16 kDnsTypeSrv = 33;
+constexpr qint64 kCacheEntryTtlMs = 5 * 60 * 1000; // 5 minutes
+constexpr int kMaxPendingInstances = 256;
+constexpr int kMaxHostAddresses = 256;
 
 bool readUint16BE(const QByteArray& data, qsizetype& pos, quint16& out) {
     if (pos + 2 > data.size()) return false;
@@ -281,7 +284,25 @@ void ChromecastDiscovery::scanNow() {
 
 void ChromecastDiscovery::onPeriodicScan() {
     if (m_scanning) {
+        pruneStaleEntries(QDateTime::currentMSecsSinceEpoch());
         scanNow();
+    }
+}
+
+void ChromecastDiscovery::pruneStaleEntries(qint64 nowMs) {
+    for (auto it = m_instances.begin(); it != m_instances.end();) {
+        if (nowMs - it.value().lastSeenMs > kCacheEntryTtlMs) {
+            it = m_instances.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = m_hostAddresses.begin(); it != m_hostAddresses.end();) {
+        if (nowMs - it.value().lastSeenMs > kCacheEntryTtlMs) {
+            it = m_hostAddresses.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
@@ -331,7 +352,7 @@ void ChromecastDiscovery::processDatagram(const QByteArray& datagram) {
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const int totalRecords = static_cast<int>(anCount) + static_cast<int>(nsCount) + static_cast<int>(arCount);
     QList<QString> touchedInstances;
-    bool aRecordUpdated = false;
+    QHash<QString, QString> packetARecords;
 
     for (int i = 0; i < totalRecords; ++i) {
         QString rrName;
@@ -355,10 +376,12 @@ void ChromecastDiscovery::processDatagram(const QByteArray& datagram) {
             qsizetype rpos = rdataStart;
             if (readDnsName(datagram, rpos, instanceName) && !instanceName.isEmpty()) {
                 const QString key = instanceName.toLower();
-                PendingInstance& inst = m_instances[key];
-                inst.instanceName = instanceName;
-                inst.lastSeenMs = nowMs;
-                touchedInstances.append(key);
+                if (m_instances.contains(key) || m_instances.size() < kMaxPendingInstances) {
+                    PendingInstance& inst = m_instances[key];
+                    inst.instanceName = instanceName;
+                    inst.lastSeenMs = nowMs;
+                    touchedInstances.append(key);
+                }
             }
         } else if (rrType == kDnsTypeSrv && lowerName.endsWith(QLatin1String("._googlecast._tcp.local"))) {
             qsizetype rpos = rdataStart;
@@ -368,49 +391,77 @@ void ChromecastDiscovery::processDatagram(const QByteArray& datagram) {
                 readUint16BE(datagram, rpos, weight) &&
                 readUint16BE(datagram, rpos, port) &&
                 readDnsName(datagram, rpos, targetHost)) {
-                PendingInstance& inst = m_instances[lowerName];
-                if (inst.instanceName.isEmpty()) inst.instanceName = rrName;
-                inst.targetHost = targetHost;
-                inst.port = (port == 0 ? 8009 : port);
-                inst.lastSeenMs = nowMs;
-                touchedInstances.append(lowerName);
-            }
-        } else if (rrType == kDnsTypeTxt && lowerName.endsWith(QLatin1String("._googlecast._tcp.local"))) {
-            PendingInstance& inst = m_instances[lowerName];
-            if (inst.instanceName.isEmpty()) inst.instanceName = rrName;
-            inst.lastSeenMs = nowMs;
-
-            qsizetype rpos = rdataStart;
-            while (rpos < rdataEnd) {
-                const auto txtLen = static_cast<uchar>(datagram[rpos++]);
-                if (rpos + txtLen > rdataEnd) break;
-                const QString entry = QString::fromUtf8(datagram.constData() + rpos, static_cast<qsizetype>(txtLen));
-                rpos += txtLen;
-                const qsizetype eq = entry.indexOf(QLatin1Char('='));
-                if (eq > 0) {
-                    const QString k = entry.left(eq);
-                    const QString v = entry.mid(eq + 1);
-                    if (k == QLatin1String("id")) {
-                        inst.id = v;
-                    } else if (k == QLatin1String("fn")) {
-                        inst.friendlyName = v;
-                    } else if (k == QLatin1String("md")) {
-                        inst.modelName = v;
-                    }
+                if (m_instances.contains(lowerName) || m_instances.size() < kMaxPendingInstances) {
+                    PendingInstance& inst = m_instances[lowerName];
+                    if (inst.instanceName.isEmpty()) inst.instanceName = rrName;
+                    inst.targetHost = targetHost;
+                    inst.port = (port == 0 ? 8009 : port);
+                    inst.lastSeenMs = nowMs;
+                    touchedInstances.append(lowerName);
                 }
             }
-            touchedInstances.append(lowerName);
+        } else if (rrType == kDnsTypeTxt && lowerName.endsWith(QLatin1String("._googlecast._tcp.local"))) {
+            if (m_instances.contains(lowerName) || m_instances.size() < kMaxPendingInstances) {
+                PendingInstance& inst = m_instances[lowerName];
+                if (inst.instanceName.isEmpty()) inst.instanceName = rrName;
+                inst.lastSeenMs = nowMs;
+
+                qsizetype rpos = rdataStart;
+                while (rpos < rdataEnd) {
+                    const auto txtLen = static_cast<uchar>(datagram[rpos++]);
+                    if (rpos + txtLen > rdataEnd) break;
+                    const QString entry = QString::fromUtf8(datagram.constData() + rpos, static_cast<qsizetype>(txtLen));
+                    rpos += txtLen;
+                    const qsizetype eq = entry.indexOf(QLatin1Char('='));
+                    if (eq > 0) {
+                        const QString k = entry.left(eq);
+                        const QString v = entry.mid(eq + 1);
+                        if (k == QLatin1String("id")) {
+                            inst.id = v;
+                        } else if (k == QLatin1String("fn")) {
+                            inst.friendlyName = v;
+                        } else if (k == QLatin1String("md")) {
+                            inst.modelName = v;
+                        }
+                    }
+                }
+                touchedInstances.append(lowerName);
+            }
         } else if (rrType == kDnsTypeA && rdLength == 4) {
             const quint32 ipv4 = qFromBigEndian<quint32>(
                 reinterpret_cast<const uchar*>(datagram.constData() + rdataStart));
             const QString ipStr = QHostAddress(ipv4).toString();
             if (!ipStr.isEmpty()) {
-                m_hostAddresses[lowerName] = ipStr;
-                aRecordUpdated = true;
+                packetARecords.insert(lowerName, ipStr);
             }
         }
 
         pos = rdataEnd;
+    }
+
+    // Only retain A-records belonging to known Google Cast target hosts (or carried alongside a Google Cast record),
+    // preventing unrelated LAN mDNS chatter (AirPlay, printers, etc.) from growing m_hostAddresses unboundedly.
+    bool aRecordUpdated = false;
+    if (!packetARecords.isEmpty()) {
+        const bool packetHasCastRecord = !touchedInstances.isEmpty();
+        for (auto it = packetARecords.constBegin(); it != packetARecords.constEnd(); ++it) {
+            bool relevant = packetHasCastRecord;
+            if (!relevant) {
+                for (const auto& inst : m_instances) {
+                    if (inst.targetHost.compare(it.key(), Qt::CaseInsensitive) == 0) {
+                        relevant = true;
+                        break;
+                    }
+                }
+            }
+            if (!relevant) {
+                continue;
+            }
+            if (m_hostAddresses.contains(it.key()) || m_hostAddresses.size() < kMaxHostAddresses) {
+                m_hostAddresses.insert(it.key(), HostAddressEntry{it.value(), nowMs});
+                aRecordUpdated = true;
+            }
+        }
     }
 
     if (aRecordUpdated) {
@@ -428,8 +479,9 @@ void ChromecastDiscovery::processDatagram(const QByteArray& datagram) {
 
 void ChromecastDiscovery::resolveAndUpsert(const PendingInstance& inst) {
     if (inst.targetHost.isEmpty()) return;
-    const QString ip = m_hostAddresses.value(inst.targetHost.toLower());
-    if (ip.isEmpty()) return;
+    const auto hostIt = m_hostAddresses.constFind(inst.targetHost.toLower());
+    if (hostIt == m_hostAddresses.constEnd() || hostIt->ip.isEmpty()) return;
+    const QString& ip = hostIt->ip;
 
     DiscoveredChromecast dev;
     dev.id = inst.id.isEmpty() ? QStringLiteral("%1:%2").arg(ip).arg(inst.port) : inst.id;

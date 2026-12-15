@@ -16,6 +16,36 @@ Item {
     property int cardBaseWidth: 230
     property bool _completedInit: false
     property string hoveredVideoPath: ""
+    property string _pendingHoverVideoPath: ""
+
+    Timer {
+        id: hoverPreviewDelayTimer
+        interval: 250
+        repeat: false
+        onTriggered: {
+            if (mediaViewRoot.visible && mediaViewRoot.activeTab === 1 && mediaViewRoot._pendingHoverVideoPath !== "") {
+                mediaViewRoot.hoveredVideoPath = mediaViewRoot._pendingHoverVideoPath
+            }
+        }
+    }
+
+    function requestVideoHoverPreview(path) {
+        mediaViewRoot._pendingHoverVideoPath = path
+        if (mediaViewRoot.hoveredVideoPath !== path) {
+            mediaViewRoot.hoveredVideoPath = ""
+            hoverPreviewDelayTimer.restart()
+        }
+    }
+
+    function cancelVideoHoverPreview(path) {
+        if (!path || mediaViewRoot._pendingHoverVideoPath === path) {
+            mediaViewRoot._pendingHoverVideoPath = ""
+            hoverPreviewDelayTimer.stop()
+        }
+        if (!path || mediaViewRoot.hoveredVideoPath === path) {
+            mediaViewRoot.hoveredVideoPath = ""
+        }
+    }
 
     // Selected asset state for right-side Inspector & Preview Stage
     property bool inspectorOpen: false
@@ -76,7 +106,7 @@ Item {
     }
 
     function selectAsset(isImage, sourceIndex, name, path, url) {
-        mediaViewRoot.hoveredVideoPath = ""
+        mediaViewRoot.cancelVideoHoverPreview("")
         if (inspectorVideoLoader.item) {
             inspectorVideoLoader.item.stop()
         }
@@ -155,7 +185,7 @@ Item {
     }
 
     onActiveTabChanged: {
-        mediaViewRoot.hoveredVideoPath = ""
+        mediaViewRoot.cancelVideoHoverPreview("")
         if (activeTab !== 1) {
             AppContext.videoMediaModel.cancelPendingThumbnails()
         } else {
@@ -171,7 +201,7 @@ Item {
 
     onVisibleChanged: {
         if (!visible) {
-            mediaViewRoot.hoveredVideoPath = ""
+            mediaViewRoot.cancelVideoHoverPreview("")
             if (inspectorVideoLoader.item) {
                 inspectorVideoLoader.item.pause()
             }
@@ -191,7 +221,7 @@ Item {
     }
 
     Component.onDestruction: {
-        mediaViewRoot.hoveredVideoPath = ""
+        mediaViewRoot.cancelVideoHoverPreview("")
         if (inspectorVideoLoader.item) {
             inspectorVideoLoader.item.stop()
         }
@@ -450,9 +480,9 @@ Item {
                     id: vidHover
                     onHoveredChanged: {
                         if (hovered) {
-                            mediaViewRoot.hoveredVideoPath = model.filePath
-                        } else if (mediaViewRoot.hoveredVideoPath === model.filePath) {
-                            mediaViewRoot.hoveredVideoPath = ""
+                            mediaViewRoot.requestVideoHoverPreview(model.filePath)
+                        } else {
+                            mediaViewRoot.cancelVideoHoverPreview(model.filePath)
                         }
                     }
                 }
@@ -501,7 +531,7 @@ Item {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                mediaViewRoot.hoveredVideoPath = ""
+                                mediaViewRoot.cancelVideoHoverPreview("")
                                 mediaViewRoot.selectAsset(false, vidCell.srcIdx, model.fileName, model.filePath, model.fileUrl)
                             }
                         }

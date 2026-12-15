@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 #include <QString>
 #include <QTime>
+#include <QTimeZone>
 #include <QList>
 #include <QTimer>
 #include <QJsonObject>
@@ -38,6 +39,7 @@ public:
         
         // Clock specific settings
         QString timezone = "Local";
+        QTimeZone cachedTimeZone;
         bool is24Hour = false;
         bool applyDST = true;
         QString formatString = "hh:mm:ss AP";
@@ -95,6 +97,9 @@ public:
     /// Serialize timers with exact epoch anchors for Chromecast local ticking.
     QJsonArray toChromecastTimersJson() const;
 
+    /// Exposed for diagnostics/tests: true when at least one timer is Running or is a Clock.
+    bool isTickTimerActive() const { return m_tickTimer.isActive(); }
+
 signals:
     void timersChanged();
     void timerTicked();
@@ -105,6 +110,8 @@ private slots:
     void tick();
 
 private:
+    static void refreshCachedTimeZone(TimerData& timer);
+    void updateTickTimerState();
     void calculateCurrentString(TimerData& timer);
     QList<TimerData> m_timers;
     QTimer m_tickTimer;

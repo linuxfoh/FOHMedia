@@ -26,6 +26,7 @@ SplitView {
         confirmRemoveDeckDialog.visible ||
         renameDialog.visible ||
         cloneDialog.visible ||
+        deleteTimerDialog.visible ||
         serviceFileDialog.visible ||
         window.hasGlobalDialog
 
@@ -3019,8 +3020,41 @@ SplitView {
                         id: timerCard
                         width: parent.width
                         timerIndex: index
+                        onDeleteRequested: (timerId, timerName) => {
+                            deleteTimerDialog.targetTimerId = timerId
+                            deleteTimerDialog.targetTimerName = timerName
+                            deleteTimerDialog.open()
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    // Single shared delete-timer confirmation dialog (hoisted out of per-card TimerControlCard delegates)
+    Dialog {
+        id: deleteTimerDialog
+        title: "Delete Timer"
+        standardButtons: Dialog.Yes | Dialog.No
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        padding: 20
+        width: 340
+        property string targetTimerId: ""
+        property string targetTimerName: ""
+
+        Label {
+            width: parent.width
+            text: "Delete the timer '" + deleteTimerDialog.targetTimerName + "'?"
+            wrapMode: Text.WordWrap
+            color: "#d4d4dc"
+        }
+
+        onAccepted: {
+            if (deleteTimerDialog.targetTimerId !== "") {
+                AppContext.timerManager.removeTimer(deleteTimerDialog.targetTimerId)
+                deleteTimerDialog.targetTimerId = ""
             }
         }
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
@@ -117,6 +118,7 @@ private:
     void sendNextClockSyncPing(ClientConn* conn);
     void pushCachedScreenToClient(ClientConn* conn);
     void enqueueMissingFonts(ClientConn* conn, const QList<StageProtocol::FontSpec>& fonts);
+    void updateClientTimers();
 
     static QString normalizeScreenKey(const QString& screenName);
 
@@ -129,6 +131,9 @@ private:
     QHash<QString, ScreenCache> m_screenCaches;
     QList<ClientConn*> m_clients;
     int m_clientRevision = 0;
+
+    mutable QString m_cachedLanIp;
+    mutable QElapsedTimer m_lanIpCacheTimer;
 
     QTimer* m_fontPaceTimer = nullptr;
     QTimer* m_wsPingTimer = nullptr;

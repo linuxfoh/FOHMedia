@@ -5,6 +5,7 @@
 #include <QString>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QTimer>
 #include <QVariantList>
 
 class SettingsManager : public QObject {
@@ -53,6 +54,8 @@ public:
 
     void loadSettings();
     void saveSettings();
+    void flushPendingSave();
+    Q_INVOKABLE void resetComponentColors();
 
     int globalTransition() const { return m_globalTransition; }
     void setGlobalTransition(int transition);
@@ -190,8 +193,11 @@ signals:
 private:
     QString getSettingsFilePath() const;
     void applyDefaults();
+    void scheduleSave();
 
     bool m_isLoading = false;
+    bool m_dirty = false;
+    QTimer m_saveTimer;
     int m_globalTransition = 0; // Legacy transition index
     QString m_transitionType = QStringLiteral("Cut");
     int m_transitionDurationMs = 0;

@@ -22,8 +22,10 @@
 namespace {
 constexpr int kWsPingIntervalMs = 20000;
 constexpr int kPeriodicResyncMs = 5 * 60 * 1000;
+constexpr qint64 kLanIpCacheTtlMs = 5000;
 constexpr qsizetype kMaxHttpHeaderBytes = 16384;
 constexpr quint64 kMaxWsPayloadBytes = 256 * 1024;
+constexpr qint64 kMaxClientWriteBufferBytes = 2 * 1024 * 1024; // 2 MiB backpressure cap
 } // namespace
 
 WebStageServer::WebStageServer(QObject* parent)
@@ -83,6 +85,10 @@ QByteArray WebStageServer::encodeWebSocketFrame(quint8 opcode, const QByteArray&
 }
 
 QString WebStageServer::primaryLanIp() const {
+    if (m_lanIpCacheTimer.isValid() && m_lanIpCacheTimer.elapsed() < kLanIpCacheTtlMs && !m_cachedLanIp.isEmpty()) {
+        return m_cachedLanIp;
+    }
+
     QString fallbackIp;
     const auto ifaces = QNetworkInterface::allInterfaces();
     for (const QNetworkInterface& iface : ifaces) {
@@ -109,14 +115,18 @@ QString WebStageServer::primaryLanIp() const {
             }
             const QString ipStr = addr.toString();
             if (!isVirtualBridge) {
-                return ipStr;
+                m_cachedLanIp = ipStr;
+                m_lanIpCacheTimer.restart();
+                return m_cachedLanIp;
             }
             if (fallbackIp.isEmpty()) {
                 fallbackIp = ipStr;
             }
         }
     }
-    return fallbackIp.isEmpty() ? QStringLiteral("127.0.0.1") : fallbackIp;
+    m_cachedLanIp = fallbackIp.isEmpty() ? QStringLiteral("127.0.0.1") : fallbackIp;
+    m_lanIpCacheTimer.restart();
+    return m_cachedLanIp;
 }
 
 QString WebStageServer::screenUrl(const QString& screenName) const {
@@ -165,10 +175,33 @@ bool WebStageServer::start(int targetPort) {
         return false;
     }
 
-    m_wsPingTimer->start();
-    m_periodicResyncTimer->start();
+    m_lanIpCacheTimer.invalidate();
+    updateClientTimers();
     emit serverStateChanged();
     return true;
+}
+
+void WebStageServer::updateClientTimers() {
+    bool hasWsClient = false;
+    bool hasPendingFonts = false;
+    for (const ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket) {
+            hasWsClient = true;
+            if (!conn->pendingFontWsFrames.isEmpty()) {
+                hasPendingFonts = true;
+            }
+        }
+    }
+    if (hasWsClient && isListening()) {
+        if (!m_wsPingTimer->isActive()) m_wsPingTimer->start();
+        if (!m_periodicResyncTimer->isActive()) m_periodicResyncTimer->start();
+    } else {
+        m_wsPingTimer->stop();
+        m_periodicResyncTimer->stop();
+    }
+    if (!hasPendingFonts) {
+        m_fontPaceTimer->stop();
+    }
 }
 
 void WebStageServer::stop() {
@@ -334,6 +367,7 @@ void WebStageServer::handleClientDisconnected(ClientConn* conn) {
     }
     delete conn;
     if (wasWs) {
+        updateClientTimers();
         ++m_clientRevision;
         emit clientsChanged();
     }
@@ -417,6 +451,7 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         conn->screenName = requestedScreen;
         conn->screenKey = normalizeScreenKey(requestedScreen);
 
+        updateClientTimers();
         ++m_clientRevision;
         emit clientsChanged();
 
@@ -736,6 +771,10 @@ void WebStageServer::sendWebSocketFrame(ClientConn* conn, const QByteArray& preE
         conn->socket->state() != QAbstractSocket::ConnectedState) {
         return;
     }
+    // Backpressure guard: drop frames if a slow/dead client has accumulated > 2 MiB of unsent data
+    if (conn->socket->bytesToWrite() > kMaxClientWriteBufferBytes) {
+        return;
+    }
     conn->socket->write(preEncodedFrame);
     conn->socket->flush();
 }
@@ -823,11 +862,7 @@ void WebStageServer::onFontPaceTick() {
 void WebStageServer::onWsPingTick() {
     const QByteArray pingFrame = encodeWebSocketFrame(0x09, QByteArrayLiteral("foh"));
     for (ClientConn* conn : m_clients) {
-        if (conn && conn->isWebSocket && conn->socket &&
-            conn->socket->state() == QAbstractSocket::ConnectedState) {
-            conn->socket->write(pingFrame);
-            conn->socket->flush();
-        }
+        sendWebSocketFrame(conn, pingFrame);
     }
 }
 

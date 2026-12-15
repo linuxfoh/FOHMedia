@@ -113,6 +113,7 @@ private slots:
         QVERIFY(signalFired);
 
         // Verify persistence across reload
+        sm.flushPendingSave();
         SettingsManager smReloaded;
         smReloaded.loadSettings();
         QCOMPARE(smReloaded.servicesZoom(), 1.75);
@@ -2313,6 +2314,7 @@ private slots:
         QVERIFY(sizeSignaled);
 
         // Verify persistence across reload
+        sm.flushPendingSave();
         SettingsManager smReloaded;
         smReloaded.loadSettings();
         QCOMPARE(smReloaded.lyricsEditorFontFamily(), testFamily);
@@ -2482,6 +2484,7 @@ private slots:
             QCOMPARE(sm.transitionDurationMs(), 500);
 
             // Verify app-wide persistence across reload
+            sm.flushPendingSave();
             SettingsManager smReloaded;
             smReloaded.loadSettings();
             QCOMPARE(smReloaded.transitionType(), QString("Dissolve"));
@@ -3519,6 +3522,147 @@ private slots:
             const QString mpContent = QString::fromUtf8(mpFile.readAll());
             QVERIFY(mpContent.contains("model: mediaPicker.visible ? mediaPicker.mediaModel : null"));
             QVERIFY(mpContent.contains("AppContext.videoMediaModel.requestThumbnail("));
+        }
+    }
+
+    void testBatch3SettingsDisplaysAndTimersOptimizations() {
+        // 1. SettingsManager: batch resetComponentColors() emits lyricsColorChanged ONCE
+        {
+            const QString settingsPath = QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation))
+                                             .absoluteFilePath(QStringLiteral("settings.json"));
+            QByteArray origBytes;
+            bool hadOrig = false;
+            {
+                QFile f(settingsPath);
+                if (f.open(QIODevice::ReadOnly)) {
+                    origBytes = f.readAll();
+                    hadOrig = true;
+                }
+            }
+            const auto restoreSettings = qScopeGuard([&]() {
+                if (hadOrig) {
+                    QFile f(settingsPath);
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        f.write(origBytes);
+                    }
+                } else {
+                    QFile::remove(settingsPath);
+                }
+            });
+
+            SettingsManager sm;
+            sm.setIntroComponentColor(QColor("#111111"));
+            sm.setVerseComponentColor(QColor("#222222"));
+            sm.setChorusComponentColor(QColor("#333333"));
+
+            QSignalSpy colorSpy(&sm, &SettingsManager::lyricsColorChanged);
+            sm.resetComponentColors();
+            QCOMPARE(colorSpy.count(), 1);
+            QCOMPARE(sm.introComponentColor(), QColor("#BDB76B"));
+            QCOMPARE(sm.verseComponentColor(), QColor("#0072C6"));
+            QCOMPARE(sm.chorusComponentColor(), QColor("#D8005A"));
+
+            // Second call is a complete no-op (0 signals)
+            sm.resetComponentColors();
+            QCOMPARE(colorSpy.count(), 1);
+        }
+
+        // 2. ChromecastManager: no-op updateDeviceStatus() does not bump statusRevision
+        {
+            ChromecastManager cm;
+            QSignalSpy statusSpy(&cm, &ChromecastManager::deviceStatusesChanged);
+            cm.updateDeviceStatus(QStringLiteral("192.168.1.50"), 8009, 5, QStringLiteral("Ready"), 12.2, QString());
+            QCOMPARE(cm.statusRevision(), 1);
+            QCOMPARE(statusSpy.count(), 1);
+
+            // Identical update (same state, label, error, rounded RTT) must be suppressed
+            cm.updateDeviceStatus(QStringLiteral("192.168.1.50"), 8009, 5, QStringLiteral("Ready"), 12.4, QString());
+            QCOMPARE(cm.statusRevision(), 1);
+            QCOMPARE(statusSpy.count(), 1);
+
+            // Real change bumps statusRevision
+            cm.updateDeviceStatus(QStringLiteral("192.168.1.50"), 8009, 6, QStringLiteral("Error"), -1.0, QStringLiteral("Timeout"));
+            QCOMPARE(cm.statusRevision(), 2);
+            QCOMPARE(statusSpy.count(), 2);
+        }
+
+        // 3. ScreenModel: atomic batch updates emit 1 dataChanged + 1 screensChanged
+        {
+            ScreenModel sm;
+            sm.addScreen(QStringLiteral("Lobby"));
+
+            QSignalSpy dataSpy(&sm, &QAbstractItemModel::dataChanged);
+            QSignalSpy screensSpy(&sm, &ScreenModel::screensChanged);
+
+            sm.setScreenSize(0, 3840, 2160);
+            QCOMPARE(dataSpy.count(), 1);
+            QCOMPARE(screensSpy.count(), 1);
+
+            sm.setScreenOutputState(0, true, false); // disabled=true forces presentationDisabled=true in 1 batch
+            QCOMPARE(dataSpy.count(), 2);
+            QCOMPARE(screensSpy.count(), 2);
+            const QVariantMap snap = sm.screenAt(0);
+            QCOMPARE(snap.value(QStringLiteral("width")).toInt(), 3840);
+            QCOMPARE(snap.value(QStringLiteral("height")).toInt(), 2160);
+            QCOMPARE(snap.value(QStringLiteral("disabled")).toBool(), true);
+            QCOMPARE(snap.value(QStringLiteral("presentationDisabled")).toBool(), true);
+
+            // Switching to Virtual OBS clears isFullscreen atomically
+            sm.setScreenFullscreen(0, true);
+            dataSpy.clear();
+            screensSpy.clear();
+            sm.setScreenMode(0, ScreenConfig::VirtualObsDisplay);
+            QCOMPARE(dataSpy.count(), 1);
+            QCOMPARE(screensSpy.count(), 1);
+            QCOMPARE(sm.screenAt(0).value(QStringLiteral("isFullscreen")).toBool(), false);
+        }
+
+        // 4. TimerManager: m_tickTimer runs ONLY when a timer is Running or is a Clock
+        {
+            TimerManager tm;
+            QVERIFY(!tm.isTickTimerActive());
+
+            tm.addTimer(QStringLiteral("Countdown"), TimerManager::CountdownDuration, 60000, QDateTime());
+            QVERIFY(!tm.isTickTimerActive());
+
+            const QString id = tm.data(tm.index(0), TimerManager::IdRole).toString();
+            tm.startTimer(id);
+            QVERIFY(tm.isTickTimerActive());
+
+            tm.stopTimer(id);
+            QVERIFY(!tm.isTickTimerActive());
+
+            // Adding a Clock activates tick timer; removing it stops tick timer
+            tm.addTimer(QStringLiteral("Wall Clock"), TimerManager::Clock, 0, QDateTime());
+            QVERIFY(tm.isTickTimerActive());
+            const QString clockId = tm.data(tm.index(1), TimerManager::IdRole).toString();
+            tm.removeTimer(clockId);
+            QVERIFY(!tm.isTickTimerActive());
+        }
+
+        // 5. Verify QML lazy-loading and structural hygiene across SettingsView, DisplaysView, TimerControlCard
+        {
+            QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SettingsView.qml");
+            QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString svContent = QString::fromUtf8(svFile.readAll());
+            QVERIFY(svContent.contains("id: sectionLoader"));
+            QVERIFY(svContent.contains("id: compColorDialogLoader"));
+            QVERIFY(svContent.contains("AppContext.settingsManager.resetComponentColors()"));
+
+            QFile dvFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/DisplaysView.qml");
+            QVERIFY(dvFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString dvContent = QString::fromUtf8(dvFile.readAll());
+            QVERIFY(dvContent.contains("AppContext.chromecastManager.stopDiscovery()"));
+            QVERIFY(dvContent.contains("textRole: \"displayLabel\""));
+            QVERIFY(dvContent.contains("AppContext.screenModel.screenAt(root.selectedIndex)"));
+            QVERIFY(!dvContent.contains("One inspector page per model item"));
+
+            QFile tcFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/TimerControlCard.qml");
+            QVERIFY(tcFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString tcContent = QString::fromUtf8(tcFile.readAll());
+            QVERIFY(tcContent.contains("id: editStateLoader"));
+            QVERIFY(tcContent.contains("signal deleteRequested("));
+            QVERIFY(!tcContent.contains("id: deleteDialog"));
         }
     }
 };

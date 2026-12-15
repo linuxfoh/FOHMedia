@@ -1,4 +1,5 @@
 #include "SettingsManager.h"
+#include <QCoreApplication>
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
@@ -7,12 +8,36 @@
 #include <QJsonDocument>
 #include <QDebug>
 
+namespace {
+constexpr int kSaveDebounceMs = 300;
+}
+
 SettingsManager::SettingsManager(QObject* parent) : QObject(parent) {
     applyDefaults();
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(kSaveDebounceMs);
+    connect(&m_saveTimer, &QTimer::timeout, this, &SettingsManager::saveSettings);
+    if (auto* app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit, this, &SettingsManager::flushPendingSave);
+    }
 }
 
 SettingsManager::~SettingsManager() {
-    saveSettings();
+    flushPendingSave();
+}
+
+void SettingsManager::scheduleSave() {
+    if (m_isLoading) {
+        return;
+    }
+    m_dirty = true;
+    m_saveTimer.start();
+}
+
+void SettingsManager::flushPendingSave() {
+    if (m_dirty || m_saveTimer.isActive()) {
+        saveSettings();
+    }
 }
 
 QString SettingsManager::getSettingsFilePath() const {
@@ -176,6 +201,8 @@ void SettingsManager::saveSettings() {
     if (m_isLoading) {
         return;
     }
+    m_saveTimer.stop();
+    m_dirty = false;
     const QString filePath = getSettingsFilePath();
     QSaveFile file(filePath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -244,7 +271,7 @@ void SettingsManager::setGlobalTransition(int transition) {
     if (m_globalTransition != transition) {
         m_globalTransition = transition;
         emit globalTransitionChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -254,7 +281,7 @@ void SettingsManager::setTransitionType(const QString& type) {
     if (m_transitionType != effective) {
         m_transitionType = effective;
         emit transitionTypeChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -263,7 +290,7 @@ void SettingsManager::setTransitionDurationMs(int ms) {
     if (m_transitionDurationMs != clamped) {
         m_transitionDurationMs = clamped;
         emit transitionDurationMsChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -282,7 +309,7 @@ void SettingsManager::setPracticeDelayMs(int ms) {
     if (m_practiceDelayMs != ms) {
         m_practiceDelayMs = ms;
         emit practiceDelayMsChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -290,7 +317,7 @@ void SettingsManager::setScreensJson(const QJsonArray& screens) {
     if (m_screensJson != screens) {
         m_screensJson = screens;
         emit screensJsonChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -298,7 +325,7 @@ void SettingsManager::setDisableHwVideo(bool disable) {
     if (m_disableHwVideo != disable) {
         m_disableHwVideo = disable;
         emit disableHwVideoChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -306,7 +333,7 @@ void SettingsManager::setDisableSplash(bool disable) {
     if (m_disableSplash != disable) {
         m_disableSplash = disable;
         emit disableSplashChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -314,7 +341,7 @@ void SettingsManager::setHidePointer(bool hide) {
     if (m_hidePointer != hide) {
         m_hidePointer = hide;
         emit hidePointerChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -326,15 +353,17 @@ void SettingsManager::setActiveControllers(const QVariantList& controllers) {
 }
 
 void SettingsManager::setTimersJson(const QJsonArray& timers) {
-    m_timersJson = timers;
-    saveSettings();
+    if (m_timersJson != timers) {
+        m_timersJson = timers;
+        scheduleSave();
+    }
 }
 
 void SettingsManager::setArrangementPrefix(const QString& prefix) {
     if (m_arrangementPrefix != prefix) {
         m_arrangementPrefix = prefix;
         emit arrangementPrefixChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -342,7 +371,7 @@ void SettingsManager::setLeaderNames(const QStringList& names) {
     if (m_leaderNames != names) {
         m_leaderNames = names;
         emit leaderNamesChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -351,7 +380,7 @@ void SettingsManager::setChromecastAppId(const QString& appId) {
     if (m_chromecastAppId != trimmed) {
         m_chromecastAppId = trimmed;
         emit chromecastAppIdChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -359,7 +388,7 @@ void SettingsManager::setChromecastStopOnEnd(bool stopOnEnd) {
     if (m_chromecastStopOnEnd != stopOnEnd) {
         m_chromecastStopOnEnd = stopOnEnd;
         emit chromecastStopOnEndChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -368,7 +397,7 @@ void SettingsManager::setWebDisplayPort(int port) {
     if (m_webDisplayPort != clamped) {
         m_webDisplayPort = clamped;
         emit webDisplayPortChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -377,7 +406,7 @@ void SettingsManager::setLyricsEditorFontFamily(const QString& family) {
     if (m_lyricsEditorFontFamily != trimmed) {
         m_lyricsEditorFontFamily = trimmed;
         emit lyricsEditorFontFamilyChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -386,7 +415,7 @@ void SettingsManager::setLyricsEditorFontSize(int size) {
     if (m_lyricsEditorFontSize != normalized) {
         m_lyricsEditorFontSize = normalized;
         emit lyricsEditorFontSizeChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -394,14 +423,14 @@ void SettingsManager::addLeaderName(const QString& name) {
     if (!m_leaderNames.contains(name)) {
         m_leaderNames.append(name);
         emit leaderNamesChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
 void SettingsManager::removeLeaderName(const QString& name) {
     if (m_leaderNames.removeOne(name)) {
         emit leaderNamesChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -410,7 +439,7 @@ void SettingsManager::setServicesZoom(double zoom) {
     if (!qFuzzyCompare(m_servicesZoom, clamped)) {
         m_servicesZoom = clamped;
         emit servicesZoomChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -419,7 +448,39 @@ void SettingsManager::setSlideDecksZoom(double zoom) {
     if (!qFuzzyCompare(m_slideDecksZoom, clamped)) {
         m_slideDecksZoom = clamped;
         emit slideDecksZoomChanged();
-        saveSettings();
+        scheduleSave();
+    }
+}
+
+void SettingsManager::resetComponentColors() {
+    auto assignIfChanged = [](QColor& target, const QColor& def) -> bool {
+        if (target != def) {
+            target = def;
+            return true;
+        }
+        return false;
+    };
+
+    bool anyChanged = false;
+    anyChanged |= assignIfChanged(m_introComponentColor, QColor("#BDB76B"));
+    anyChanged |= assignIfChanged(m_verseComponentColor, QColor("#0072C6"));
+    anyChanged |= assignIfChanged(m_prechorusComponentColor, QColor("#E75480"));
+    anyChanged |= assignIfChanged(m_chorusComponentColor, QColor("#D8005A"));
+    anyChanged |= assignIfChanged(m_bridgeComponentColor, QColor("#8A2BE2"));
+    anyChanged |= assignIfChanged(m_tagComponentColor, QColor("#FF0000"));
+    anyChanged |= assignIfChanged(m_interludeComponentColor, QColor("#32CD32"));
+    anyChanged |= assignIfChanged(m_refrainComponentColor, QColor("#1db825"));
+    anyChanged |= assignIfChanged(m_instrumentalComponentColor, QColor("#f1df2c"));
+    anyChanged |= assignIfChanged(m_vampComponentColor, QColor("#32CD32"));
+    anyChanged |= assignIfChanged(m_turnaroudComponentColor, QColor("#32CD32"));
+    anyChanged |= assignIfChanged(m_passthroughComponentColor, QColor("#000000"));
+    anyChanged |= assignIfChanged(m_endingComponentColor, QColor("#BDB76B"));
+    anyChanged |= assignIfChanged(m_outroComponentColor, QColor("#777132"));
+    anyChanged |= assignIfChanged(m_blankComponentColor, QColor("#000000"));
+
+    if (anyChanged) {
+        emit lyricsColorChanged();
+        scheduleSave();
     }
 }
 
@@ -429,7 +490,7 @@ void SettingsManager::setIntroComponentColor(const QColor& color) {
     if (m_introComponentColor != color) { 
         m_introComponentColor = color; 
         emit lyricsColorChanged(); 
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -438,7 +499,7 @@ void SettingsManager::setVerseComponentColor(const QColor& color) {
     if (m_verseComponentColor != color) {
         m_verseComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 
@@ -447,7 +508,7 @@ void SettingsManager::setPrechorusComponentColor(const QColor& color) {
     if (m_prechorusComponentColor != color) {
         m_prechorusComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::chorusComponentColor() const { return m_chorusComponentColor; }
@@ -455,7 +516,7 @@ void SettingsManager::setChorusComponentColor(const QColor& color) {
     if (m_chorusComponentColor != color) {
         m_chorusComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::bridgeComponentColor() const { return m_bridgeComponentColor; }
@@ -463,7 +524,7 @@ void SettingsManager::setBridgeComponentColor(const QColor& color) {
     if (m_bridgeComponentColor != color) {
         m_bridgeComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::tagComponentColor() const { return m_tagComponentColor; }
@@ -471,7 +532,7 @@ void SettingsManager::setTagComponentColor(const QColor& color) {
     if (m_tagComponentColor != color) {
         m_tagComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::interludeComponentColor() const { return m_interludeComponentColor; }
@@ -479,7 +540,7 @@ void SettingsManager::setInterludeComponentColor(const QColor& color) {
     if (m_interludeComponentColor != color) {
         m_interludeComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::refrainComponentColor() const { return m_refrainComponentColor; }
@@ -487,7 +548,7 @@ void SettingsManager::setRefrainComponentColor(const QColor& color) {
     if (m_refrainComponentColor != color) {
         m_refrainComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::instrumentalComponentColor() const { return m_instrumentalComponentColor; }
@@ -495,7 +556,7 @@ void SettingsManager::setInstrumentalComponentColor(const QColor& color) {
     if (m_instrumentalComponentColor != color) {
         m_instrumentalComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::vampComponentColor() const { return m_vampComponentColor; }
@@ -503,7 +564,7 @@ void SettingsManager::setVampComponentColor(const QColor& color) {
     if (m_vampComponentColor != color) {
         m_vampComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::turnaroundComponentColor() const { return m_turnaroudComponentColor; }
@@ -511,7 +572,7 @@ void SettingsManager::setTurnaroundComponentColor(const QColor& color) {
     if (m_turnaroudComponentColor != color) {
         m_turnaroudComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::passthroughComponentColor() const { return m_passthroughComponentColor; }
@@ -519,7 +580,7 @@ void SettingsManager::setPassthroughComponentColor(const QColor& color) {
     if (m_passthroughComponentColor != color) {
         m_passthroughComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::endingComponentColor() const { return m_endingComponentColor; }
@@ -527,7 +588,7 @@ void SettingsManager::setEndingComponentColor(const QColor& color) {
     if (m_endingComponentColor != color) {
         m_endingComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::outroComponentColor() const { return m_outroComponentColor; }
@@ -535,7 +596,7 @@ void SettingsManager::setOutroComponentColor(const QColor& color) {
     if (m_outroComponentColor != color) {
         m_outroComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }
 QColor SettingsManager::blankComponentColor() const { return m_blankComponentColor; }
@@ -543,6 +604,6 @@ void SettingsManager::setBlankComponentColor(const QColor& color) {
     if (m_blankComponentColor != color) {
         m_blankComponentColor = color;
         emit lyricsColorChanged();
-        saveSettings();
+        scheduleSave();
     }
 }

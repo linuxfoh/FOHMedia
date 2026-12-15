@@ -373,13 +373,174 @@ void ScreenModel::removeChromecastTarget(int screenIndex, int targetIndex) {
 void ScreenModel::applyHardwareDisplayGeometry(int screenIndex, int hardwareDisplayIndex) {
     if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
     if (hardwareDisplayIndex < 0) return;
-    
+
     const QList<QScreen*> screens = QGuiApplication::screens();
     if (hardwareDisplayIndex < screens.size()) {
         QScreen* hwScreen = screens.at(hardwareDisplayIndex);
-        setData(this->index(screenIndex, 0), hwScreen->geometry().width(), WidthRole);
-        setData(this->index(screenIndex, 0), hwScreen->geometry().height(), HeightRole);
+        setScreenSize(screenIndex, hwScreen->geometry().width(), hwScreen->geometry().height());
     }
+}
+
+void ScreenModel::setScreenSize(int screenIndex, int width, int height) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    ScreenConfig& screen = m_screens[screenIndex];
+    QList<int> roles;
+    if (screen.width != width) {
+        screen.width = width;
+        roles.append(WidthRole);
+    }
+    if (screen.height != height) {
+        screen.height = height;
+        roles.append(HeightRole);
+    }
+    if (!roles.isEmpty()) {
+        const QModelIndex idx = this->index(screenIndex, 0);
+        emit dataChanged(idx, idx, roles);
+        emit screensChanged();
+    }
+}
+
+void ScreenModel::setScreenMode(int screenIndex, int hardwareDisplayIndex) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    ScreenConfig& screen = m_screens[screenIndex];
+    QList<int> roles;
+    if (screen.hardwareDisplayIndex != hardwareDisplayIndex) {
+        screen.hardwareDisplayIndex = hardwareDisplayIndex;
+        roles.append(HardwareDisplayIndexRole);
+    }
+    if (hardwareDisplayIndex < ScreenConfig::UnassignedDisplay && screen.isFullscreen) {
+        screen.isFullscreen = false;
+        roles.append(IsFullscreenRole);
+    }
+    if (hardwareDisplayIndex >= 0) {
+        const QList<QScreen*> screens = QGuiApplication::screens();
+        if (hardwareDisplayIndex < screens.size()) {
+            const QRect geom = screens.at(hardwareDisplayIndex)->geometry();
+            if (screen.width != geom.width()) {
+                screen.width = geom.width();
+                roles.append(WidthRole);
+            }
+            if (screen.height != geom.height()) {
+                screen.height = geom.height();
+                roles.append(HeightRole);
+            }
+        }
+    }
+    if (!roles.isEmpty()) {
+        const QModelIndex idx = this->index(screenIndex, 0);
+        emit dataChanged(idx, idx, roles);
+        emit screensChanged();
+    }
+}
+
+void ScreenModel::setScreenOutputState(int screenIndex, bool disabled, bool presentationDisabled) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    if (disabled) {
+        presentationDisabled = true;
+    }
+    ScreenConfig& screen = m_screens[screenIndex];
+    QList<int> roles;
+    if (screen.disabled != disabled) {
+        screen.disabled = disabled;
+        roles.append(DisabledRole);
+    }
+    if (screen.presentationDisabled != presentationDisabled) {
+        screen.presentationDisabled = presentationDisabled;
+        roles.append(PresentationDisabledRole);
+    }
+    if (!roles.isEmpty()) {
+        const QModelIndex idx = this->index(screenIndex, 0);
+        emit dataChanged(idx, idx, roles);
+        emit screensChanged();
+    }
+}
+
+void ScreenModel::setScreenDisabled(int screenIndex, bool disabled) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    ScreenConfig& screen = m_screens[screenIndex];
+    QList<int> roles;
+    if (screen.disabled != disabled) {
+        screen.disabled = disabled;
+        roles.append(DisabledRole);
+    }
+    if (disabled && !screen.presentationDisabled) {
+        screen.presentationDisabled = true;
+        roles.append(PresentationDisabledRole);
+    }
+    if (!roles.isEmpty()) {
+        const QModelIndex idx = this->index(screenIndex, 0);
+        emit dataChanged(idx, idx, roles);
+        emit screensChanged();
+    }
+}
+
+void ScreenModel::setScreenPresentationDisabled(int screenIndex, bool presentationDisabled) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    ScreenConfig& screen = m_screens[screenIndex];
+    QList<int> roles;
+    if (screen.presentationDisabled != presentationDisabled) {
+        screen.presentationDisabled = presentationDisabled;
+        roles.append(PresentationDisabledRole);
+    }
+    if (!presentationDisabled && screen.disabled) {
+        screen.disabled = false;
+        roles.append(DisabledRole);
+    }
+    if (!roles.isEmpty()) {
+        const QModelIndex idx = this->index(screenIndex, 0);
+        emit dataChanged(idx, idx, roles);
+        emit screensChanged();
+    }
+}
+
+void ScreenModel::setScreenName(int screenIndex, const QString& name) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    setData(this->index(screenIndex, 0), name, NameRole);
+}
+
+void ScreenModel::setScreenFullscreen(int screenIndex, bool isFullscreen) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    setData(this->index(screenIndex, 0), isFullscreen, IsFullscreenRole);
+}
+
+void ScreenModel::setScreenMonitorEnabled(int screenIndex, bool enabled) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    setData(this->index(screenIndex, 0), enabled, MonitorEnabledRole);
+}
+
+void ScreenModel::setScreenWebMirrorEnabled(int screenIndex, bool enabled) {
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return;
+    setData(this->index(screenIndex, 0), enabled, WebMirrorEnabledRole);
+}
+
+QVariantMap ScreenModel::screenAt(int screenIndex) const {
+    QVariantMap m;
+    if (screenIndex < 0 || screenIndex >= m_screens.size()) return m;
+    const ScreenConfig& s = m_screens.at(screenIndex);
+    m[QStringLiteral("id")] = s.id;
+    m[QStringLiteral("name")] = s.name;
+    m[QStringLiteral("hardwareDisplayIndex")] = s.hardwareDisplayIndex;
+    m[QStringLiteral("width")] = s.width;
+    m[QStringLiteral("height")] = s.height;
+    m[QStringLiteral("isFullscreen")] = s.isFullscreen;
+    m[QStringLiteral("isLocked")] = s.isLocked;
+    m[QStringLiteral("monitorEnabled")] = s.monitorEnabled;
+    m[QStringLiteral("disabled")] = s.disabled;
+    m[QStringLiteral("presentationDisabled")] = s.presentationDisabled;
+    m[QStringLiteral("webMirrorEnabled")] = s.webMirrorEnabled;
+    QVariantList ccList;
+    ccList.reserve(s.chromecastTargets.size());
+    for (const auto& t : s.chromecastTargets) {
+        QVariantMap tm;
+        tm[QStringLiteral("id")] = t.id;
+        tm[QStringLiteral("name")] = t.name;
+        tm[QStringLiteral("host")] = t.host;
+        tm[QStringLiteral("port")] = static_cast<int>(t.port);
+        tm[QStringLiteral("isManual")] = t.isManual;
+        ccList.append(tm);
+    }
+    m[QStringLiteral("chromecastTargets")] = ccList;
+    return m;
 }
 
 QStringList ScreenModel::getScreenNames() const {

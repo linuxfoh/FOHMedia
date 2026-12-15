@@ -84,4 +84,8 @@ private:
     ChromecastManager* m_chromecastManager = nullptr;
     WebStageServer* m_webStageServer = nullptr;
     QMetaObject::Connection m_activeDeckBgConn;
+    mutable QString m_cachedFixedFontFamily;
+    mutable bool m_fixedFontCached = false;
+    mutable QStringList m_cachedMonospaceFontFamilies;
+    mutable bool m_monospaceFontsCached = false;
 };

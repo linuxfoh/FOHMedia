@@ -103,6 +103,20 @@ public:
     // Updates the width and height of the screen to match the hardware display's native resolution
     Q_INVOKABLE void applyHardwareDisplayGeometry(int screenIndex, int hardwareDisplayIndex);
 
+    // Batch update helpers (single dataChanged + single screensChanged)
+    Q_INVOKABLE void setScreenSize(int screenIndex, int width, int height);
+    Q_INVOKABLE void setScreenMode(int screenIndex, int hardwareDisplayIndex);
+    Q_INVOKABLE void setScreenOutputState(int screenIndex, bool disabled, bool presentationDisabled);
+    Q_INVOKABLE void setScreenDisabled(int screenIndex, bool disabled);
+    Q_INVOKABLE void setScreenPresentationDisabled(int screenIndex, bool presentationDisabled);
+    Q_INVOKABLE void setScreenName(int screenIndex, const QString& name);
+    Q_INVOKABLE void setScreenFullscreen(int screenIndex, bool isFullscreen);
+    Q_INVOKABLE void setScreenMonitorEnabled(int screenIndex, bool enabled);
+    Q_INVOKABLE void setScreenWebMirrorEnabled(int screenIndex, bool enabled);
+
+    // Snapshot of a single screen row for single-inspector UI views
+    Q_INVOKABLE QVariantMap screenAt(int screenIndex) const;
+
     Q_INVOKABLE QStringList getScreenNames() const;
 
 signals:

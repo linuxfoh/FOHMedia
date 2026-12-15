@@ -18,7 +18,7 @@ Item {
         }
     }
 
-    readonly property bool hasOpenDialog: compColorDialog.visible
+    readonly property bool hasOpenDialog: Boolean(compColorDialogLoader.item && compColorDialogLoader.item.visible)
 
     readonly property int defaultLyricsFontSize: (Qt.platform.os === "osx" || Qt.platform.os === "macos") ? 12 : 14
     readonly property string effectiveLyricsFontFamily: AppContext.settingsManager.lyricsEditorFontFamily !== ""
@@ -59,9 +59,19 @@ Item {
     }
 
     function resetComponentColors() {
-        for (let i = 0; i < componentColorDefs.length; i++) {
-            let item = componentColorDefs[i]
-            AppContext.settingsManager[item.prop] = item.def
+        AppContext.settingsManager.resetComponentColors()
+    }
+
+    function openColorDialog(propName, label, currentColor) {
+        compColorDialogLoader.pendingProp = propName
+        compColorDialogLoader.pendingLabel = label
+        compColorDialogLoader.pendingColor = currentColor
+        compColorDialogLoader.active = true
+        if (compColorDialogLoader.item) {
+            compColorDialogLoader.item.targetProp = propName
+            compColorDialogLoader.item.targetLabel = label
+            compColorDialogLoader.item.selectedColor = currentColor
+            compColorDialogLoader.item.open()
         }
     }
 
@@ -76,16 +86,29 @@ Item {
         return tmpl.replace("<YYYY>", yyyy).replace("<MM>", mm).replace("<DD>", dd).replace("<LEADER-NAME>", leader).trim()
     }
 
-    // Single reusable ColorDialog for all 15 component swatches
-    ColorDialog {
-        id: compColorDialog
-        property string targetProp: ""
-        property string targetLabel: ""
-        title: "Select " + targetLabel + " Component Color"
-        options: ColorDialog.ShowAlphaChannel
-        onAccepted: {
-            if (targetProp !== "") {
-                AppContext.settingsManager[targetProp] = selectedColor
+    // Lazy-loaded single reusable ColorDialog for all 15 component swatches
+    Loader {
+        id: compColorDialogLoader
+        active: false
+        property string pendingProp: ""
+        property string pendingLabel: ""
+        property color pendingColor: "#ffffff"
+        sourceComponent: Component {
+            ColorDialog {
+                id: compColorDialog
+                property string targetProp: compColorDialogLoader.pendingProp
+                property string targetLabel: compColorDialogLoader.pendingLabel
+                title: "Select " + targetLabel + " Component Color"
+                options: ColorDialog.ShowAlphaChannel
+                onAccepted: {
+                    if (targetProp !== "") {
+                        AppContext.settingsManager[targetProp] = selectedColor
+                    }
+                    compColorDialogLoader.active = false
+                }
+                onRejected: {
+                    compColorDialogLoader.active = false
+                }
             }
         }
     }
@@ -408,26 +431,42 @@ Item {
 
                     Item {
                         width: settingsScroll.availableWidth
-                        implicitHeight: {
-                            let cur = sectionStack.children[root.activeSection]
-                            return (cur ? cur.implicitHeight : sectionStack.implicitHeight) + 48
-                        }
+                        implicitHeight: (sectionLoader.item ? sectionLoader.item.implicitHeight : 0) + 48
 
-                        Item {
-                            id: sectionStack
+                        Loader {
+                            id: sectionLoader
                             anchors.top: parent.top
                             anchors.left: parent.left
                             anchors.topMargin: 22
                             anchors.leftMargin: 24
                             width: Math.max(360, Math.min(parent.width - 48, 860))
+                            sourceComponent: {
+                                switch (root.activeSection) {
+                                case 0: return pagePlaybackComponent
+                                case 1: return pageNetworkComponent
+                                case 2: return pageServicesComponent
+                                case 3: return pageLyricsEditorComponent
+                                case 4: return pageComponentColorsComponent
+                                default: return pagePlaybackComponent
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-                            // =================================================
-                            // PAGE 0: PLAYBACK & PERFORMANCE
-                            // =================================================
-                            ColumnLayout {
-                                width: parent.width
-                                visible: root.activeSection === 0
-                                spacing: 16
+    // =========================================================================
+    // LAZY-LOADED SETTINGS SECTION PAGES
+    // =========================================================================
+
+    // PAGE 0: PLAYBACK & PERFORMANCE
+    Component {
+        id: pagePlaybackComponent
+        ColumnLayout {
+            width: sectionLoader.width
+            spacing: 16
 
                                 // Card 1: Slide Transitions
                                 Rectangle {
@@ -802,14 +841,14 @@ Item {
                                     }
                                 }
                             }
+    }
 
-                            // =================================================
-                            // PAGE 1: NETWORK & CAST
-                            // =================================================
-                            ColumnLayout {
-                                width: parent.width
-                                visible: root.activeSection === 1
-                                spacing: 16
+    // PAGE 1: NETWORK & CAST
+    Component {
+        id: pageNetworkComponent
+        ColumnLayout {
+            width: sectionLoader.width
+            spacing: 16
 
                                 // Card 1: Chromecast Receiver
                                 Rectangle {
@@ -1033,14 +1072,14 @@ Item {
                                     }
                                 }
                             }
+    }
 
-                            // =================================================
-                            // PAGE 2: SERVICES & LEADERS
-                            // =================================================
-                            ColumnLayout {
-                                width: parent.width
-                                visible: root.activeSection === 2
-                                spacing: 16
+    // PAGE 2: SERVICES & LEADERS
+    Component {
+        id: pageServicesComponent
+        ColumnLayout {
+            width: sectionLoader.width
+            spacing: 16
 
                                 // Card 1: Arrangement Name Prefix Template
                                 Rectangle {
@@ -1300,14 +1339,14 @@ Item {
                                     }
                                 }
                             }
+    }
 
-                            // =================================================
-                            // PAGE 3: LYRICS EDITOR
-                            // =================================================
-                            ColumnLayout {
-                                width: parent.width
-                                visible: root.activeSection === 3
-                                spacing: 16
+    // PAGE 3: LYRICS EDITOR
+    Component {
+        id: pageLyricsEditorComponent
+        ColumnLayout {
+            width: sectionLoader.width
+            spacing: 16
 
                                 Rectangle {
                                     Layout.fillWidth: true
@@ -1532,14 +1571,14 @@ Item {
                                     }
                                 }
                             }
+    }
 
-                            // =================================================
-                            // PAGE 4: COMPONENT COLORS
-                            // =================================================
-                            ColumnLayout {
-                                width: parent.width
-                                visible: root.activeSection === 4
-                                spacing: 16
+    // PAGE 4: COMPONENT COLORS
+    Component {
+        id: pageComponentColorsComponent
+        ColumnLayout {
+            width: sectionLoader.width
+            spacing: 16
 
                                 Rectangle {
                                     Layout.fillWidth: true
@@ -1586,7 +1625,7 @@ Item {
 
                                         GridLayout {
                                             Layout.fillWidth: true
-                                            columns: sectionStack.width >= 640 ? 3 : 2
+                                            columns: sectionLoader.width >= 640 ? 3 : 2
                                             columnSpacing: 10
                                             rowSpacing: 10
 
@@ -1602,12 +1641,7 @@ Item {
 
                                                     readonly property color swatchColor: root.getComponentColorValue(modelData.prop)
 
-                                                    onClicked: {
-                                                        compColorDialog.targetProp = modelData.prop
-                                                        compColorDialog.targetLabel = modelData.label
-                                                        compColorDialog.selectedColor = colorCard.swatchColor
-                                                        compColorDialog.open()
-                                                    }
+                                                    onClicked: root.openColorDialog(modelData.prop, modelData.label, colorCard.swatchColor)
 
                                                     background: Rectangle {
                                                         radius: 6
@@ -1668,10 +1702,5 @@ Item {
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
