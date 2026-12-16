@@ -3834,6 +3834,8 @@ private slots:
             const QString mainContent = QString::fromUtf8(mainFile.readAll());
             QVERIFY(mainContent.contains("palette.toolTipBase: \"#1e1e1e\""));
             QVERIFY(mainContent.contains("sharedToolTipBackground"));
+            QVERIFY(!mainContent.contains("MessageDialog"));
+            QVERIFY(mainContent.contains("confirmStopPresentationDialog.visible || quitDialog.visible"));
 
             QFile leFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LayoutEditorView.qml");
             QVERIFY(leFile.open(QIODevice::ReadOnly | QIODevice::Text));
@@ -3853,6 +3855,10 @@ private slots:
             QVERIFY(lyrContent.contains("activeArrCombo.syncIndex()"));
             QVERIFY(!lyrContent.contains("defaultArrCombo.find("));
             QVERIFY(!lyrContent.contains("activeArrCombo.find("));
+            QVERIFY(lyrContent.contains("readonly property bool capturesNavigationKeys: libraryList.activeFocus"));
+            QVERIFY(lyrContent.contains("function moveSelectionUp()"));
+            QVERIFY(lyrContent.contains("function activateSelection()"));
+            QVERIFY(lyrContent.contains("libraryList.forceActiveFocus()"));
 
             QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/ServicesView.qml");
             QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));

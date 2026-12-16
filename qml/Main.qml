@@ -2,7 +2,6 @@ import QtQuick
 import fohmedia
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 
 ApplicationWindow {
     id: window
@@ -64,20 +63,72 @@ ApplicationWindow {
     onClosing: function(close_event) {
         if (!forceQuit) {
             close_event.accepted = false
-            quitDialog.open()
+            if (!quitDialog.visible) {
+                quitDialog.open()
+            }
         }
     }
 
-    MessageDialog {
+    Dialog {
         id: quitDialog
         title: "Confirm Quit"
-        text: "Are you sure you want to quit?"
-        buttons: MessageDialog.Yes | MessageDialog.No
-        onButtonClicked: function(button, role) {
-            if (button === MessageDialog.Yes) {
-                window.forceQuit = true
-                window.close()
-                Qt.quit()
+        standardButtons: Dialog.Yes | Dialog.No
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        dim: true
+        focus: true
+        width: 380
+        leftPadding: 24
+        rightPadding: 24
+        topPadding: 18
+        bottomPadding: 16
+
+        contentItem: RowLayout {
+            spacing: 16
+
+            Rectangle {
+                Layout.preferredWidth: 38
+                Layout.preferredHeight: 38
+                Layout.alignment: Qt.AlignVCenter
+                radius: 19
+                color: Qt.rgba(1, 0.55, 0.0, 0.16)
+                border.color: Qt.rgba(1, 0.55, 0.0, 0.45)
+                border.width: 1
+
+                Image {
+                    anchors.centerIn: parent
+                    source: "qrc:/fohmedia/icons/close.svg"
+                    sourceSize: Qt.size(16, 16)
+                    width: 16
+                    height: 16
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                Layout.bottomMargin: 12
+                text: "Are you sure you want to quit?"
+                wrapMode: Text.WordWrap
+                font.pixelSize: 14
+                lineHeight: 1.3
+            }
+        }
+
+        onAccepted: {
+            window.forceQuit = true
+            window.close()
+            Qt.quit()
+        }
+
+        onClosed: {
+            if (!window.forceQuit) {
+                Qt.callLater(function() {
+                    if (stackView.currentItem && typeof stackView.currentItem.forceSlideGridFocus === "function") {
+                        stackView.currentItem.forceSlideGridFocus()
+                    }
+                })
             }
         }
     }
@@ -145,7 +196,7 @@ ApplicationWindow {
     readonly property bool currentViewCapturesNavigationKeys:
         stackView.currentItem && stackView.currentItem.capturesNavigationKeys === true
 
-    readonly property bool hasGlobalDialog: confirmStopPresentationDialog.visible
+    readonly property bool hasGlobalDialog: confirmStopPresentationDialog.visible || quitDialog.visible
 
     readonly property bool liveSlideShortcutsEnabled:
         (AppContext.displayEngine && AppContext.displayEngine.isRunning) &&
@@ -153,7 +204,7 @@ ApplicationWindow {
         !window.isEditingArrangement &&
         !window.currentViewHasOpenDialog &&
         !window.currentViewCapturesNavigationKeys &&
-        !confirmStopPresentationDialog.visible
+        !window.hasGlobalDialog
 
     function togglePresentation() {
         if (!AppContext.displayEngine) return;
@@ -172,7 +223,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Alt+P"
         autoRepeat: false
-        enabled: !window.isEditingText() && !confirmStopPresentationDialog.visible
+        enabled: !window.isEditingText() && !window.hasGlobalDialog
         onActivated: window.togglePresentation()
     }
 

@@ -16,6 +16,7 @@ Item {
     property string editorMode: "lyrics" // "lyrics" | "images"
     property string previewScreen: "Audience"
     property int replaceSlideIndex: -1
+    readonly property bool capturesNavigationKeys: libraryList.activeFocus
 
     onLibraryFilterChanged: {
         if (AppContext.lyricsModel) {
@@ -392,37 +393,19 @@ Item {
                         }
                     }
                     Keys.onUpPressed: (event) => {
-                        if (libraryList.currentIndex > 0) libraryList.currentIndex--
-                        else if (libraryList.currentIndex === -1 && libraryList.count > 0) libraryList.currentIndex = libraryList.count - 1
-                        if (libraryList.currentIndex >= 0) libraryList.positionViewAtIndex(libraryList.currentIndex, ListView.Contain)
+                        libraryList.moveSelectionUp()
                         event.accepted = true
                     }
                     Keys.onDownPressed: (event) => {
-                        if (libraryList.currentIndex < libraryList.count - 1) libraryList.currentIndex++
-                        else if (libraryList.currentIndex === -1 && libraryList.count > 0) libraryList.currentIndex = 0
-                        if (libraryList.currentIndex >= 0) libraryList.positionViewAtIndex(libraryList.currentIndex, ListView.Contain)
+                        libraryList.moveSelectionDown()
                         event.accepted = true
                     }
-                    function _activateSearchSelection() {
-                        let targetIdx = -1
-                        if (libraryList.currentIndex >= 0 && libraryList.currentIndex < libraryList.count) {
-                            targetIdx = libraryList.currentIndex
-                        } else if (libraryList.count === 1) {
-                            targetIdx = 0
-                        }
-                        if (targetIdx >= 0) {
-                            let fn = AppContext.lyricsModel.filteredLibraryFilenameAt(targetIdx)
-                            if (fn !== "") {
-                                AppContext.lyricsModel.loadFromLibrary(fn)
-                            }
-                        }
-                    }
                     Keys.onReturnPressed: (event) => {
-                        _activateSearchSelection()
+                        libraryList.activateSelection()
                         event.accepted = true
                     }
                     Keys.onEnterPressed: (event) => {
-                        _activateSearchSelection()
+                        libraryList.activateSelection()
                         event.accepted = true
                     }
                 }
@@ -432,8 +415,57 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
+                    focus: true
+                    activeFocusOnTab: true
+                    keyNavigationEnabled: false
                     currentIndex: -1
                     model: AppContext.lyricsModel.filteredLibraryModel
+
+                    function moveSelectionUp() {
+                        if (count <= 0) return
+                        if (currentIndex > 0) currentIndex--
+                        else if (currentIndex === -1) currentIndex = count - 1
+                        if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
+
+                    function moveSelectionDown() {
+                        if (count <= 0) return
+                        if (currentIndex < count - 1) currentIndex++
+                        else if (currentIndex === -1) currentIndex = 0
+                        if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
+
+                    function activateSelection() {
+                        let targetIdx = -1
+                        if (currentIndex >= 0 && currentIndex < count) {
+                            targetIdx = currentIndex
+                        } else if (count === 1) {
+                            targetIdx = 0
+                        }
+                        if (targetIdx >= 0) {
+                            let fn = AppContext.lyricsModel.filteredLibraryFilenameAt(targetIdx)
+                            if (fn !== "") {
+                                AppContext.lyricsModel.loadFromLibrary(fn)
+                            }
+                        }
+                    }
+
+                    Keys.onUpPressed: (event) => {
+                        moveSelectionUp()
+                        event.accepted = true
+                    }
+                    Keys.onDownPressed: (event) => {
+                        moveSelectionDown()
+                        event.accepted = true
+                    }
+                    Keys.onReturnPressed: (event) => {
+                        activateSelection()
+                        event.accepted = true
+                    }
+                    Keys.onEnterPressed: (event) => {
+                        activateSelection()
+                        event.accepted = true
+                    }
 
                     ScrollBar.vertical: ScrollBar {
                         id: libraryScrollBar
@@ -457,6 +489,7 @@ Item {
                     
                     delegate: ItemDelegate {
                         width: ListView.view.width
+                        focusPolicy: Qt.NoFocus
                         text: model.title
                         leftPadding: 15
                         rightPadding: model.isImageDeck ? 74 : 42
@@ -467,6 +500,7 @@ Item {
                         }
                         onClicked: {
                             ListView.view.currentIndex = index
+                            libraryList.forceActiveFocus()
                             AppContext.lyricsModel.loadFromLibrary(model.filename)
                         }
 
