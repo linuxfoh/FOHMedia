@@ -1666,52 +1666,50 @@ Item {
         }
     }
 
-    Dialog {
+    FohDialog {
         id: renameDialog
         title: "Rename Media"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        padding: 20
-        width: 380
+        subtitle: "File extension is preserved automatically if omitted"
+        iconName: "rename"
+        acceptText: "Rename"
+        rejectText: "Cancel"
+        acceptEnabled: renameField.text.trim() !== ""
+        width: 420
 
         property bool isImage: true
         property int fileIndex: -1
         property string currentName: ""
 
-        ColumnLayout {
-            width: parent.width
-            spacing: 10
+        contentItem: ColumnLayout {
+            spacing: 8
 
             Label {
-                text: "New file name"
-                font.pixelSize: 12
+                text: "NEW FILE NAME"
+                font.pixelSize: 10
                 font.bold: true
-                color: "#d4d4dc"
+                font.letterSpacing: 0.8
+                color: "#8e909e"
             }
-            TextField {
+
+            FohTextField {
                 id: renameField
                 Layout.fillWidth: true
                 text: renameDialog.currentName
-                onAccepted: renameDialog.accept()
-            }
-            Label {
-                text: "File extension is preserved automatically if omitted."
-                font.pixelSize: 11
-                color: "#7e808c"
+                onAccepted: if (renameDialog.acceptEnabled) renameDialog.accept()
             }
         }
 
         onOpened: {
             renameField.text = currentName
-            renameField.forceActiveFocus()
-            let dot = currentName.lastIndexOf(".")
-            if (dot > 0) {
-                renameField.select(0, dot)
-            } else {
-                renameField.selectAll()
-            }
+            Qt.callLater(function() {
+                renameField.forceActiveFocus()
+                let dot = currentName.lastIndexOf(".")
+                if (dot > 0) {
+                    renameField.select(0, dot)
+                } else {
+                    renameField.selectAll()
+                }
+            })
         }
 
         onAccepted: {
@@ -1730,25 +1728,54 @@ Item {
         }
     }
 
-    Dialog {
+    FohDialog {
         id: deleteDialog
         title: "Delete Media"
-        standardButtons: Dialog.Yes | Dialog.No
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        padding: 20
-        width: 380
+        subtitle: "This action cannot be undone"
+        iconName: "trash"
+        destructive: true
+        acceptText: "Delete Permanently"
+        rejectText: "Cancel"
+        width: 430
 
         property bool isImage: true
         property int fileIndex: -1
         property string fileName: ""
 
-        Label {
-            width: parent.width
-            text: "Are you sure you want to permanently delete '" + deleteDialog.fileName + "' from the Media Library?\n\nThis action cannot be undone."
-            wrapMode: Text.WordWrap
-            color: "#d4d4dc"
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                text: "Are you sure you want to permanently delete this asset from the Media Library?"
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: "#d8dae4"
+                lineHeight: 1.4
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: delMediaNameLbl.implicitHeight + 16
+                radius: 6
+                color: "#15151a"
+                border.width: 1
+                border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                Label {
+                    id: delMediaNameLbl
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    text: deleteDialog.fileName
+                    textFormat: Text.PlainText
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: "#f2f3f8"
+                    elide: Text.ElideRight
+                }
+            }
         }
 
         onAccepted: {

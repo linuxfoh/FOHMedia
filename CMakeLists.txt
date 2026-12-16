@@ -291,6 +291,8 @@ qt_add_qml_module(FOHMedia
         qml/DisplaysView.qml
         qml/FohToolTip.qml
         qml/FohIconButton.qml
+        qml/FohDialog.qml
+        qml/FohTextField.qml
     RESOURCES
         qml/qtquickcontrols2.conf
 )

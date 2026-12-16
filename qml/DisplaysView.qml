@@ -141,31 +141,32 @@ Item {
     }
 
     // ── DIALOGS ──────────────────────────────────────────────────────────────
-    Dialog {
+    FohDialog {
         id: newScreenDialog
         title: "Add Display"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        padding: 20
-        width: 360
+        subtitle: "Create a new logical display output channel"
+        iconName: "display-plus"
+        acceptText: "Add Display"
+        rejectText: "Cancel"
+        acceptEnabled: newScreenField.text.trim() !== ""
+        width: 420
 
-        ColumnLayout {
-            width: parent.width
-            spacing: 10
+        contentItem: ColumnLayout {
+            spacing: 8
 
             Label {
-                text: "Display Name"
-                font.pixelSize: 12
+                text: "DISPLAY NAME"
+                font.pixelSize: 10
                 font.bold: true
-                color: "#d4d4dc"
+                font.letterSpacing: 0.8
+                color: "#8e909e"
             }
-            TextField {
+
+            FohTextField {
                 id: newScreenField
                 Layout.fillWidth: true
                 placeholderText: "e.g. Lobby TV, Livestream, Stage Left"
-                onAccepted: newScreenDialog.accept()
+                onAccepted: if (newScreenDialog.acceptEnabled) newScreenDialog.accept()
             }
         }
 
@@ -180,27 +181,58 @@ Item {
         }
         onOpened: {
             newScreenField.text = ""
-            newScreenField.forceActiveFocus()
+            Qt.callLater(function() {
+                newScreenField.forceActiveFocus()
+            })
         }
     }
 
-    Dialog {
+    FohDialog {
         id: deleteScreenDialog
         title: "Remove Display"
-        standardButtons: Dialog.Yes | Dialog.No
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        padding: 20
-        width: 380
+        subtitle: "Layout mappings referencing this display will stop outputting"
+        iconName: "trash"
+        destructive: true
+        acceptText: "Remove Display"
+        rejectText: "Cancel"
+        width: 430
         property int screenIndex: -1
         property string screenName: ""
 
-        Label {
-            width: parent.width
-            text: "Are you sure you want to remove the display '" + deleteScreenDialog.screenName + "'?\n\nAny layout mappings referencing this display will no longer output to it."
-            wrapMode: Text.WordWrap
-            color: "#d4d4dc"
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                text: "Are you sure you want to remove this display channel?"
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: "#d8dae4"
+                lineHeight: 1.4
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: delScreenNameLbl.implicitHeight + 16
+                radius: 6
+                color: "#15151a"
+                border.width: 1
+                border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                Label {
+                    id: delScreenNameLbl
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    text: deleteScreenDialog.screenName
+                    textFormat: Text.PlainText
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: "#f2f3f8"
+                    elide: Text.ElideRight
+                }
+            }
         }
 
         onAccepted: {
@@ -214,58 +246,85 @@ Item {
         }
     }
 
-    Dialog {
+    FohDialog {
         id: manualChromecastDialog
-        title: "Add Chromecast by IP Address"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        padding: 20
-        width: 420
+        title: "Add Chromecast by IP"
+        subtitle: "Connect directly across subnets or VLANs without mDNS"
+        iconName: "cast"
+        acceptText: "Add Target"
+        rejectText: "Cancel"
+        acceptEnabled: manualHostField.text.trim() !== ""
+        width: 450
         property int screenIndex: -1
 
-        ColumnLayout {
-            width: parent.width
-            spacing: 12
+        contentItem: ColumnLayout {
+            spacing: 14
 
-            Label {
-                text: "Use manual IP entry if your Chromecast is on another VLAN without mDNS reflection."
-                color: "#9a9ca6"
-                wrapMode: Text.WordWrap
-                font.pixelSize: 11
+            RowLayout {
                 Layout.fillWidth: true
+                spacing: 12
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Label {
+                        text: "IP ADDRESS / HOST"
+                        font.pixelSize: 10
+                        font.bold: true
+                        font.letterSpacing: 0.8
+                        color: "#8e909e"
+                    }
+
+                    FohTextField {
+                        id: manualHostField
+                        Layout.fillWidth: true
+                        placeholderText: "e.g. 192.168.1.45"
+                        onAccepted: if (manualChromecastDialog.acceptEnabled) manualChromecastDialog.accept()
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.preferredWidth: 112
+                    spacing: 6
+
+                    Label {
+                        text: "PORT"
+                        font.pixelSize: 10
+                        font.bold: true
+                        font.letterSpacing: 0.8
+                        color: "#8e909e"
+                    }
+
+                    SpinBox {
+                        id: manualPortSpin
+                        Layout.fillWidth: true
+                        implicitHeight: 36
+                        from: 1
+                        to: 65535
+                        value: 8009
+                        editable: true
+                    }
+                }
             }
 
-            GridLayout {
-                columns: 2
-                rowSpacing: 10
-                columnSpacing: 10
+            ColumnLayout {
                 Layout.fillWidth: true
+                spacing: 6
 
-                Label { text: "IP / Host:"; color: "#d4d4dc" }
-                TextField {
-                    id: manualHostField
-                    Layout.fillWidth: true
-                    placeholderText: "e.g. 192.168.1.45"
-                    onAccepted: manualChromecastDialog.accept()
+                Label {
+                    text: "FRIENDLY LABEL (OPTIONAL)"
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.letterSpacing: 0.8
+                    color: "#8e909e"
                 }
 
-                Label { text: "Port:"; color: "#d4d4dc" }
-                SpinBox {
-                    id: manualPortSpin
-                    from: 1
-                    to: 65535
-                    value: 8009
-                    editable: true
-                }
-
-                Label { text: "Label:"; color: "#d4d4dc" }
-                TextField {
+                FohTextField {
                     id: manualNameField
                     Layout.fillWidth: true
-                    placeholderText: "e.g. Stage Left TV (optional)"
-                    onAccepted: manualChromecastDialog.accept()
+                    placeholderText: "e.g. Stage Left TV"
+                    onAccepted: if (manualChromecastDialog.acceptEnabled) manualChromecastDialog.accept()
                 }
             }
         }
@@ -274,7 +333,9 @@ Item {
             manualHostField.text = ""
             manualPortSpin.value = 8009
             manualNameField.text = ""
-            manualHostField.forceActiveFocus()
+            Qt.callLater(function() {
+                manualHostField.forceActiveFocus()
+            })
         }
 
         onAccepted: {

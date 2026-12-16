@@ -11,6 +11,14 @@ Item {
 
     // Prevent Main.qml live presentation shortcuts from hijacking canvas Space-pan & Arrow-nudge
     readonly property bool capturesNavigationKeys: true
+    readonly property bool hasOpenDialog:
+        newLayoutDialog.visible ||
+        cloneLayoutDialog.visible ||
+        deleteLayoutDialog.visible ||
+        bgImageDialog.visible ||
+        bgColorDialog.visible ||
+        mainFontColorDialog.visible ||
+        slideImageBorderColorDialog.visible
 
     // Single source of truth for element selection (eliminates dual mutual Binding cycles)
     readonly property string selectedItemId: AppContext.layoutEditorModel.selectedElementId
@@ -468,7 +476,7 @@ Item {
                         // Header
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
+                            Layout.preferredHeight: 38
                             color: "#1f1f24"
                             RowLayout {
                                 anchors.fill: parent
@@ -482,12 +490,48 @@ Item {
                                     color: "#9a9aa6"
                                     Layout.fillWidth: true
                                 }
-                                StudioToolBtn {
-                                    text: "+ New"
-                                    implicitHeight: 22
-                                    accentColor: palette.highlight
-                                    tip: "Create New Layout"
+                                AbstractButton {
+                                    id: newLayoutHeaderBtn
+                                    focusPolicy: Qt.NoFocus
+                                    padding: 0
+                                    implicitHeight: 24
+                                    implicitWidth: newLayoutHdrRow.implicitWidth + 16
                                     onClicked: newLayoutDialog.open()
+
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: newLayoutHeaderBtn.down
+                                               ? Qt.darker(palette.highlight, 1.15)
+                                               : (newLayoutHeaderBtn.hovered ? Qt.lighter(palette.highlight, 1.08) : palette.highlight)
+                                        Behavior on color { ColorAnimation { duration: 100 } }
+                                    }
+
+                                    contentItem: Item {
+                                        RowLayout {
+                                            id: newLayoutHdrRow
+                                            anchors.centerIn: parent
+                                            spacing: 5
+
+                                            Image {
+                                                source: "qrc:/fohmedia/icons/plus.svg"
+                                                sourceSize: Qt.size(12, 12)
+                                                width: 12
+                                                height: 12
+                                                smooth: true
+                                            }
+                                            Label {
+                                                text: "New"
+                                                font.pixelSize: 11
+                                                font.bold: true
+                                                color: "#ffffff"
+                                            }
+                                        }
+                                    }
+
+                                    FohToolTip {
+                                        visible: parent.hovered
+                                        text: "Create New Layout"
+                                    }
                                 }
                             }
                             Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: "#2a2a30" }
@@ -696,17 +740,51 @@ Item {
                 ColumnLayout {
                     anchors.centerIn: parent
                     visible: !AppContext.layoutEditorModel.hasActiveLayout
-                    spacing: 10
+                    spacing: 14
                     Label {
                         text: "Select a layout from the library or create a new one"
                         color: "#71717a"
                         font.pixelSize: 14
                         Layout.alignment: Qt.AlignHCenter
                     }
-                    Button {
-                        text: "+ Create New Layout"
+                    AbstractButton {
+                        id: emptyCreateLayoutBtn
                         Layout.alignment: Qt.AlignHCenter
+                        focusPolicy: Qt.NoFocus
+                        padding: 0
+                        implicitHeight: 34
+                        implicitWidth: emptyCreateLayoutRow.implicitWidth + 24
                         onClicked: newLayoutDialog.open()
+
+                        background: Rectangle {
+                            radius: 6
+                            color: emptyCreateLayoutBtn.down
+                                   ? Qt.darker(palette.highlight, 1.15)
+                                   : (emptyCreateLayoutBtn.hovered ? Qt.lighter(palette.highlight, 1.08) : palette.highlight)
+                            Behavior on color { ColorAnimation { duration: 100 } }
+                        }
+
+                        contentItem: Item {
+                            RowLayout {
+                                id: emptyCreateLayoutRow
+                                anchors.centerIn: parent
+                                spacing: 7
+
+                                Image {
+                                    source: "qrc:/fohmedia/icons/plus.svg"
+                                    sourceSize: Qt.size(14, 14)
+                                    width: 14
+                                    height: 14
+                                    smooth: true
+                                }
+                                Label {
+                                    text: "Create New Layout"
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                    color: "#ffffff"
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1695,36 +1773,85 @@ Item {
     }
 
     // ─── DIALOGS ────────────────────────────────────────────────────────────
-    Dialog {
+    FohDialog {
         id: newLayoutDialog
         title: "New Layout"
-        width: 340
-        anchors.centerIn: parent
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        subtitle: "Create a layout template for a target display"
+        iconName: "plus"
+        acceptText: "Create Layout"
+        rejectText: "Cancel"
+        acceptEnabled: layoutNameField.text.trim() !== ""
+        width: 420
 
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-            TextField {
-                id: layoutNameField
-                placeholderText: "Layout Name"
+        contentItem: ColumnLayout {
+            spacing: 14
+
+            ColumnLayout {
                 Layout.fillWidth: true
-                onAccepted: newLayoutDialog.accept()
-            }
-            ComboBox {
-                id: layoutTypeCombo
-                model: {
-                    let names = AppContext.screenModel.getScreenNames()
-                    return (names && names.length > 0) ? names : ["Audience", "Stage"]
+                spacing: 6
+
+                Label {
+                    text: "LAYOUT NAME"
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.letterSpacing: 0.8
+                    color: "#8e909e"
                 }
+
+                FohTextField {
+                    id: layoutNameField
+                    placeholderText: "e.g., Sunday Lyrics, Stage Confidence"
+                    Layout.fillWidth: true
+                    onAccepted: if (newLayoutDialog.acceptEnabled) newLayoutDialog.accept()
+                }
+            }
+
+            ColumnLayout {
                 Layout.fillWidth: true
+                spacing: 6
+
+                Label {
+                    text: "TARGET DISPLAY"
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.letterSpacing: 0.8
+                    color: "#8e909e"
+                }
+
+                ComboBox {
+                    id: layoutTypeCombo
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    model: {
+                        let names = AppContext.screenModel.getScreenNames()
+                        return (names && names.length > 0) ? names : ["Audience", "Stage"]
+                    }
+                    background: Rectangle {
+                        radius: 6
+                        color: "#16161c"
+                        border.width: 1
+                        border.color: layoutTypeCombo.activeFocus || layoutTypeCombo.pressed
+                                      ? palette.highlight
+                                      : (layoutTypeCombo.hovered ? "#424252" : "#2f2f3b")
+                    }
+                    contentItem: Label {
+                        leftPadding: 12
+                        rightPadding: 28
+                        text: layoutTypeCombo.displayText
+                        font.pixelSize: 13
+                        color: "#f0f1f6"
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                }
             }
         }
 
         onOpened: {
             layoutNameField.text = ""
-            layoutNameField.forceActiveFocus()
+            Qt.callLater(function() {
+                layoutNameField.forceActiveFocus()
+            })
         }
         onAccepted: {
             if (layoutNameField.text.trim() !== "") {
@@ -1763,22 +1890,34 @@ Item {
         }
     }
 
-    Dialog {
+    FohDialog {
         id: cloneLayoutDialog
         title: "Duplicate Layout"
-        width: 340
-        anchors.centerIn: parent
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        subtitle: AppContext.layoutEditorModel.hasActiveLayout
+                  ? ("Duplicating: " + AppContext.layoutEditorModel.layoutName)
+                  : "Create a copy of this layout"
+        iconName: "copy"
+        acceptText: "Duplicate"
+        rejectText: "Cancel"
+        acceptEnabled: cloneLayoutNameField.text.trim() !== ""
+        width: 420
 
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-            TextField {
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: "NEW LAYOUT NAME"
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 0.8
+                color: "#8e909e"
+            }
+
+            FohTextField {
                 id: cloneLayoutNameField
                 placeholderText: "New Layout Name"
                 Layout.fillWidth: true
-                onAccepted: cloneLayoutDialog.accept()
+                onAccepted: if (cloneLayoutDialog.acceptEnabled) cloneLayoutDialog.accept()
             }
         }
 
@@ -1789,20 +1928,61 @@ Item {
         }
         onOpened: {
             cloneLayoutNameField.text = AppContext.layoutEditorModel.hasActiveLayout ? (AppContext.layoutEditorModel.layoutName + " Copy") : ""
-            cloneLayoutNameField.forceActiveFocus()
-            cloneLayoutNameField.selectAll()
+            Qt.callLater(function() {
+                cloneLayoutNameField.forceActiveFocus()
+                cloneLayoutNameField.selectAll()
+            })
         }
     }
 
-    MessageDialog {
+    FohDialog {
         id: deleteLayoutDialog
         title: "Delete Layout"
-        text: "Are you sure you want to permanently delete '" + (AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.layoutName : "") + "'?"
-        buttons: MessageDialog.Yes | MessageDialog.No
-        onButtonClicked: function(button, role) {
-            if (button === MessageDialog.Yes) {
-                AppContext.layoutEditorModel.removeActiveLayout()
+        subtitle: "This action cannot be undone"
+        iconName: "trash"
+        destructive: true
+        acceptText: "Delete Layout"
+        rejectText: "Cancel"
+        width: 420
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                text: "Are you sure you want to permanently delete this layout?"
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: "#d8dae4"
+                lineHeight: 1.4
             }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: delLayoutNameLbl.implicitHeight + 16
+                radius: 6
+                color: "#15151a"
+                border.width: 1
+                border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                Label {
+                    id: delLayoutNameLbl
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    text: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.layoutName : ""
+                    textFormat: Text.PlainText
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: "#f2f3f8"
+                    elide: Text.ElideRight
+                }
+            }
+        }
+
+        onAccepted: {
+            AppContext.layoutEditorModel.removeActiveLayout()
         }
     }
 }

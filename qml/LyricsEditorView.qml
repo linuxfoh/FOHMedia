@@ -87,24 +87,35 @@ Item {
         return res.trim() + " ";
     }
 
-    Dialog {
+    FohDialog {
         id: newArrangementDialog
         title: "New Arrangement"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        anchors.centerIn: parent
-        modal: true
-        padding: 24
-        
-        ColumnLayout {
-            spacing: 12
-            Label { text: "Arrangement Name:" }
-            TextField {
+        subtitle: "Create a new song arrangement sequence"
+        iconName: "plus"
+        acceptText: "Create"
+        rejectText: "Cancel"
+        acceptEnabled: newArrangementField.text.trim() !== ""
+        width: 420
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: "ARRANGEMENT NAME"
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 0.8
+                color: "#8e909e"
+            }
+
+            FohTextField {
                 id: newArrangementField
                 Layout.fillWidth: true
-                onAccepted: newArrangementDialog.accept()
+                placeholderText: "e.g., Sunday Acoustic"
+                onAccepted: if (newArrangementDialog.acceptEnabled) newArrangementDialog.accept()
             }
         }
-        
+
         onAccepted: {
             if (newArrangementField.text.trim() !== "") {
                 AppContext.lyricsModel.addArrangement(newArrangementField.text.trim())
@@ -114,28 +125,44 @@ Item {
         }
         onOpened: {
             newArrangementField.text = getArrangementPrefix()
-            newArrangementField.forceActiveFocus()
+            Qt.callLater(function() {
+                newArrangementField.forceActiveFocus()
+                newArrangementField.cursorPosition = newArrangementField.text.length
+            })
         }
     }
 
-    Dialog {
+    FohDialog {
         id: cloneArrangementDialog
         title: "Clone Arrangement"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        anchors.centerIn: parent
-        modal: true
-        padding: 24
-        
-        ColumnLayout {
-            spacing: 12
-            Label { text: "New Arrangement Name:" }
-            TextField {
+        subtitle: AppContext.lyricsModel.currentDeck
+                  ? ("Duplicating: " + AppContext.lyricsModel.currentDeck.activeArrangementName)
+                  : "Create a copy of this arrangement"
+        iconName: "copy"
+        acceptText: "Clone"
+        rejectText: "Cancel"
+        acceptEnabled: cloneArrangementField.text.trim() !== ""
+        width: 420
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: "NEW ARRANGEMENT NAME"
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 0.8
+                color: "#8e909e"
+            }
+
+            FohTextField {
                 id: cloneArrangementField
                 Layout.fillWidth: true
-                onAccepted: cloneArrangementDialog.accept()
+                placeholderText: "Enter arrangement name..."
+                onAccepted: if (cloneArrangementDialog.acceptEnabled) cloneArrangementDialog.accept()
             }
         }
-        
+
         onAccepted: {
             if (cloneArrangementField.text.trim() !== "") {
                 if (AppContext.lyricsModel.currentDeck) {
@@ -147,29 +174,43 @@ Item {
         }
         onOpened: {
             cloneArrangementField.text = getArrangementPrefix()
-            cloneArrangementField.forceActiveFocus()
+            Qt.callLater(function() {
+                cloneArrangementField.forceActiveFocus()
+                cloneArrangementField.cursorPosition = cloneArrangementField.text.length
+            })
         }
     }
 
-    Dialog {
+    FohDialog {
         id: renameArrangementDialog
         title: "Rename Arrangement"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        anchors.centerIn: parent
-        modal: true
-        padding: 24
+        subtitle: oldName !== "" ? ("Current: " + oldName) : "Update arrangement name"
+        iconName: "rename"
+        acceptText: "Rename"
+        rejectText: "Cancel"
+        acceptEnabled: renameArrangementField.text.trim() !== ""
+        width: 420
         property string oldName: ""
-        
-        ColumnLayout {
-            spacing: 12
-            Label { text: "New Arrangement Name:" }
-            TextField {
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: "NEW ARRANGEMENT NAME"
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 0.8
+                color: "#8e909e"
+            }
+
+            FohTextField {
                 id: renameArrangementField
                 Layout.fillWidth: true
-                onAccepted: renameArrangementDialog.accept()
+                placeholderText: "Enter arrangement name..."
+                onAccepted: if (renameArrangementDialog.acceptEnabled) renameArrangementDialog.accept()
             }
         }
-        
+
         onAccepted: {
             if (renameArrangementField.text.trim() !== "" && renameArrangementField.text.trim() !== oldName) {
                 if (AppContext.lyricsModel.currentDeck) {
@@ -181,24 +222,60 @@ Item {
         }
         onOpened: {
             renameArrangementField.text = oldName
-            renameArrangementField.forceActiveFocus()
-            renameArrangementField.selectAll()
+            Qt.callLater(function() {
+                renameArrangementField.forceActiveFocus()
+                renameArrangementField.selectAll()
+            })
         }
     }
-    
-    Dialog {
+
+    FohDialog {
         id: deleteMappingDialog
         title: "Remove Screen Layout"
-        standardButtons: Dialog.Yes | Dialog.No
-        anchors.centerIn: parent
-        modal: true
-        padding: 24
+        subtitle: "This screen will no longer use a custom layout override"
+        iconName: "trash"
+        destructive: true
+        acceptText: "Remove"
+        rejectText: "Cancel"
+        width: 420
         property string screenName: ""
-        
-        Label {
-            text: "Are you sure you want to remove the layout mapping for screen '" + deleteMappingDialog.screenName + "'?"
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                text: "Remove the layout mapping for this display?"
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: "#d8dae4"
+                lineHeight: 1.4
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: rmMapScreenLbl.implicitHeight + 16
+                radius: 6
+                color: "#15151a"
+                border.width: 1
+                border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                Label {
+                    id: rmMapScreenLbl
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    text: deleteMappingDialog.screenName
+                    textFormat: Text.PlainText
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: "#f2f3f8"
+                    elide: Text.ElideRight
+                }
+            }
         }
-        
+
         onAccepted: {
             AppContext.lyricsModel.removeScreenLayoutMapping(deleteMappingDialog.screenName)
         }
@@ -2733,29 +2810,41 @@ Item {
         onClosed: root.replaceSlideIndex = -1
     }
 
-    Dialog {
+    FohDialog {
         id: newImageDeckDialog
         title: "New Image Deck"
-        width: 340
-        anchors.centerIn: parent
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        subtitle: "Create a new image slide deck in your library"
+        iconName: "image-plus"
+        acceptText: "Create Deck"
+        rejectText: "Cancel"
+        acceptEnabled: newImageDeckNameField.text.trim() !== ""
+        width: 400
 
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-            TextField {
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: "DECK NAME"
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 0.8
+                color: "#8e909e"
+            }
+
+            FohTextField {
                 id: newImageDeckNameField
-                placeholderText: "Image Deck Name"
                 Layout.fillWidth: true
-                onAccepted: newImageDeckDialog.accept()
+                placeholderText: "e.g., Announcements, Sermon Graphics"
+                onAccepted: if (newImageDeckDialog.acceptEnabled) newImageDeckDialog.accept()
             }
         }
 
         onOpened: {
             newImageDeckNameField.text = "Images"
-            newImageDeckNameField.forceActiveFocus()
-            newImageDeckNameField.selectAll()
+            Qt.callLater(function() {
+                newImageDeckNameField.forceActiveFocus()
+                newImageDeckNameField.selectAll()
+            })
         }
         onAccepted: {
             AppContext.lyricsModel.newImageDeck(newImageDeckNameField.text.trim())
@@ -2763,27 +2852,55 @@ Item {
         }
     }
 
-    Dialog {
+    FohDialog {
         id: deleteDialog
-        title: "Confirm Deletion"
-        standardButtons: Dialog.Yes | Dialog.No
-        anchors.centerIn: parent
-        modal: true
-        
+        title: "Delete Slide Deck"
+        subtitle: "This action cannot be undone"
+        iconName: "trash"
+        destructive: true
+        acceptText: "Delete Deck"
+        rejectText: "Cancel"
+        width: 420
+
         property string filename: ""
         property string deckTitle: ""
 
-        background: Rectangle {
-            color: palette.window
-            border.color: palette.dark
-            border.width: 1
-            radius: 8
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                text: "Are you sure you want to permanently delete this slide deck from your library?"
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: "#d8dae4"
+                lineHeight: 1.4
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: delDeckTitleLbl.implicitHeight + 16
+                radius: 6
+                color: "#15151a"
+                border.width: 1
+                border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                Label {
+                    id: delDeckTitleLbl
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    text: deleteDialog.deckTitle
+                    textFormat: Text.PlainText
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: "#f2f3f8"
+                    elide: Text.ElideRight
+                }
+            }
         }
-        
-        Label {
-            text: "Are you sure you want to delete '" + deleteDialog.deckTitle + "'?\nThis action cannot be undone."
-        }
-        
+
         onAccepted: {
             AppContext.lyricsModel.removeLibraryItem(filename)
         }

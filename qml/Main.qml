@@ -69,51 +69,22 @@ ApplicationWindow {
         }
     }
 
-    Dialog {
+    FohDialog {
         id: quitDialog
-        title: "Confirm Quit"
-        standardButtons: Dialog.Yes | Dialog.No
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        dim: true
-        focus: true
-        width: 380
-        leftPadding: 24
-        rightPadding: 24
-        topPadding: 18
-        bottomPadding: 16
+        title: "Quit FOHMedia"
+        subtitle: "Close the application and end this session"
+        iconName: "power"
+        destructive: true
+        acceptText: "Quit"
+        rejectText: "Cancel"
+        width: 410
 
-        contentItem: RowLayout {
-            spacing: 16
-
-            Rectangle {
-                Layout.preferredWidth: 38
-                Layout.preferredHeight: 38
-                Layout.alignment: Qt.AlignVCenter
-                radius: 19
-                color: Qt.rgba(1, 0.55, 0.0, 0.16)
-                border.color: Qt.rgba(1, 0.55, 0.0, 0.45)
-                border.width: 1
-
-                Image {
-                    anchors.centerIn: parent
-                    source: "qrc:/fohmedia/icons/close.svg"
-                    sourceSize: Qt.size(16, 16)
-                    width: 16
-                    height: 16
-                }
-            }
-
-            Label {
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                Layout.bottomMargin: 12
-                text: "Are you sure you want to quit?"
-                wrapMode: Text.WordWrap
-                font.pixelSize: 14
-                lineHeight: 1.3
-            }
+        contentItem: Label {
+            text: "Are you sure you want to quit FOHMedia?"
+            wrapMode: Text.WordWrap
+            font.pixelSize: 13
+            color: "#d8dae4"
+            lineHeight: 1.4
         }
 
         onAccepted: {
@@ -558,50 +529,22 @@ ApplicationWindow {
         }
     }
 
-    Dialog {
+    FohDialog {
         id: confirmStopPresentationDialog
         title: "Stop Presentation"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        dim: true
-        focus: true
-        width: 420
-        leftPadding: 24
-        rightPadding: 24
-        topPadding: 18
-        bottomPadding: 16
+        subtitle: "Live display outputs will be disconnected"
+        iconName: "present-stop"
+        destructive: true
+        acceptText: "Stop Show"
+        rejectText: "Cancel"
+        width: 430
 
-        contentItem: RowLayout {
-            spacing: 16
-
-            Rectangle {
-                Layout.preferredWidth: 38
-                Layout.preferredHeight: 38
-                Layout.alignment: Qt.AlignVCenter
-                radius: 19
-                color: Qt.rgba(1, 0.27, 0.27, 0.16)
-                border.color: Qt.rgba(1, 0.27, 0.27, 0.45)
-                border.width: 1
-
-                Label {
-                    anchors.centerIn: parent
-                    text: "\u25A0"
-                    color: "#ff4444"
-                    font.pixelSize: 15
-                }
-            }
-
-            Label {
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                Layout.bottomMargin: 12
-                text: "Are you sure you want to stop presenting to the displays?"
-                wrapMode: Text.WordWrap
-                font.pixelSize: 14
-                lineHeight: 1.3
-            }
+        contentItem: Label {
+            text: "Are you sure you want to stop presenting to all active displays?"
+            wrapMode: Text.WordWrap
+            font.pixelSize: 13
+            color: "#d8dae4"
+            lineHeight: 1.4
         }
 
         onAccepted: {

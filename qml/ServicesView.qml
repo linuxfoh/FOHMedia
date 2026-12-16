@@ -310,96 +310,197 @@ SplitView {
                 active: false
                 onLoaded: if (item) item.open()
                 sourceComponent: Component {
-                    Dialog {
+                    FohDialog {
                         id: loadServiceDialog
                         title: "Load Service"
-                        standardButtons: Dialog.Cancel
-                        width: 400
-                        height: 500
-                        parent: Overlay.overlay
-                        anchors.centerIn: parent
-                        focus: true
+                        subtitle: "Open a saved service schedule"
+                        iconName: "folder-open"
+                        acceptText: ""
+                        rejectText: "Cancel"
+                        footerHint: "↑↓ Navigate · Enter to open"
+                        contentMargins: 18
+                        width: 460
+                        height: 560
 
-                property var allShows: []
-                property var filteredShows: []
+                        property var allShows: []
+                        property var filteredShows: []
 
-                onOpened: {
-                    allShows = AppContext.showModel.getAvailableShows()
-                    filterShows()
-                    Qt.callLater(function() {
-                        searchInput.forceActiveFocus()
-                    })
-                }
-
-                function filterShows() {
-                    let term = searchInput.text.toLowerCase()
-                    if (term === "") {
-                        filteredShows = allShows
-                    } else {
-                        filteredShows = allShows.filter(s => s.title.toLowerCase().includes(term))
-                    }
-                }
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    
-                    TextField {
-                        id: searchInput
-                        Layout.fillWidth: true
-                        placeholderText: "Search services..."
-                        onTextChanged: {
-                            loadServiceDialog.filterShows()
+                        onOpened: {
+                            allShows = AppContext.showModel.getAvailableShows()
+                            searchInput.text = ""
+                            filterShows()
                             loadServiceList.currentIndex = -1
+                            Qt.callLater(function() {
+                                searchInput.forceActiveFocus()
+                            })
                         }
-                        Keys.onUpPressed: (event) => {
-                            if (loadServiceList.currentIndex > 0) loadServiceList.currentIndex--
-                            else if (loadServiceList.currentIndex === -1 && loadServiceList.count > 0) loadServiceList.currentIndex = loadServiceList.count - 1
-                            event.accepted = true
-                        }
-                        Keys.onDownPressed: (event) => {
-                            if (loadServiceList.currentIndex < loadServiceList.count - 1) loadServiceList.currentIndex++
-                            else if (loadServiceList.currentIndex === -1 && loadServiceList.count > 0) loadServiceList.currentIndex = 0
-                            event.accepted = true
-                        }
-                        Keys.onReturnPressed: (event) => {
-                            let targetData = null;
-                            if (loadServiceList.currentIndex >= 0 && loadServiceList.currentIndex < loadServiceList.count) {
-                                targetData = loadServiceDialog.filteredShows[loadServiceList.currentIndex];
-                            } else if (loadServiceList.count === 1) {
-                                targetData = loadServiceDialog.filteredShows[0];
+
+                        function filterShows() {
+                            let term = searchInput.text.toLowerCase().trim()
+                            if (term === "") {
+                                filteredShows = allShows
+                            } else {
+                                filteredShows = allShows.filter(s => s.title.toLowerCase().includes(term))
                             }
-                            
-                            if (targetData) {
-                                AppContext.showModel.loadShow(targetData.path)
-                                loadServiceDialog.close()
-                                slideGrid.currentIndex = 0
-                                AppContext.displayEngine.jumpToSlide(0)
+                        }
+
+                        contentItem: ColumnLayout {
+                            spacing: 12
+
+                            FohTextField {
+                                id: searchInput
+                                Layout.fillWidth: true
+                                leadingIcon: "search"
+                                clearable: true
+                                placeholderText: "Search services..."
+                                onTextChanged: {
+                                    loadServiceDialog.filterShows()
+                                    loadServiceList.currentIndex = -1
+                                }
+                                Keys.onUpPressed: (event) => {
+                                    if (loadServiceList.currentIndex > 0) loadServiceList.currentIndex--
+                                    else if (loadServiceList.currentIndex === -1 && loadServiceList.count > 0) loadServiceList.currentIndex = loadServiceList.count - 1
+                                    if (loadServiceList.currentIndex >= 0) loadServiceList.positionViewAtIndex(loadServiceList.currentIndex, ListView.Contain)
+                                    event.accepted = true
+                                }
+                                Keys.onDownPressed: (event) => {
+                                    if (loadServiceList.currentIndex < loadServiceList.count - 1) loadServiceList.currentIndex++
+                                    else if (loadServiceList.currentIndex === -1 && loadServiceList.count > 0) loadServiceList.currentIndex = 0
+                                    if (loadServiceList.currentIndex >= 0) loadServiceList.positionViewAtIndex(loadServiceList.currentIndex, ListView.Contain)
+                                    event.accepted = true
+                                }
+                                Keys.onReturnPressed: (event) => {
+                                    let targetData = null;
+                                    if (loadServiceList.currentIndex >= 0 && loadServiceList.currentIndex < loadServiceList.count) {
+                                        targetData = loadServiceDialog.filteredShows[loadServiceList.currentIndex];
+                                    } else if (loadServiceList.count === 1) {
+                                        targetData = loadServiceDialog.filteredShows[0];
+                                    }
+
+                                    if (targetData) {
+                                        AppContext.showModel.loadShow(targetData.path)
+                                        loadServiceDialog.close()
+                                        slideGrid.currentIndex = 0
+                                        AppContext.displayEngine.jumpToSlide(0)
+                                    }
+                                    event.accepted = true
+                                }
                             }
-                            event.accepted = true
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                radius: 8
+                                color: "#15151a"
+                                border.width: 1
+                                border.color: "#2b2b36"
+                                clip: true
+
+                                ListView {
+                                    id: loadServiceList
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    model: loadServiceDialog.filteredShows
+                                    clip: true
+                                    spacing: 0
+                                    currentIndex: -1
+
+                                    ScrollBar.vertical: ScrollBar {
+                                        id: loadServiceScrollBar
+                                        policy: ScrollBar.AsNeeded
+                                        width: 8
+                                        hoverEnabled: true
+                                        active: loadServiceList.moving || hovered || pressed
+
+                                        contentItem: Rectangle {
+                                            implicitWidth: 5
+                                            radius: width / 2
+                                            color: loadServiceScrollBar.pressed ? palette.highlight : (loadServiceScrollBar.hovered ? "#888a96" : "#525460")
+                                            opacity: loadServiceScrollBar.active ? 0.85 : (loadServiceScrollBar.size < 1.0 ? 0.38 : 0.0)
+                                            Behavior on opacity { NumberAnimation { duration: 180 } }
+                                        }
+                                        background: Rectangle {
+                                            implicitWidth: 8
+                                            color: "transparent"
+                                        }
+                                    }
+
+                                    delegate: AbstractButton {
+                                        id: serviceRowBtn
+                                        width: ListView.view.width - (loadServiceScrollBar.size < 1.0 ? 10 : 0)
+                                        implicitHeight: 40
+                                        focusPolicy: Qt.NoFocus
+                                        padding: 0
+                                        property bool isCurrent: ListView.isCurrentItem
+
+                                        onClicked: {
+                                            AppContext.showModel.loadShow(modelData.path)
+                                            loadServiceDialog.close()
+                                            slideGrid.currentIndex = 0
+                                            AppContext.displayEngine.jumpToSlide(0)
+                                        }
+
+                                        background: Item {
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                anchors.topMargin: 1
+                                                anchors.bottomMargin: 2
+                                                radius: 6
+                                                color: serviceRowBtn.isCurrent
+                                                       ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                       : (serviceRowBtn.down ? "#2a2a35" : (serviceRowBtn.hovered ? "#22222c" : "transparent"))
+                                                border.width: serviceRowBtn.isCurrent ? 1 : 0
+                                                border.color: serviceRowBtn.isCurrent ? palette.highlight : "transparent"
+                                            }
+                                        }
+
+                                        contentItem: Item {
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 12
+                                                anchors.rightMargin: 12
+                                                spacing: 10
+
+                                                Rectangle {
+                                                    Layout.preferredWidth: 6
+                                                    Layout.preferredHeight: 6
+                                                    radius: 3
+                                                    color: serviceRowBtn.isCurrent || serviceRowBtn.hovered
+                                                           ? palette.highlight
+                                                           : "#3d3f4d"
+                                                }
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.title
+                                                    font.pixelSize: 13
+                                                    font.bold: serviceRowBtn.isCurrent
+                                                    color: serviceRowBtn.isCurrent || serviceRowBtn.hovered ? "#ffffff" : "#d4d6e0"
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                Label {
+                                                    visible: serviceRowBtn.isCurrent || serviceRowBtn.hovered
+                                                    text: "Open"
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                    color: palette.highlight
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    visible: loadServiceList.count === 0
+                                    text: searchInput.text.trim() !== "" ? "No matching services found" : "No saved services yet"
+                                    font.pixelSize: 12
+                                    color: "#6b6d7c"
+                                }
+                            }
                         }
                     }
-                    
-                    ListView {
-                        id: loadServiceList
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        model: loadServiceDialog.filteredShows
-                        clip: true
-                        currentIndex: -1
-                        delegate: ItemDelegate {
-                            width: ListView.view.width
-                            text: modelData.title
-                            highlighted: ListView.isCurrentItem
-                            onClicked: {
-                                AppContext.showModel.loadShow(modelData.path)
-                                loadServiceDialog.close()
-                                slideGrid.currentIndex = 0
-                                AppContext.displayEngine.jumpToSlide(0)
-                            }
-                        }
-                    }
-                }
-            }
                 }
             }
             
@@ -409,299 +510,628 @@ SplitView {
                 active: false
                 onLoaded: if (item) item.open()
                 sourceComponent: Component {
-                    Dialog {
+                    FohDialog {
                         id: newServiceDialog
                         title: "New Service"
-                        standardButtons: Dialog.Ok | Dialog.Cancel
-                        width: 300
-                        parent: Overlay.overlay
-                        anchors.centerIn: parent
-                        focus: true
+                        subtitle: "Schedule a new worship service"
+                        iconName: "service-new"
+                        acceptText: "Create Service"
+                        rejectText: "Cancel"
+                        acceptEnabled: newServiceInput.text.trim() !== ""
+                        width: 420
 
-                property bool hasManualName: false
+                        property bool hasManualName: false
 
-                function updateAutoName() {
-                    if (!hasManualName) {
-                        var tmpl = AppContext.settingsManager.arrangementPrefix;
-                        if (!tmpl) return;
-                        var d = newServiceDateInput.selectedDate;
-                        var leader = newServiceLeaderCombo.currentText;
-                        var yyyy = Qt.formatDate(d, "yyyy");
-                        var mm = Qt.formatDate(d, "MM");
-                        var dd = Qt.formatDate(d, "dd");
-                        var res = tmpl.replace("<YYYY>", yyyy).replace("<MM>", mm).replace("<DD>", dd).replace("<LEADER-NAME>", leader);
-                        newServiceInput.text = res.trim();
-                    }
-                }
-                
-                onOpened: {
-                    newServiceInput.text = ""
-                    hasManualName = false
-                    updateAutoName()
-                    Qt.callLater(function() {
-                        newServiceInput.forceActiveFocus()
-                        newServiceInput.selectAll()
-                    })
-                }
+                        function updateAutoName() {
+                            if (!hasManualName) {
+                                var tmpl = AppContext.settingsManager.arrangementPrefix;
+                                if (!tmpl) return;
+                                var d = newServiceDateInput.selectedDate;
+                                var leader = newServiceLeaderCombo.currentText;
+                                var yyyy = Qt.formatDate(d, "yyyy");
+                                var mm = Qt.formatDate(d, "MM");
+                                var dd = Qt.formatDate(d, "dd");
+                                var res = tmpl.replace("<YYYY>", yyyy).replace("<MM>", mm).replace("<DD>", dd).replace("<LEADER-NAME>", leader);
+                                newServiceInput.text = res.trim();
+                            }
+                        }
 
-                onAccepted: {
-                    if (newServiceInput.text.trim() !== "") {
-                        var dateObj = newServiceDateInput.selectedDate;
-                        var leader = newServiceLeaderCombo.currentText;
-                        AppContext.showModel.newShowWithDetails(newServiceInput.text.trim(), dateObj, leader)
-                        slideGrid.currentIndex = 0
-                        AppContext.displayEngine.jumpToSlide(0)
-                    }
-                }
-                
-                ColumnLayout {
-                    anchors.fill: parent
-                    Label {
-                        text: "Service Date:"
-                    }
-                    Button {
-                        id: newServiceDateInput
-                        Layout.fillWidth: true
-                        property var selectedDate: new Date()
-                        onSelectedDateChanged: newServiceDialog.updateAutoName()
-                        text: Qt.formatDate(selectedDate, "yyyy-MM-dd")
+                        onOpened: {
+                            newServiceInput.text = ""
+                            hasManualName = false
+                            updateAutoName()
+                            Qt.callLater(function() {
+                                newServiceInput.forceActiveFocus()
+                                newServiceInput.selectAll()
+                            })
+                        }
 
-                        onClicked: datePopup.open()
+                        onAccepted: {
+                            if (newServiceInput.text.trim() !== "") {
+                                var dateObj = newServiceDateInput.selectedDate;
+                                var leader = newServiceLeaderCombo.currentText;
+                                AppContext.showModel.newShowWithDetails(newServiceInput.text.trim(), dateObj, leader)
+                                slideGrid.currentIndex = 0
+                                AppContext.displayEngine.jumpToSlide(0)
+                            }
+                        }
 
-                        Popup {
-                            id: datePopup
-                            width: 300
-                            height: 350
-                            modal: true
-                            focus: true
-                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                            parent: Overlay.overlay
-                            anchors.centerIn: parent
+                        contentItem: ColumnLayout {
+                            spacing: 14
 
-                            background: Rectangle {
-                                color: palette.window
-                                border.color: palette.dark
-                                border.width: 1
-                                radius: 8
+                            // Service Date
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Label {
+                                    text: "SERVICE DATE"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    font.letterSpacing: 0.8
+                                    color: "#8e909e"
+                                }
+
+                                AbstractButton {
+                                    id: newServiceDateInput
+                                    Layout.fillWidth: true
+                                    implicitHeight: 36
+                                    focusPolicy: Qt.NoFocus
+                                    padding: 0
+                                    property var selectedDate: new Date()
+                                    onSelectedDateChanged: newServiceDialog.updateAutoName()
+
+                                    onClicked: datePopup.open()
+
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: newServiceDateInput.down ? "#1c1c24" : "#16161c"
+                                        border.width: 1
+                                        border.color: datePopup.visible
+                                                      ? palette.highlight
+                                                      : (newServiceDateInput.hovered ? "#424252" : "#2f2f3b")
+                                        Behavior on border.color { ColorAnimation { duration: 100 } }
+                                    }
+
+                                    contentItem: Item {
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 11
+                                            anchors.rightMargin: 12
+                                            spacing: 10
+
+                                            Image {
+                                                source: "qrc:/fohmedia/icons/calendar.svg"
+                                                sourceSize: Qt.size(15, 15)
+                                                width: 15
+                                                height: 15
+                                                smooth: true
+                                                opacity: newServiceDateInput.hovered || datePopup.visible ? 0.95 : 0.65
+                                            }
+
+                                            Label {
+                                                text: Qt.formatDate(newServiceDateInput.selectedDate, "yyyy-MM-dd")
+                                                font.pixelSize: 13
+                                                font.family: AppContext.fixedFontFamily
+                                                color: "#f0f1f6"
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+
+                                            Label {
+                                                text: Qt.formatDate(newServiceDateInput.selectedDate, "ddd, MMM d")
+                                                font.pixelSize: 11
+                                                color: "#8a8c9b"
+                                            }
+                                        }
+                                    }
+
+                                    Popup {
+                                        id: datePopup
+                                        width: 316
+                                        height: 360
+                                        modal: true
+                                        dim: true
+                                        focus: true
+                                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                                        parent: Overlay.overlay
+                                        anchors.centerIn: parent
+                                        padding: 14
+
+                                        Overlay.modal: Rectangle { color: "#880b0c10" }
+
+                                        background: Rectangle {
+                                            color: "#1e1e25"
+                                            border.color: "#3a3a48"
+                                            border.width: 1
+                                            radius: 10
+                                        }
+
+                                        contentItem: ColumnLayout {
+                                            spacing: 10
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+
+                                                AbstractButton {
+                                                    id: prevMonthBtn
+                                                    implicitWidth: 30
+                                                    implicitHeight: 30
+                                                    focusPolicy: Qt.NoFocus
+                                                    padding: 0
+                                                    onClicked: {
+                                                        if (monthGrid.month === 0) {
+                                                            monthGrid.month = 11
+                                                            monthGrid.year--
+                                                        } else {
+                                                            monthGrid.month--
+                                                        }
+                                                    }
+                                                    background: Rectangle {
+                                                        radius: 6
+                                                        color: prevMonthBtn.hovered ? "#2c2c37" : "#24242d"
+                                                        border.width: 1
+                                                        border.color: "#343442"
+                                                    }
+                                                    contentItem: Item {
+                                                        Label {
+                                                            anchors.centerIn: parent
+                                                            text: "‹"
+                                                            font.pixelSize: 16
+                                                            font.bold: true
+                                                            color: "#d8dae4"
+                                                        }
+                                                    }
+                                                }
+
+                                                Label {
+                                                    text: monthGrid.title
+                                                    Layout.fillWidth: true
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                    color: "#f2f3f8"
+                                                }
+
+                                                AbstractButton {
+                                                    id: nextMonthBtn
+                                                    implicitWidth: 30
+                                                    implicitHeight: 30
+                                                    focusPolicy: Qt.NoFocus
+                                                    padding: 0
+                                                    onClicked: {
+                                                        if (monthGrid.month === 11) {
+                                                            monthGrid.month = 0
+                                                            monthGrid.year++
+                                                        } else {
+                                                            monthGrid.month++
+                                                        }
+                                                    }
+                                                    background: Rectangle {
+                                                        radius: 6
+                                                        color: nextMonthBtn.hovered ? "#2c2c37" : "#24242d"
+                                                        border.width: 1
+                                                        border.color: "#343442"
+                                                    }
+                                                    contentItem: Item {
+                                                        Label {
+                                                            anchors.centerIn: parent
+                                                            text: "›"
+                                                            font.pixelSize: 16
+                                                            font.bold: true
+                                                            color: "#d8dae4"
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            DayOfWeekRow {
+                                                locale: monthGrid.locale
+                                                Layout.fillWidth: true
+                                                delegate: Label {
+                                                    text: shortName
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                    color: "#7b7d8c"
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                            }
+
+                                            MonthGrid {
+                                                id: monthGrid
+                                                month: newServiceDateInput.selectedDate.getMonth()
+                                                year: newServiceDateInput.selectedDate.getFullYear()
+                                                locale: Qt.locale()
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+
+                                                delegate: Rectangle {
+                                                    id: dayCell
+                                                    property bool isSelected: Qt.formatDate(model.date, "yyyy-MM-dd") === Qt.formatDate(newServiceDateInput.selectedDate, "yyyy-MM-dd")
+                                                    property bool isToday: Qt.formatDate(model.date, "yyyy-MM-dd") === Qt.formatDate(new Date(), "yyyy-MM-dd")
+                                                    property bool inMonth: model.month === monthGrid.month
+                                                    HoverHandler { id: dayHover }
+                                                    radius: 6
+                                                    color: isSelected
+                                                           ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.26)
+                                                           : (dayHover.hovered ? "#2a2a36" : "transparent")
+                                                    border.width: isSelected || isToday ? 1 : 0
+                                                    border.color: isSelected ? palette.highlight : (isToday ? "#4f5264" : "transparent")
+
+                                                    Label {
+                                                        anchors.centerIn: parent
+                                                        text: model.day
+                                                        font.pixelSize: 12
+                                                        font.bold: dayCell.isSelected || dayCell.isToday
+                                                        color: dayCell.isSelected
+                                                               ? "#ffffff"
+                                                               : (dayCell.inMonth ? "#e2e4ec" : "#505260")
+                                                    }
+                                                }
+
+                                                onClicked: (date) => {
+                                                    newServiceDateInput.selectedDate = date
+                                                    datePopup.close()
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Item { Layout.fillWidth: true }
+                                                AbstractButton {
+                                                    id: todayPickBtn
+                                                    implicitHeight: 26
+                                                    implicitWidth: todayLbl.implicitWidth + 20
+                                                    focusPolicy: Qt.NoFocus
+                                                    padding: 0
+                                                    onClicked: {
+                                                        let now = new Date()
+                                                        newServiceDateInput.selectedDate = now
+                                                        monthGrid.month = now.getMonth()
+                                                        monthGrid.year = now.getFullYear()
+                                                        datePopup.close()
+                                                    }
+                                                    background: Rectangle {
+                                                        radius: 5
+                                                        color: todayPickBtn.hovered
+                                                               ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.22)
+                                                               : "#252530"
+                                                        border.width: 1
+                                                        border.color: todayPickBtn.hovered ? palette.highlight : "#353543"
+                                                    }
+                                                    contentItem: Item {
+                                                        Label {
+                                                            id: todayLbl
+                                                            anchors.centerIn: parent
+                                                            text: "Today"
+                                                            font.pixelSize: 11
+                                                            font.bold: true
+                                                            color: todayPickBtn.hovered ? "#ffffff" : "#c8cad6"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
+                            // Service Leader
                             ColumnLayout {
-                                anchors.fill: parent
-                                anchors.margins: 10
-                                RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Label {
+                                    text: "SERVICE LEADER"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    font.letterSpacing: 0.8
+                                    color: "#8e909e"
+                                }
+
+                                ComboBox {
+                                    id: newServiceLeaderCombo
                                     Layout.fillWidth: true
-                                    ToolButton {
-                                        text: "◀"
-                                        onClicked: {
-                                            if (monthGrid.month === 0) {
-                                                monthGrid.month = 11
-                                                monthGrid.year--
-                                            } else {
-                                                monthGrid.month--
-                                            }
-                                        }
+                                    implicitHeight: 36
+                                    model: AppContext.settingsManager.leaderNames
+                                    onCurrentTextChanged: newServiceDialog.updateAutoName()
+
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: "#16161c"
+                                        border.width: 1
+                                        border.color: newServiceLeaderCombo.activeFocus || newServiceLeaderCombo.pressed
+                                                      ? palette.highlight
+                                                      : (newServiceLeaderCombo.hovered ? "#424252" : "#2f2f3b")
                                     }
-                                    Label {
-                                        text: monthGrid.title
-                                        Layout.fillWidth: true
-                                        horizontalAlignment: Text.AlignHCenter
-                                        font.bold: true
-                                    }
-                                    ToolButton {
-                                        text: "▶"
-                                        onClicked: {
-                                            if (monthGrid.month === 11) {
-                                                monthGrid.month = 0
-                                                monthGrid.year++
-                                            } else {
-                                                monthGrid.month++
-                                            }
-                                        }
+                                    contentItem: Label {
+                                        leftPadding: 12
+                                        rightPadding: 28
+                                        text: newServiceLeaderCombo.displayText
+                                        font.pixelSize: 13
+                                        color: "#f0f1f6"
+                                        verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight
                                     }
                                 }
-                                DayOfWeekRow {
-                                    locale: monthGrid.locale
-                                    Layout.fillWidth: true
+                            }
+
+                            // Service Name
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Label {
+                                    text: "SERVICE NAME"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    font.letterSpacing: 0.8
+                                    color: "#8e909e"
                                 }
-                                MonthGrid {
-                                    id: monthGrid
-                                    month: newServiceDateInput.selectedDate.getMonth()
-                                    year: newServiceDateInput.selectedDate.getFullYear()
-                                    locale: Qt.locale()
+
+                                FohTextField {
+                                    id: newServiceInput
                                     Layout.fillWidth: true
-                                    Layout.fillHeight: true
-
-                                    delegate: Rectangle {
-                                        property bool isSelected: Qt.formatDate(model.date, "yyyy-MM-dd") === Qt.formatDate(newServiceDateInput.selectedDate, "yyyy-MM-dd")
-                                        color: isSelected ? palette.highlight : (model.month === monthGrid.month ? "transparent" : palette.mid)
-                                        radius: 4
-                                        Label {
-                                            anchors.centerIn: parent
-                                            text: model.day
-                                            color: parent.isSelected ? palette.highlightedText : (model.month === monthGrid.month ? palette.text : palette.windowText)
-                                        }
-                                    }
-
-                                    onClicked: (date) => {
-                                        newServiceDateInput.selectedDate = date
-                                        datePopup.close()
-                                    }
+                                    placeholderText: "e.g., Sunday Morning"
+                                    onTextEdited: newServiceDialog.hasManualName = true
+                                    onAccepted: if (newServiceDialog.acceptEnabled) newServiceDialog.accept()
                                 }
                             }
                         }
                     }
-                    Label {
-                        text: "Service Leader:"
-                    }
-                    ComboBox {
-                        id: newServiceLeaderCombo
-                        Layout.fillWidth: true
-                        model: AppContext.settingsManager.leaderNames
-                        onCurrentTextChanged: newServiceDialog.updateAutoName()
-                    }
-                    Label {
-                        text: "Service Name:"
-                    }
-                    TextField {
-                        id: newServiceInput
-                        Layout.fillWidth: true
-                        placeholderText: "e.g., Sunday Morning"
-                        onTextEdited: newServiceDialog.hasManualName = true
-                        onAccepted: newServiceDialog.accept()
-                    }
-                }
-            }
                 }
             }
             
-            Dialog {
+            FohDialog {
                 id: removeServicesDialog
-                title: "Remove Services"
-                standardButtons: Dialog.Close
-                width: 500
+                title: "Manage Services"
+                subtitle: "Inspect included decks or permanently remove services"
+                iconName: "trash"
+                destructive: true
+                acceptText: ""
+                rejectText: "Done"
+                contentMargins: 18
+                width: 540
                 height: 600
-                parent: Overlay.overlay
-                anchors.centerIn: parent
-                
+
                 property var allShows: []
-                
+
                 onOpened: {
                     allShows = AppContext.showModel.getShowsWithDecks()
                 }
-                
-                ColumnLayout {
-                    anchors.fill: parent
-                    
+
+                contentItem: Rectangle {
+                    radius: 8
+                    color: "#15151a"
+                    border.width: 1
+                    border.color: "#2b2b36"
+                    clip: true
+
                     ListView {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
+                        id: removeServicesList
+                        anchors.fill: parent
+                        anchors.margins: 8
                         model: removeServicesDialog.allShows
                         clip: true
-                        spacing: 2
-                        
+                        spacing: 6
+
+                        ScrollBar.vertical: ScrollBar {
+                            id: removeServicesScrollBar
+                            policy: ScrollBar.AsNeeded
+                            width: 8
+                            hoverEnabled: true
+                            active: removeServicesList.moving || hovered || pressed
+
+                            contentItem: Rectangle {
+                                implicitWidth: 5
+                                radius: width / 2
+                                color: removeServicesScrollBar.pressed ? palette.highlight : (removeServicesScrollBar.hovered ? "#888a96" : "#525460")
+                                opacity: removeServicesScrollBar.active ? 0.85 : (removeServicesScrollBar.size < 1.0 ? 0.38 : 0.0)
+                                Behavior on opacity { NumberAnimation { duration: 180 } }
+                            }
+                            background: Rectangle {
+                                implicitWidth: 8
+                                color: "transparent"
+                            }
+                        }
+
                         delegate: Rectangle {
-                            width: ListView.view.width
-                            height: contentLayout.implicitHeight + 10
-                            color: isHovered.hovered ? palette.alternateBase : "transparent"
-                            border.color: palette.mid
+                            id: svcManageCard
+                            width: ListView.view.width - (removeServicesScrollBar.size < 1.0 ? 10 : 0)
+                            height: contentLayout.implicitHeight + 16
+                            color: isHovered.hovered ? "#22222b" : "#1b1b22"
+                            border.color: isExpanded ? "#3d3d4d" : "#2c2c38"
                             border.width: 1
-                            radius: 4
-                            
+                            radius: 7
+
                             property bool isExpanded: false
-                            
+
                             HoverHandler {
                                 id: isHovered
                             }
-                            
+
                             ColumnLayout {
                                 id: contentLayout
-                                anchors.fill: parent
-                                anchors.margins: 5
-                                
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 8
+                                spacing: 8
+
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    
-                                    ToolButton {
-                                        text: "⊖" // Minus icon
-                                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 18 : 20
-                                        palette.buttonText: "red"
+                                    spacing: 10
+
+                                    FohIconButton {
+                                        iconName: "trash"
+                                        iconSize: 15
+                                        implicitWidth: 28
+                                        implicitHeight: 28
+                                        destructive: true
+                                        normalColor: "#e07a7a"
+                                        tooltipText: "Delete service"
                                         onClicked: {
                                             confirmRemoveServiceDialog.showPath = modelData.path
                                             confirmRemoveServiceDialog.showTitle = modelData.title
                                             confirmRemoveServiceDialog.open()
                                         }
                                     }
-                                    
+
                                     Label {
                                         text: modelData.title
                                         font.bold: true
-                                        font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
+                                        font.pixelSize: 13
+                                        color: "#eef0f6"
+                                        elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
-                                    
-                                    ToolButton {
-                                        text: isExpanded ? "▲" : "▼"
-                                        onClicked: isExpanded = !isExpanded
+
+                                    Rectangle {
+                                        radius: 9
+                                        color: "#252530"
+                                        border.width: 1
+                                        border.color: "#343442"
+                                        implicitWidth: deckCountLbl.implicitWidth + 14
+                                        implicitHeight: 20
+
+                                        Label {
+                                            id: deckCountLbl
+                                            anchors.centerIn: parent
+                                            text: modelData.decks.length + (modelData.decks.length === 1 ? " deck" : " decks")
+                                            font.pixelSize: 10
+                                            color: "#9a9cab"
+                                        }
+                                    }
+
+                                    AbstractButton {
+                                        id: expandSvcBtn
+                                        implicitWidth: 26
+                                        implicitHeight: 26
+                                        focusPolicy: Qt.NoFocus
+                                        padding: 0
+                                        onClicked: svcManageCard.isExpanded = !svcManageCard.isExpanded
+                                        background: Rectangle {
+                                            radius: 5
+                                            color: expandSvcBtn.hovered ? "#2f2f3c" : "transparent"
+                                        }
+                                        contentItem: Item {
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: svcManageCard.isExpanded ? "▴" : "▾"
+                                                font.pixelSize: 12
+                                                color: "#9a9cab"
+                                            }
+                                        }
                                     }
                                 }
-                                
+
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    visible: isExpanded
-                                    Layout.leftMargin: 40
-                                    
+                                    visible: svcManageCard.isExpanded
+                                    Layout.leftMargin: 38
+                                    Layout.rightMargin: 8
+                                    Layout.bottomMargin: 4
+                                    spacing: 4
+
                                     Repeater {
                                         model: modelData.decks
                                         delegate: Label {
-                                            text: "• " + modelData
-                                            color: palette.text
-                                            font.pixelSize: 13
+                                            text: "•  " + modelData
+                                            color: "#c6c8d4"
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
                                         }
                                     }
-                                    
+
                                     Label {
-                                        text: "No slide decks found."
+                                        text: "No slide decks in this service."
                                         visible: modelData.decks.length === 0
-                                        color: palette.mid
-                                        font.pixelSize: 13
+                                        color: "#6b6d7c"
+                                        font.pixelSize: 12
+                                        font.italic: true
                                     }
                                 }
                             }
                         }
                     }
+
+                    Label {
+                        anchors.centerIn: parent
+                        visible: removeServicesList.count === 0
+                        text: "No saved services found"
+                        font.pixelSize: 12
+                        color: "#6b6d7c"
+                    }
                 }
             }
             
-            Dialog {
+            FohDialog {
                 id: confirmRemoveServiceDialog
-                title: "Confirm Removal"
-                standardButtons: Dialog.Yes | Dialog.No
-                parent: Overlay.overlay
-                anchors.centerIn: parent
-                
+                title: "Delete Service"
+                subtitle: "This action cannot be undone"
+                iconName: "trash"
+                destructive: true
+                acceptText: "Delete Service"
+                rejectText: "Cancel"
+                width: 420
+
                 property string showPath: ""
                 property string showTitle: ""
-                
+
                 onAccepted: {
                     AppContext.showModel.removeShow(showPath)
                     removeServicesDialog.allShows = AppContext.showModel.getShowsWithDecks()
                 }
-                
-                Label {
-                    text: "Are you sure you want to completely delete the service '" + confirmRemoveServiceDialog.showTitle + "'?\n\nThis cannot be undone."
-                    wrapMode: Text.WordWrap
-                    width: 300
+
+                contentItem: ColumnLayout {
+                    spacing: 10
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: "Are you sure you want to permanently delete this service?"
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 13
+                        color: "#d8dae4"
+                        lineHeight: 1.4
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: rmSvcNameLbl.implicitHeight + 16
+                        radius: 6
+                        color: "#15151a"
+                        border.width: 1
+                        border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                        Label {
+                            id: rmSvcNameLbl
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            text: confirmRemoveServiceDialog.showTitle
+                            textFormat: Text.PlainText
+                            font.pixelSize: 13
+                            font.bold: true
+                            color: "#f2f3f8"
+                            elide: Text.ElideRight
+                        }
+                    }
                 }
             }
 
-            Dialog {
+            FohDialog {
                 id: newBlankDeckDialog
                 title: "New Image Deck"
-                standardButtons: Dialog.Ok | Dialog.Cancel
-                width: 300
-                parent: Overlay.overlay
-                anchors.centerIn: parent
-                focus: true
+                subtitle: "Create a new image deck in this service"
+                iconName: "image-plus"
+                acceptText: "Create Deck"
+                rejectText: "Cancel"
+                acceptEnabled: deckNameInput.text.trim() !== ""
+                width: 400
 
                 onOpened: {
                     deckNameInput.text = "Images"
@@ -712,18 +1142,26 @@ SplitView {
                 }
 
                 onAccepted: {
-                    AppContext.showModel.addBlankDeck(deckNameInput.text)
+                    AppContext.showModel.addBlankDeck(deckNameInput.text.trim())
                 }
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    
-                    TextField {
+                contentItem: ColumnLayout {
+                    spacing: 8
+
+                    Label {
+                        text: "DECK NAME"
+                        font.pixelSize: 10
+                        font.bold: true
+                        font.letterSpacing: 0.8
+                        color: "#8e909e"
+                    }
+
+                    FohTextField {
                         id: deckNameInput
                         Layout.fillWidth: true
-                        placeholderText: "Deck Name"
+                        placeholderText: "e.g., Announcements, Sermon Graphics"
                         onAccepted: {
-                            newBlankDeckDialog.accept()
+                            if (newBlankDeckDialog.acceptEnabled) newBlankDeckDialog.accept()
                         }
                     }
                 }
@@ -735,208 +1173,306 @@ SplitView {
                 active: false
                 onLoaded: if (item) item.open()
                 sourceComponent: Component {
-                    Dialog {
+                    FohDialog {
                         id: loadLyricsDialog
                         title: "Add Slide Deck"
-                        standardButtons: Dialog.Close
-                        width: 400
-                        height: 520
-                        parent: Overlay.overlay
-                        anchors.centerIn: parent
-                        focus: true
+                        subtitle: "Click a deck or press Enter to add to service"
+                        iconName: "music-plus"
+                        acceptText: ""
+                        rejectText: "Done"
+                        footerHint: "↑↓ Navigate · Enter to add"
+                        contentMargins: 18
+                        width: 480
+                        height: 580
 
-                property var allDecks: []
-                property var filteredDecks: []
-                property string deckFilter: "all" // "all" | "lyrics" | "images"
+                        property var allDecks: []
+                        property var filteredDecks: []
+                        property string deckFilter: "all" // "all" | "lyrics" | "images"
 
-                onOpened: {
-                    deckFilter = "all"
-                    allDecks = AppContext.showModel.getAvailableDecks()
-                    lyricsSearchInput.text = ""
-                    filterDecks()
-                    loadLyricsList.currentIndex = -1
-                    Qt.callLater(function() {
-                        lyricsSearchInput.forceActiveFocus()
-                    })
-                }
+                        onOpened: {
+                            deckFilter = "all"
+                            allDecks = AppContext.showModel.getAvailableDecks()
+                            lyricsSearchInput.text = ""
+                            filterDecks()
+                            loadLyricsList.currentIndex = -1
+                            Qt.callLater(function() {
+                                lyricsSearchInput.forceActiveFocus()
+                            })
+                        }
 
-                function filterDecks() {
-                    let term = lyricsSearchInput.text.toLowerCase().trim()
-                    filteredDecks = allDecks.filter(function(d) {
-                        if (deckFilter === "images" && !d.isImageDeck) return false
-                        if (deckFilter === "lyrics" && d.isImageDeck) return false
-                        if (term !== "" && !d.title.toLowerCase().includes(term)) return false
-                        return true
-                    })
-                }
+                        function filterDecks() {
+                            let term = lyricsSearchInput.text.toLowerCase().trim()
+                            filteredDecks = allDecks.filter(function(d) {
+                                if (deckFilter === "images" && !d.isImageDeck) return false
+                                if (deckFilter === "lyrics" && d.isImageDeck) return false
+                                if (term !== "" && !d.title.toLowerCase().includes(term)) return false
+                                return true
+                            })
+                        }
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 8
+                        contentItem: ColumnLayout {
+                            spacing: 12
 
-                    // Filter Chips (All / Lyrics / Images) — matches Slide Decks view
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-
-                        Repeater {
-                            model: [
-                                { key: "all", label: "All" },
-                                { key: "lyrics", label: "Lyrics" },
-                                { key: "images", label: "Images" }
-                            ]
-                            delegate: AbstractButton {
-                                id: dlgFilterChip
+                            // Filter Chips (All / Lyrics / Images) — matches Slide Decks view
+                            RowLayout {
                                 Layout.fillWidth: true
-                                implicitHeight: 24
-                                focusPolicy: Qt.NoFocus
-                                property bool isActive: loadLyricsDialog.deckFilter === modelData.key
-                                onClicked: {
-                                    loadLyricsDialog.deckFilter = modelData.key
+                                spacing: 6
+
+                                Repeater {
+                                    model: [
+                                        { key: "all", label: "All" },
+                                        { key: "lyrics", label: "Lyrics" },
+                                        { key: "images", label: "Images" }
+                                    ]
+                                    delegate: AbstractButton {
+                                        id: dlgFilterChip
+                                        Layout.fillWidth: true
+                                        implicitHeight: 30
+                                        focusPolicy: Qt.NoFocus
+                                        padding: 0
+                                        property bool isActive: loadLyricsDialog.deckFilter === modelData.key
+                                        onClicked: {
+                                            loadLyricsDialog.deckFilter = modelData.key
+                                            loadLyricsDialog.filterDecks()
+                                            loadLyricsList.currentIndex = -1
+                                            lyricsSearchInput.forceActiveFocus()
+                                        }
+                                        background: Rectangle {
+                                            radius: 6
+                                            color: dlgFilterChip.isActive
+                                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.20)
+                                                   : (dlgFilterChip.hovered ? "#272732" : "#191920")
+                                            border.color: dlgFilterChip.isActive ? palette.highlight : "#30303c"
+                                            border.width: 1
+                                            Behavior on color { ColorAnimation { duration: 100 } }
+                                        }
+                                        contentItem: Item {
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: modelData.label
+                                                font.pixelSize: 12
+                                                font.bold: dlgFilterChip.isActive
+                                                color: dlgFilterChip.isActive ? "#ffffff" : "#9c9eac"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            FohTextField {
+                                id: lyricsSearchInput
+                                Layout.fillWidth: true
+                                leadingIcon: "search"
+                                clearable: true
+                                placeholderText: "Search library..."
+                                onTextChanged: {
                                     loadLyricsDialog.filterDecks()
                                     loadLyricsList.currentIndex = -1
-                                    lyricsSearchInput.forceActiveFocus()
                                 }
-                                background: Rectangle {
-                                    radius: 4
-                                    color: dlgFilterChip.isActive
-                                           ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.22)
-                                           : (dlgFilterChip.hovered ? "#2a2a30" : "#202024")
-                                    border.color: dlgFilterChip.isActive ? palette.highlight : "#32323a"
-                                    border.width: 1
+                                Keys.onUpPressed: (event) => {
+                                    if (loadLyricsList.currentIndex > 0) loadLyricsList.currentIndex--
+                                    else if (loadLyricsList.currentIndex === -1 && loadLyricsList.count > 0) loadLyricsList.currentIndex = loadLyricsList.count - 1
+                                    if (loadLyricsList.currentIndex >= 0) loadLyricsList.positionViewAtIndex(loadLyricsList.currentIndex, ListView.Contain)
+                                    event.accepted = true
                                 }
-                                contentItem: Label {
-                                    text: modelData.label
-                                    font.pixelSize: 11
-                                    font.bold: dlgFilterChip.isActive
-                                    color: dlgFilterChip.isActive ? "#ffffff" : "#a0a0ac"
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
+                                Keys.onDownPressed: (event) => {
+                                    if (loadLyricsList.currentIndex < loadLyricsList.count - 1) loadLyricsList.currentIndex++
+                                    else if (loadLyricsList.currentIndex === -1 && loadLyricsList.count > 0) loadLyricsList.currentIndex = 0
+                                    if (loadLyricsList.currentIndex >= 0) loadLyricsList.positionViewAtIndex(loadLyricsList.currentIndex, ListView.Contain)
+                                    event.accepted = true
                                 }
-                            }
-                        }
-                    }
-
-                    TextField {
-                        id: lyricsSearchInput
-                        Layout.fillWidth: true
-                        placeholderText: "Search library..."
-                        selectByMouse: true
-                        onTextChanged: {
-                            loadLyricsDialog.filterDecks()
-                            loadLyricsList.currentIndex = -1
-                        }
-                        Keys.onUpPressed: (event) => {
-                            if (loadLyricsList.currentIndex > 0) loadLyricsList.currentIndex--
-                            else if (loadLyricsList.currentIndex === -1 && loadLyricsList.count > 0) loadLyricsList.currentIndex = loadLyricsList.count - 1
-                            if (loadLyricsList.currentIndex >= 0) loadLyricsList.positionViewAtIndex(loadLyricsList.currentIndex, ListView.Contain)
-                            event.accepted = true
-                        }
-                        Keys.onDownPressed: (event) => {
-                            if (loadLyricsList.currentIndex < loadLyricsList.count - 1) loadLyricsList.currentIndex++
-                            else if (loadLyricsList.currentIndex === -1 && loadLyricsList.count > 0) loadLyricsList.currentIndex = 0
-                            if (loadLyricsList.currentIndex >= 0) loadLyricsList.positionViewAtIndex(loadLyricsList.currentIndex, ListView.Contain)
-                            event.accepted = true
-                        }
-                        function _activateSelectedDeck() {
-                            let targetData = null;
-                            if (loadLyricsList.currentIndex >= 0 && loadLyricsList.currentIndex < loadLyricsList.count) {
-                                targetData = loadLyricsDialog.filteredDecks[loadLyricsList.currentIndex];
-                            } else if (loadLyricsList.count === 1) {
-                                targetData = loadLyricsDialog.filteredDecks[0];
-                            }
-                            if (targetData) {
-                                AppContext.showModel.addDeck(targetData.path)
-                            }
-                        }
-                        Keys.onReturnPressed: (event) => {
-                            _activateSelectedDeck()
-                            event.accepted = true
-                        }
-                        Keys.onEnterPressed: (event) => {
-                            _activateSelectedDeck()
-                            event.accepted = true
-                        }
-                    }
-                    
-                    ListView {
-                        id: loadLyricsList
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        model: loadLyricsDialog.filteredDecks
-                        clip: true
-                        currentIndex: -1
-                        onModelChanged: currentIndex = -1
-
-                        ScrollBar.vertical: ScrollBar {
-                            id: loadLyricsScrollBar
-                            policy: ScrollBar.AsNeeded
-                            width: 8
-                            hoverEnabled: true
-                            active: loadLyricsList.moving || hovered || pressed
-
-                            contentItem: Rectangle {
-                                implicitWidth: 6
-                                radius: width / 2
-                                color: loadLyricsScrollBar.pressed ? palette.highlight : (loadLyricsScrollBar.hovered ? "#888888" : "#555555")
-                                opacity: loadLyricsScrollBar.active ? 0.8 : (loadLyricsScrollBar.size < 1.0 ? 0.35 : 0.0)
-                                Behavior on opacity { NumberAnimation { duration: 200 } }
-                            }
-                            background: Rectangle {
-                                implicitWidth: 8
-                                color: "transparent"
-                            }
-                        }
-
-                        delegate: ItemDelegate {
-                            width: ListView.view.width
-                            text: modelData.title
-                            leftPadding: 15
-                            rightPadding: modelData.isImageDeck ? 54 : 15
-                            highlighted: ListView.isCurrentItem
-                            onClicked: {
-                                AppContext.showModel.addDeck(modelData.path)
+                                function _activateSelectedDeck() {
+                                    let targetData = null;
+                                    if (loadLyricsList.currentIndex >= 0 && loadLyricsList.currentIndex < loadLyricsList.count) {
+                                        targetData = loadLyricsDialog.filteredDecks[loadLyricsList.currentIndex];
+                                    } else if (loadLyricsList.count === 1) {
+                                        targetData = loadLyricsDialog.filteredDecks[0];
+                                    }
+                                    if (targetData) {
+                                        AppContext.showModel.addDeck(targetData.path)
+                                    }
+                                }
+                                Keys.onReturnPressed: (event) => {
+                                    _activateSelectedDeck()
+                                    event.accepted = true
+                                }
+                                Keys.onEnterPressed: (event) => {
+                                    _activateSelectedDeck()
+                                    event.accepted = true
+                                }
                             }
 
                             Rectangle {
-                                visible: modelData.isImageDeck === true
-                                anchors.right: parent.right
-                                anchors.rightMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                radius: 3
-                                color: "#163022"
-                                border.color: "#22c55e"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                radius: 8
+                                color: "#15151a"
                                 border.width: 1
-                                implicitWidth: dlgImgBadgeLbl.implicitWidth + 8
-                                implicitHeight: 16
+                                border.color: "#2b2b36"
+                                clip: true
+
+                                ListView {
+                                    id: loadLyricsList
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    model: loadLyricsDialog.filteredDecks
+                                    clip: true
+                                    spacing: 0
+                                    currentIndex: -1
+                                    onModelChanged: currentIndex = -1
+
+                                    ScrollBar.vertical: ScrollBar {
+                                        id: loadLyricsScrollBar
+                                        policy: ScrollBar.AsNeeded
+                                        width: 8
+                                        hoverEnabled: true
+                                        active: loadLyricsList.moving || hovered || pressed
+
+                                        contentItem: Rectangle {
+                                            implicitWidth: 5
+                                            radius: width / 2
+                                            color: loadLyricsScrollBar.pressed ? palette.highlight : (loadLyricsScrollBar.hovered ? "#888a96" : "#525460")
+                                            opacity: loadLyricsScrollBar.active ? 0.85 : (loadLyricsScrollBar.size < 1.0 ? 0.38 : 0.0)
+                                            Behavior on opacity { NumberAnimation { duration: 180 } }
+                                        }
+                                        background: Rectangle {
+                                            implicitWidth: 8
+                                            color: "transparent"
+                                        }
+                                    }
+
+                                    delegate: AbstractButton {
+                                        id: deckRowBtn
+                                        width: ListView.view.width - (loadLyricsScrollBar.size < 1.0 ? 10 : 0)
+                                        implicitHeight: 39
+                                        focusPolicy: Qt.NoFocus
+                                        padding: 0
+                                        property bool isCurrent: ListView.isCurrentItem
+
+                                        onClicked: {
+                                            AppContext.showModel.addDeck(modelData.path)
+                                        }
+
+                                        background: Item {
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                anchors.topMargin: 1
+                                                anchors.bottomMargin: 2
+                                                radius: 6
+                                                color: deckRowBtn.isCurrent
+                                                       ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                       : (deckRowBtn.down ? "#2a2a35" : (deckRowBtn.hovered ? "#22222c" : "transparent"))
+                                                border.width: deckRowBtn.isCurrent ? 1 : 0
+                                                border.color: deckRowBtn.isCurrent ? palette.highlight : "transparent"
+                                            }
+                                        }
+
+                                        contentItem: Item {
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 12
+                                                anchors.rightMargin: 10
+                                                spacing: 8
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.title
+                                                    font.pixelSize: 13
+                                                    font.bold: deckRowBtn.isCurrent
+                                                    color: deckRowBtn.isCurrent || deckRowBtn.hovered ? "#ffffff" : "#d4d6e0"
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                Rectangle {
+                                                    visible: modelData.isImageDeck === true
+                                                    radius: 4
+                                                    color: "#163022"
+                                                    border.color: "#22c55e"
+                                                    border.width: 1
+                                                    implicitWidth: dlgImgBadgeLbl.implicitWidth + 10
+                                                    implicitHeight: 18
+                                                    Label {
+                                                        id: dlgImgBadgeLbl
+                                                        anchors.centerIn: parent
+                                                        text: "IMG"
+                                                        font.pixelSize: 9
+                                                        font.bold: true
+                                                        color: "#86efac"
+                                                    }
+                                                }
+
+                                                Label {
+                                                    visible: deckRowBtn.isCurrent || deckRowBtn.hovered
+                                                    text: "+ Add"
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                    color: palette.highlight
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Label {
-                                    id: dlgImgBadgeLbl
                                     anchors.centerIn: parent
-                                    text: "IMG"
-                                    font.pixelSize: 9
-                                    font.bold: true
-                                    color: "#86efac"
+                                    visible: loadLyricsList.count === 0
+                                    text: lyricsSearchInput.text.trim() !== "" ? "No matching slide decks" : "Library is empty"
+                                    font.pixelSize: 12
+                                    color: "#6b6d7c"
                                 }
                             }
                         }
                     }
                 }
             }
-                }
-            }
 
-            Dialog {
+            FohDialog {
                 id: confirmRemoveDeckDialog
-                title: "Confirm Removal"
-                standardButtons: Dialog.Yes | Dialog.No
-                parent: Overlay.overlay
-                anchors.centerIn: parent
+                title: "Remove Slide Deck"
+                subtitle: "The deck remains saved in your library"
+                iconName: "trash"
+                destructive: true
+                acceptText: "Remove"
+                rejectText: "Cancel"
+                width: 420
 
                 property int indexToRemove: -1
                 property string nameToRemove: ""
 
-                Label {
-                    text: "Are you sure you want to remove '" + confirmRemoveDeckDialog.nameToRemove + "' from the service?"
+                contentItem: ColumnLayout {
+                    spacing: 10
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: "Remove this slide deck from the current service?"
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 13
+                        color: "#d8dae4"
+                        lineHeight: 1.4
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: rmDeckNameLbl.implicitHeight + 16
+                        radius: 6
+                        color: "#15151a"
+                        border.width: 1
+                        border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                        Label {
+                            id: rmDeckNameLbl
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            text: confirmRemoveDeckDialog.nameToRemove
+                            textFormat: Text.PlainText
+                            font.pixelSize: 13
+                            font.bold: true
+                            color: "#f2f3f8"
+                            elide: Text.ElideRight
+                        }
+                    }
                 }
 
                 onAccepted: {
@@ -3078,23 +3614,52 @@ SplitView {
     }
 
     // Single shared delete-timer confirmation dialog (hoisted out of per-card TimerControlCard delegates)
-    Dialog {
+    FohDialog {
         id: deleteTimerDialog
         title: "Delete Timer"
-        standardButtons: Dialog.Yes | Dialog.No
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        padding: 20
-        width: 340
+        subtitle: "This timer will be removed immediately"
+        iconName: "trash"
+        destructive: true
+        acceptText: "Delete Timer"
+        rejectText: "Cancel"
+        width: 400
         property string targetTimerId: ""
         property string targetTimerName: ""
 
-        Label {
-            width: parent.width
-            text: "Delete the timer '" + deleteTimerDialog.targetTimerName + "'?"
-            wrapMode: Text.WordWrap
-            color: "#d4d4dc"
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                text: "Are you sure you want to delete this timer?"
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: "#d8dae4"
+                lineHeight: 1.4
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: rmTimerNameLbl.implicitHeight + 16
+                radius: 6
+                color: "#15151a"
+                border.width: 1
+                border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                Label {
+                    id: rmTimerNameLbl
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    text: deleteTimerDialog.targetTimerName
+                    textFormat: Text.PlainText
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: "#f2f3f8"
+                    elide: Text.ElideRight
+                }
+            }
         }
 
         onAccepted: {
@@ -3104,45 +3669,46 @@ SplitView {
             }
         }
     }
-    
-    Dialog {
+
+    FohDialog {
         id: renameDialog
         title: "Rename Arrangement"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        focus: true
-        width: 400
-        
+        subtitle: sourceName !== "" ? ("Current: " + sourceName) : "Update arrangement name"
+        iconName: "rename"
+        acceptText: "Rename"
+        rejectText: "Cancel"
+        acceptEnabled: renameNameField.text.trim() !== ""
+        width: 420
+
         property string sourceName: ""
         property alias nameInput: renameNameField.text
 
-        background: Rectangle {
-            color: palette.window
-            border.color: palette.dark
-            border.width: 1
-            radius: 8
-        }
+        contentItem: ColumnLayout {
+            spacing: 8
 
-        ColumnLayout {
-            anchors.fill: parent
-            Label { text: "New Arrangement Name:" }
-            TextField {
+            Label {
+                text: "NEW ARRANGEMENT NAME"
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 0.8
+                color: "#8e909e"
+            }
+
+            FohTextField {
                 id: renameNameField
                 Layout.fillWidth: true
-                selectByMouse: true
-                onAccepted: renameDialog.accept()
+                placeholderText: "Enter arrangement name..."
+                onAccepted: if (renameDialog.acceptEnabled) renameDialog.accept()
             }
         }
-        
+
         onAccepted: {
-            if (AppContext.slideDeckModel.deck) {
+            if (AppContext.slideDeckModel.deck && renameNameField.text.trim() !== "") {
                 AppContext.slideDeckModel.deck.renameArrangement(sourceName, renameNameField.text.trim())
                 servicesView.triggerAutoSave()
             }
         }
-        
+
         onOpened: {
             Qt.callLater(function() {
                 renameNameField.forceActiveFocus()
@@ -3150,46 +3716,47 @@ SplitView {
             })
         }
     }
-    
-    Dialog {
+
+    FohDialog {
         id: cloneDialog
         title: "Clone Arrangement"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        focus: true
-        width: 400
-        
+        subtitle: sourceName !== "" ? ("Duplicating: " + sourceName) : "Create a copy of this arrangement"
+        iconName: "copy"
+        acceptText: "Clone"
+        rejectText: "Cancel"
+        acceptEnabled: nameField.text.trim() !== ""
+        width: 420
+
         property string sourceName: ""
         property alias nameInput: nameField.text
 
-        background: Rectangle {
-            color: palette.window
-            border.color: palette.dark
-            border.width: 1
-            radius: 8
-        }
+        contentItem: ColumnLayout {
+            spacing: 8
 
-        ColumnLayout {
-            anchors.fill: parent
-            Label { text: "New Arrangement Name:" }
-            TextField {
+            Label {
+                text: "NEW ARRANGEMENT NAME"
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 0.8
+                color: "#8e909e"
+            }
+
+            FohTextField {
                 id: nameField
                 Layout.fillWidth: true
-                selectByMouse: true
-                onAccepted: cloneDialog.accept()
+                placeholderText: "Enter arrangement name..."
+                onAccepted: if (cloneDialog.acceptEnabled) cloneDialog.accept()
             }
         }
-        
+
         onAccepted: {
-            if (AppContext.slideDeckModel.deck) {
+            if (AppContext.slideDeckModel.deck && nameField.text.trim() !== "") {
                 AppContext.slideDeckModel.deck.cloneArrangement(sourceName, nameField.text.trim())
                 AppContext.slideDeckModel.deck.activeArrangementName = nameField.text.trim()
                 servicesView.triggerAutoSave()
             }
         }
-        
+
         onOpened: {
             Qt.callLater(function() {
                 nameField.forceActiveFocus()
