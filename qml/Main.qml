@@ -368,8 +368,8 @@ ApplicationWindow {
                     "ServicesView.qml",
                     "LyricsEditorView.qml",
                     "LayoutEditorView.qml",
-                    "DisplaysView.qml",
                     "MediaView.qml",
+                    "DisplaysView.qml",
                     "SettingsView.qml"
                 ]
                 property string currentView: "ServicesView.qml"
@@ -410,19 +410,19 @@ ApplicationWindow {
                 }
                 ToolButton {
                     focusPolicy: Qt.NoFocus
-                    text: "Displays"
-                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 13 : 15
-                    font.bold: parent.currentView === "DisplaysView.qml"
-                    palette.buttonText: parent.currentView === "DisplaysView.qml" ? window.palette.highlight : window.palette.buttonText
-                    onClicked: parent.switchToView("DisplaysView.qml")
-                }
-                ToolButton {
-                    focusPolicy: Qt.NoFocus
                     text: "Media"
                     font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 13 : 15
                     font.bold: parent.currentView === "MediaView.qml"
                     palette.buttonText: parent.currentView === "MediaView.qml" ? window.palette.highlight : window.palette.buttonText
                     onClicked: parent.switchToView("MediaView.qml")
+                }
+                ToolButton {
+                    focusPolicy: Qt.NoFocus
+                    text: "Displays"
+                    font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 13 : 15
+                    font.bold: parent.currentView === "DisplaysView.qml"
+                    palette.buttonText: parent.currentView === "DisplaysView.qml" ? window.palette.highlight : window.palette.buttonText
+                    onClicked: parent.switchToView("DisplaysView.qml")
                 }
                 ToolButton {
                     focusPolicy: Qt.NoFocus
