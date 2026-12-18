@@ -52,8 +52,11 @@ ApplicationWindow {
         Component.onCompleted: {
             let tip = ToolTip.toolTip
             if (tip) {
-                tip.background = sharedToolTipBackground.createObject(tip)
-                tip.contentItem = sharedToolTipContent.createObject(tip, { tip: tip })
+                let visualParent = (tip.contentItem && tip.contentItem.parent)
+                                   ? tip.contentItem.parent
+                                   : window.contentItem
+                tip.background = sharedToolTipBackground.createObject(visualParent)
+                tip.contentItem = sharedToolTipContent.createObject(visualParent, { tip: tip })
             }
         }
     }

@@ -1072,13 +1072,56 @@ Item {
                                     color: "#7c7e8c"
                                 }
 
-                                Button {
+                                AbstractButton {
+                                    id: emptyImgActionBtn
                                     Layout.alignment: Qt.AlignHCenter
-                                    text: mediaViewRoot.searchQuery !== "" ? "Clear Filter" : "Import Images"
-                                    highlighted: mediaViewRoot.searchQuery === ""
+                                    Layout.topMargin: 4
+                                    focusPolicy: Qt.NoFocus
+                                    padding: 0
+                                    implicitHeight: 34
+                                    implicitWidth: emptyImgBtnRow.implicitWidth + 24
+                                    readonly property bool isPrimary: mediaViewRoot.searchQuery === ""
                                     onClicked: {
                                         if (mediaViewRoot.searchQuery !== "") mediaSearchInput.text = ""
                                         else mediaViewRoot.openImportDialog()
+                                    }
+
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: emptyImgActionBtn.isPrimary
+                                               ? (emptyImgActionBtn.down
+                                                  ? Qt.darker(palette.highlight, 1.15)
+                                                  : (emptyImgActionBtn.hovered ? Qt.lighter(palette.highlight, 1.08) : palette.highlight))
+                                               : (emptyImgActionBtn.down
+                                                  ? "#30303b"
+                                                  : (emptyImgActionBtn.hovered ? "#2a2a34" : "#23232c"))
+                                        border.width: emptyImgActionBtn.isPrimary ? 0 : 1
+                                        border.color: emptyImgActionBtn.hovered ? "#494959" : "#353543"
+                                        Behavior on color { ColorAnimation { duration: 100 } }
+                                    }
+
+                                    contentItem: Item {
+                                        RowLayout {
+                                            id: emptyImgBtnRow
+                                            anchors.centerIn: parent
+                                            spacing: 7
+
+                                            Image {
+                                                source: emptyImgActionBtn.isPrimary
+                                                        ? "qrc:/fohmedia/icons/image-import.svg"
+                                                        : "qrc:/fohmedia/icons/close.svg"
+                                                sourceSize: Qt.size(15, 15)
+                                                width: 15
+                                                height: 15
+                                                smooth: true
+                                            }
+                                            Label {
+                                                text: emptyImgActionBtn.isPrimary ? "Import Images" : "Clear Filter"
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: "#ffffff"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1149,13 +1192,56 @@ Item {
                                     color: "#7c7e8c"
                                 }
 
-                                Button {
+                                AbstractButton {
+                                    id: emptyVidActionBtn
                                     Layout.alignment: Qt.AlignHCenter
-                                    text: mediaViewRoot.searchQuery !== "" ? "Clear Filter" : "Import Videos"
-                                    highlighted: mediaViewRoot.searchQuery === ""
+                                    Layout.topMargin: 4
+                                    focusPolicy: Qt.NoFocus
+                                    padding: 0
+                                    implicitHeight: 34
+                                    implicitWidth: emptyVidBtnRow.implicitWidth + 24
+                                    readonly property bool isPrimary: mediaViewRoot.searchQuery === ""
                                     onClicked: {
                                         if (mediaViewRoot.searchQuery !== "") mediaSearchInput.text = ""
                                         else mediaViewRoot.openImportDialog()
+                                    }
+
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: emptyVidActionBtn.isPrimary
+                                               ? (emptyVidActionBtn.down
+                                                  ? Qt.darker(palette.highlight, 1.15)
+                                                  : (emptyVidActionBtn.hovered ? Qt.lighter(palette.highlight, 1.08) : palette.highlight))
+                                               : (emptyVidActionBtn.down
+                                                  ? "#30303b"
+                                                  : (emptyVidActionBtn.hovered ? "#2a2a34" : "#23232c"))
+                                        border.width: emptyVidActionBtn.isPrimary ? 0 : 1
+                                        border.color: emptyVidActionBtn.hovered ? "#494959" : "#353543"
+                                        Behavior on color { ColorAnimation { duration: 100 } }
+                                    }
+
+                                    contentItem: Item {
+                                        RowLayout {
+                                            id: emptyVidBtnRow
+                                            anchors.centerIn: parent
+                                            spacing: 7
+
+                                            Image {
+                                                source: emptyVidActionBtn.isPrimary
+                                                        ? "qrc:/fohmedia/icons/video-import.svg"
+                                                        : "qrc:/fohmedia/icons/close.svg"
+                                                sourceSize: Qt.size(15, 15)
+                                                width: 15
+                                                height: 15
+                                                smooth: true
+                                            }
+                                            Label {
+                                                text: emptyVidActionBtn.isPrimary ? "Import Videos" : "Clear Filter"
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: "#ffffff"
+                                            }
+                                        }
                                     }
                                 }
                             }
