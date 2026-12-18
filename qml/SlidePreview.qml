@@ -44,9 +44,9 @@ Rectangle {
     // True when no foreground slide image is needed or the active slide image has finished decoding.
     readonly property bool foregroundImageReady:
         !slideImageBox.visible ||
-        slideImageItem.source.toString() === "" ||
-        slideImageItem.status === Image.Ready ||
-        slideImageItem.status === Image.Error
+        slideImageBox.targetSource === "" ||
+        (slideImageBox.activeImage.source.toString() === slideImageBox.targetSource &&
+         (slideImageBox.activeImage.status === Image.Ready || slideImageBox.activeImage.status === Image.Error))
 
     // Reactive revision counter so layoutSaved refreshes layoutProps WITHOUT breaking the layoutName binding
     property int layoutRevision: 0
@@ -203,43 +203,106 @@ Rectangle {
             readonly property real displayScale: Math.max(0.1, layoutContainer.layoutScale * root.dpr)
             readonly property int targetDecodeW: root.quantizeDecodeW(width * displayScale, 3840)
             readonly property int targetDecodeH: root.quantizeDecodeH(height * displayScale, 2160)
+            readonly property int resolvedFillMode: {
+                if (fitMode === "fill") return Image.PreserveAspectCrop;
+                if (fitMode === "stretch") return Image.Stretch;
+                return Image.PreserveAspectFit;
+            }
+            readonly property string targetSource: {
+                if (!root.visible || !slideImageBox.visible || root.width <= 0 || root.height <= 0) return "";
+                if (root.foregroundMedia.startsWith("qrc:/")) {
+                    return root.foregroundMedia;
+                }
+                return AppContext.getImageProviderUrl(root.foregroundMedia, slideImageBox.fitMode === "fill").toString();
+            }
+
+            // Double-buffered Image slots: keep the outgoing frame visible until the incoming
+            // async image finishes decoding so direct source cuts never flash black.
+            property bool activeIsA: true
+            readonly property Image activeImage: activeIsA ? slideImageA : slideImageB
+            readonly property Image standbyImage: activeIsA ? slideImageB : slideImageA
+
+            function syncTargetSource() {
+                let nextUrl = targetSource;
+                if (nextUrl === "") {
+                    slideImageA.source = "";
+                    slideImageB.source = "";
+                    return;
+                }
+                let act = activeImage;
+                let stby = standbyImage;
+                if (act.source.toString() === nextUrl) {
+                    stby.source = "";
+                    return;
+                }
+                if (act.status === Image.Ready && act.source.toString() !== "") {
+                    // Hold current image on active slot while standby decodes the new image
+                    stby.source = nextUrl;
+                    if (stby.status === Image.Ready || stby.status === Image.Error) {
+                        commitStandby();
+                    }
+                } else {
+                    // No frame currently displayed: load directly into the active slot
+                    stby.source = "";
+                    act.source = nextUrl;
+                }
+            }
+
+            function commitStandby() {
+                let nextUrl = targetSource;
+                let stby = standbyImage;
+                if (nextUrl === "" || stby.source.toString() !== nextUrl) return;
+                if (stby.status !== Image.Ready && stby.status !== Image.Error) return;
+                let oldActive = activeImage;
+                activeIsA = !activeIsA;
+                oldActive.source = "";
+            }
+
+            onTargetSourceChanged: syncTargetSource()
+            Component.onCompleted: syncTargetSource()
 
             Image {
-                id: slideImageItem
+                id: slideImageA
                 anchors.fill: parent
-                source: {
-                    if (!root.visible || !slideImageBox.visible || root.width <= 0 || root.height <= 0) return "";
-                    if (root.foregroundMedia.startsWith("qrc:/")) {
-                        return root.foregroundMedia;
-                    }
-                    return AppContext.getImageProviderUrl(root.foregroundMedia, slideImageBox.fitMode === "fill");
-                }
-                fillMode: {
-                    if (slideImageBox.fitMode === "fill") return Image.PreserveAspectCrop;
-                    if (slideImageBox.fitMode === "stretch") return Image.Stretch;
-                    return Image.PreserveAspectFit;
-                }
+                fillMode: slideImageBox.resolvedFillMode
                 sourceSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 asynchronous: true
                 smooth: true
-                // Zero FBO overhead when cornerRadius === 0 or hidden; single FBO + analytic SDF shader when rounded
-                property bool hasLoadedFrame: false
-                onStatusChanged: {
-                    if (status === Image.Ready) {
-                        hasLoadedFrame = true;
-                    } else if (status === Image.Null || status === Image.Error) {
-                        hasLoadedFrame = false;
-                    }
-                }
-                onSourceChanged: {
-                    if (source.toString() === "") {
-                        hasLoadedFrame = false;
-                    }
-                }
-                visible: slideImageBox.cornerRadius === 0
-                layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0
+                readonly property bool isActiveSlot: slideImageBox.activeIsA
+                visible: slideImageBox.cornerRadius === 0 && (isActiveSlot || source.toString() !== "")
+                opacity: isActiveSlot ? 1.0 : 0.0
+                z: isActiveSlot ? 1 : 0
+                layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0 && isActiveSlot
                 layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 layer.smooth: true
+
+                onStatusChanged: {
+                    if (!isActiveSlot && (status === Image.Ready || status === Image.Error)) {
+                        slideImageBox.commitStandby();
+                    }
+                }
+            }
+
+            Image {
+                id: slideImageB
+                anchors.fill: parent
+                fillMode: slideImageBox.resolvedFillMode
+                sourceSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
+                asynchronous: true
+                smooth: true
+                readonly property bool isActiveSlot: !slideImageBox.activeIsA
+                visible: slideImageBox.cornerRadius === 0 && (isActiveSlot || source.toString() !== "")
+                opacity: isActiveSlot ? 1.0 : 0.0
+                z: isActiveSlot ? 1 : 0
+                layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0 && isActiveSlot
+                layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
+                layer.smooth: true
+
+                onStatusChanged: {
+                    if (!isActiveSlot && (status === Image.Ready || status === Image.Error)) {
+                        slideImageBox.commitStandby();
+                    }
+                }
             }
 
             Loader {
@@ -429,11 +492,11 @@ Rectangle {
         id: roundedClipComponent
         ShaderEffect {
             anchors.fill: parent
-            property variant source: slideImageItem
+            property variant source: slideImageBox.activeImage
             property vector2d itemSize: Qt.vector2d(Math.max(1, slideImageBox.width), Math.max(1, slideImageBox.height))
             property real cornerRadius: slideImageBox.cornerRadius
             fragmentShader: "qrc:/fohmedia/shaders/rounded_clip.frag.qsb"
-            visible: slideImageItem.status === Image.Ready || (slideImageItem.status === Image.Loading && slideImageItem.hasLoadedFrame)
+            visible: slideImageBox.activeImage.status === Image.Ready
         }
     }
 

@@ -463,10 +463,35 @@
           if (activeFgId === mediaId) {
             for (const record of this.widgetDomMap.values()) {
               if (record.spec.kind === "slideImage" && record.imgEl) {
-                record.imgEl.src = blobUrl;
-                record.imgEl.style.display = "block";
-                record.el.style.display = "block";
                 record.lastMediaSrc = blobUrl;
+                record._imgGen = (record._imgGen || 0) + 1;
+                const gen = record._imgGen;
+                const hasCurrent =
+                  record.imgEl.style.display === "block" &&
+                  record.imgEl.complete &&
+                  record.imgEl.naturalWidth > 0;
+                if (hasCurrent) {
+                  const pre = new Image();
+                  const commit = () => {
+                    if (record._imgGen !== gen) return;
+                    record.imgEl.src = blobUrl;
+                    record.imgEl.style.display = "block";
+                    record.el.style.display = "block";
+                  };
+                  pre.onload = () => {
+                    if (typeof pre.decode === "function") {
+                      pre.decode().then(commit, commit);
+                    } else {
+                      commit();
+                    }
+                  };
+                  pre.onerror = commit;
+                  pre.src = blobUrl;
+                } else {
+                  record.imgEl.src = blobUrl;
+                  record.imgEl.style.display = "block";
+                  record.el.style.display = "block";
+                }
               }
             }
           }
@@ -623,19 +648,50 @@
             const mediaId = stateMsg.foregroundImage || "";
             const src = mediaId ? this._resolveMediaSrc(mediaId) : "";
             if (record.imgEl) {
-              if (src) {
-                if (record.lastMediaSrc !== src) {
-                  record.imgEl.src = src;
-                  record.lastMediaSrc = src;
-                }
-                record.imgEl.style.display = "block";
-                record.el.style.display = "block";
-              } else {
+              if (!mediaId) {
+                record._imgGen = (record._imgGen || 0) + 1;
                 record.imgEl.style.display = "none";
                 record.el.style.display = "none";
                 record.imgEl.removeAttribute("src");
                 record.lastMediaSrc = "";
+              } else if (src) {
+                if (record.lastMediaSrc !== src) {
+                  record.lastMediaSrc = src;
+                  record._imgGen = (record._imgGen || 0) + 1;
+                  const gen = record._imgGen;
+                  const hasCurrent =
+                    record.imgEl.style.display === "block" &&
+                    record.imgEl.complete &&
+                    record.imgEl.naturalWidth > 0;
+                  if (hasCurrent) {
+                    const pre = new Image();
+                    const commit = () => {
+                      if (record._imgGen !== gen) return;
+                      record.imgEl.src = src;
+                      record.imgEl.style.display = "block";
+                      record.el.style.display = "block";
+                    };
+                    pre.onload = () => {
+                      if (typeof pre.decode === "function") {
+                        pre.decode().then(commit, commit);
+                      } else {
+                        commit();
+                      }
+                    };
+                    pre.onerror = commit;
+                    pre.src = src;
+                  } else {
+                    record.imgEl.src = src;
+                    record.imgEl.style.display = "block";
+                    record.el.style.display = "block";
+                  }
+                } else {
+                  record.imgEl.style.display = "block";
+                  record.el.style.display = "block";
+                }
               }
+              // If mediaId is non-empty but src is empty (CastV2 chunks still in transit),
+              // keep the outgoing image visible instead of flashing black until chunks arrive.
             }
             break;
           }

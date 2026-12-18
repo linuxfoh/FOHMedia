@@ -669,6 +669,26 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
         return it.value();
     };
 
+    // Build a prioritized lookahead list of upcoming slide images in the active deck
+    // so Chromecasts silently preload them into their 24-image Blob LRU cache before navigation.
+    // Order: next 2 slides -> previous slide -> remaining forward slides -> earlier slides (max 14 unique).
+    constexpr int kMaxChromecastPrefetch = 14;
+    QList<int> lookaheadIndices;
+    if (!m_deck.isEmpty()) {
+        const int deckSize = static_cast<int>(m_deck.size());
+        const int cur = qBound(0, static_cast<int>(m_currentSlideIndex), deckSize - 1);
+        auto pushIdx = [&](int idx) {
+            if (idx >= 0 && idx < deckSize && idx != cur && !lookaheadIndices.contains(idx)) {
+                lookaheadIndices.append(idx);
+            }
+        };
+        pushIdx(cur + 1);
+        pushIdx(cur + 2);
+        pushIdx(cur - 1);
+        for (int i = cur + 3; i < deckSize; ++i) pushIdx(i);
+        for (int i = cur - 2; i >= 0; --i) pushIdx(i);
+    }
+
     for (const auto& item : m_screenViews) {
         if (!item.chromecastOutput) continue;
 
@@ -677,6 +697,30 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
             item.chromecastOutput->updateLayout(getOrBuildLayout(targetLayout));
         }
         item.chromecastOutput->updateState(stateUtf8, currentSlide.foregroundImage);
+
+        QStringList prefetchIds;
+        QSet<QString> seenPrefetch;
+        if (!currentSlide.foregroundImage.isEmpty()) {
+            seenPrefetch.insert(currentSlide.foregroundImage);
+        }
+        const bool curHasSlideImage = item.chromecastOutput->hasSlideImageWidget();
+        for (int idx : lookaheadIndices) {
+            if (prefetchIds.size() >= kMaxChromecastPrefetch) break;
+            const SlideData& slide = m_deck[idx];
+            if (slide.foregroundImage.isEmpty() || seenPrefetch.contains(slide.foregroundImage)) {
+                continue;
+            }
+            const QString slideLayout = resolveLayoutForChromecastScreen(item.screenName, slide);
+            const bool slideShowsImage = (slideLayout == targetLayout)
+                ? curHasSlideImage
+                : getOrBuildLayout(slideLayout).hasSlideImageWidget;
+            if (!slideShowsImage) {
+                continue;
+            }
+            seenPrefetch.insert(slide.foregroundImage);
+            prefetchIds.append(slide.foregroundImage);
+        }
+        item.chromecastOutput->setPrefetchSlideImages(prefetchIds);
     }
 
     if (hasAnyWeb) {

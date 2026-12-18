@@ -30,6 +30,7 @@ public:
 
     QString screenName() const { return m_config.name; }
     QString currentLayoutName() const { return m_lastLayout.layoutName; }
+    bool hasSlideImageWidget() const { return m_lastLayout.hasSlideImageWidget; }
     bool isRunning() const { return m_running; }
     int clientCount() const { return static_cast<int>(m_clients.size()); }
     int readyClientCount() const;
@@ -46,6 +47,9 @@ public:
     /// Broadcast a pre-serialized compact UTF-8 state snapshot (+ paced slide image if needed) to all ready Chromecasts.
     void updateState(const QByteArray& compactStateJsonUtf8, const QString& foregroundImage);
 
+    /// Queue lookahead slide images to preload silently in the background (low priority, after active slide & fonts).
+    void setPrefetchSlideImages(const QStringList& mediaIds);
+
     /// Send an identify overlay banner to a specific target device (if connected).
     bool identifyDevice(const QString& host, quint16 port);
 
@@ -59,14 +63,16 @@ private:
     struct ClientEntry {
         ChromecastTarget target;
         CastV2Client* client = nullptr;
-        QQueue<PendingChunk> pendingPayloads;
-        QStringList uploadedMediaOrder; // LRU-capped at 16 entries (strictly below receiver's 24-entry cap)
+        QQueue<PendingChunk> pendingPayloads;  // High priority: fonts, layout background, active slide image
+        QQueue<PendingChunk> prefetchPayloads; // Low priority: lookahead slide images
+        QStringList uploadedMediaOrder;        // LRU-capped at 20 entries (below receiver's 24-entry cap)
     };
 
     void syncClientFontsAndPush(CastV2Client* client);
     void enqueueMissingFonts(ClientEntry& entry);
-    void ensureMediaEnqueued(const QString& mediaId, bool isSlideImage, CastV2Client* onlyClient = nullptr);
-    void enqueueMediaChunksForClient(ClientEntry& entry, const QString& mediaId, const QList<QByteArray>& chunks, bool isSlideImage);
+    void ensureMediaEnqueued(const QString& mediaId, bool isSlideImage, CastV2Client* onlyClient = nullptr, bool isPrefetch = false);
+    void enqueueMediaChunksForClient(ClientEntry& entry, const QString& mediaId, const QList<QByteArray>& chunks, bool isSlideImage, bool isPrefetch = false);
+    void pumpNextPrefetch();
     void drainNextFontChunk();
 
     ScreenConfig m_config;
@@ -79,6 +85,8 @@ private:
     StageProtocol::LayoutPayload m_lastLayout;
     QByteArray m_lastStateUtf8;
     QString m_lastForegroundImage;
+    QStringList m_prefetchMediaIds;
+    QString m_prefetchEncodeKey;
 
     // In-process byte-budgeted LRU cache of encoded media chunks (keyed by mediaId + mtime + size)
     QHash<QString, QList<QByteArray>> m_encodedMediaCache;

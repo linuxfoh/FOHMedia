@@ -122,9 +122,10 @@ Rectangle {
 
     property bool dissolving: false
     property bool pendingDissolve: false
+    property bool pendingCut: false
     property bool useShaderDissolve: false
     readonly property bool twoPhaseRunning: fadeAnim.running || slideXAnim.running || slideYAnim.running
-    readonly property bool anyTransitionRunning: dissolving || pendingDissolve || twoPhaseRunning
+    readonly property bool anyTransitionRunning: dissolving || pendingDissolve || pendingCut || twoPhaseRunning
 
     property real slideOutOffset: 0
     property real slideInStartOffset: 0
@@ -155,14 +156,30 @@ Rectangle {
 
     function stopAllTransitions() {
         dissolveReadyTimeout.stop();
+        cutReadyTimeout.stop();
         dissolveShaderAnim.stop();
         dissolveFallbackAnim.stop();
         fadeAnim.stop();
         slideXAnim.stop();
         slideYAnim.stop();
         root.pendingDissolve = false;
+        root.pendingCut = false;
         root.dissolving = false;
         root.useShaderDissolve = false;
+    }
+
+    function commitPendingCut() {
+        if (!root.pendingCut) return;
+        root.pendingCut = false;
+        cutReadyTimeout.stop();
+
+        root.activeIsA = !root.activeIsA;
+        let incoming = root.activeLayer;
+        incoming.opacity = 1.0;
+        incoming.x = 0;
+        incoming.y = 0;
+        incoming.visible = true;
+        clearInactiveLayer(root.inactiveLayer);
     }
 
     function beginDissolveAnimation() {
@@ -204,6 +221,13 @@ Rectangle {
         interval: 300
         repeat: false
         onTriggered: root.startPendingDissolve()
+    }
+
+    Timer {
+        id: cutReadyTimeout
+        interval: 300
+        repeat: false
+        onTriggered: root.commitPendingCut()
     }
 
     function finishDissolve() {
@@ -257,7 +281,7 @@ Rectangle {
             // Live Edit: Instant update if not mid-two-phase transition.
             if (!root.twoPhaseRunning) {
                 syncDisplayedFromTarget();
-                setLayerContent(root.pendingDissolve ? currentInactive : currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                setLayerContent((root.pendingDissolve || root.pendingCut) ? currentInactive : currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
                 if (root.dissolving && root.useShaderDissolve) {
                     (root.activeIsA ? sourceLayerA : sourceLayerB).scheduleUpdate();
                 }
@@ -284,15 +308,40 @@ Rectangle {
         }
 
         // Cut / no-duration / stage: swap instantly, no animation.
+        // Stage incoming image slides on the inactive ping-pong buffer until decoded
+        // so Cut never flickers to black while asynchronous image loading finishes.
         if (root.isStage || root.transitionType === "Cut" || root.transitionDurationMs <= 0) {
             stopAllTransitions();
-            clearInactiveLayer(currentInactive);
-            syncDisplayedFromTarget();
-            setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
-            currentActive.opacity = 1.0;
-            currentActive.x = 0;
-            currentActive.y = 0;
-            currentActive.visible = true;
+            if (root.foregroundMedia !== "") {
+                let outgoing = currentActive;
+                outgoing.x = 0;
+                outgoing.y = 0;
+                outgoing.opacity = 1.0;
+                outgoing.visible = true;
+
+                let incoming = currentInactive;
+                syncDisplayedFromTarget();
+                setLayerContent(incoming, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                incoming.x = 0;
+                incoming.y = 0;
+                incoming.opacity = 0.0;
+                incoming.visible = true;
+
+                root.pendingCut = true;
+                if (incoming.foregroundImageReady) {
+                    commitPendingCut();
+                } else {
+                    cutReadyTimeout.restart();
+                }
+            } else {
+                clearInactiveLayer(currentInactive);
+                syncDisplayedFromTarget();
+                setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                currentActive.opacity = 1.0;
+                currentActive.x = 0;
+                currentActive.y = 0;
+                currentActive.visible = true;
+            }
             return;
         }
 
@@ -462,8 +511,12 @@ Rectangle {
         textRenderQuality: Text.HighRenderTypeQuality
 
         onForegroundImageReadyChanged: {
-            if (root.pendingDissolve && root.inactiveLayer === slideLayerA && foregroundImageReady) {
-                root.startPendingDissolve();
+            if (root.inactiveLayer === slideLayerA && foregroundImageReady) {
+                if (root.pendingDissolve) {
+                    root.startPendingDissolve();
+                } else if (root.pendingCut) {
+                    root.commitPendingCut();
+                }
             }
         }
     }
@@ -494,8 +547,12 @@ Rectangle {
         textRenderQuality: Text.HighRenderTypeQuality
 
         onForegroundImageReadyChanged: {
-            if (root.pendingDissolve && root.inactiveLayer === slideLayerB && foregroundImageReady) {
-                root.startPendingDissolve();
+            if (root.inactiveLayer === slideLayerB && foregroundImageReady) {
+                if (root.pendingDissolve) {
+                    root.startPendingDissolve();
+                } else if (root.pendingCut) {
+                    root.commitPendingCut();
+                }
             }
         }
     }
