@@ -36,8 +36,8 @@ jobs:
 
       - name: Install Qt
         run: |
-          # Install Qt 6.10.3 with qtmultimedia module
-          aqt install-qt mac desktop 6.10.3 -m qtmultimedia
+          # Install Qt 6.10.3 with qtmultimedia and qtshadertools modules
+          aqt install-qt mac desktop 6.10.3 -m qtmultimedia qtshadertools
         shell: bash
 
       - name: Locate Qt Path

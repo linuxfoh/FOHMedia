@@ -21,8 +21,35 @@ jobs:
     - name: Install System Dependencies
       run: |
         sudo apt-get update
-        # Install Protobuf and OpenGL/X11 dependencies needed by Qt on Linux
-        sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-render0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libprotobuf-dev protobuf-compiler libpulse-dev libpulse0
+        # Install build tools, Protobuf, PipeWire/DRM/GBM/Fontconfig, audio, and OpenGL/X11 dependencies needed on Linux
+        sudo apt-get install -y \
+          pkg-config \
+          libgl1-mesa-dev \
+          libxkbcommon-dev \
+          libxkbcommon-x11-0 \
+          libxcb-cursor0 \
+          libxcb-icccm4 \
+          libxcb-image0 \
+          libxcb-keysyms1 \
+          libxcb-randr0 \
+          libxcb-render-util0 \
+          libxcb-render0 \
+          libxcb-shape0 \
+          libxcb-sync1 \
+          libxcb-xfixes0 \
+          libxcb-xinerama0 \
+          libxcb-xkb1 \
+          libprotobuf-dev \
+          protobuf-compiler \
+          libpulse-dev \
+          libpulse0 \
+          libpipewire-0.3-dev \
+          libdrm-dev \
+          libgbm-dev \
+          libfontconfig-dev \
+          pipewire \
+          fonts-dejavu-core \
+          xvfb
 
     - name: Set up Python (for aqtinstall)
       uses: actions/setup-python@v5
@@ -36,8 +63,8 @@ jobs:
 
     - name: Install Qt
       run: |
-        # Install Qt 6.10.3 for Linux using aqt
-        aqt install-qt linux desktop 6.10.3 -m qtmultimedia
+        # Install Qt 6.10.3 for Linux using aqt (with qtmultimedia and qtshadertools modules)
+        aqt install-qt linux desktop 6.10.3 -m qtmultimedia qtshadertools
       shell: bash
 
     - name: Locate Qt Path
@@ -51,7 +78,7 @@ jobs:
     - name: Configure CMake
       env:
         Qt6_DIR: ${{ steps.qt-path.outputs.qt_dir }}/lib/cmake/Qt6
-      run: cmake -B ${{github.workspace}}/build -S . -DCMAKE_BUILD_TYPE=Release
+      run: cmake -B ${{github.workspace}}/build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ steps.qt-path.outputs.qt_dir }}"
 
     - name: Build
       run: cmake --build ${{github.workspace}}/build --config Release --parallel 2
@@ -59,9 +86,19 @@ jobs:
     - name: Test
       working-directory: ${{github.workspace}}/build
       run: |
-        # Install xvfb to run graphical tests headlessly
-        sudo apt-get install -y xvfb
-        xvfb-run ctest -C Release --output-on-failure
+        # Start an isolated headless PipeWire daemon so PipeWireFrameSink tests can connect
+        PW_RUNTIME_DIR="$(mktemp -d)"
+        export XDG_RUNTIME_DIR="$PW_RUNTIME_DIR"
+        pipewire >/tmp/pipewire.log 2>&1 &
+        PW_PID=$!
+        trap 'kill "$PW_PID" 2>/dev/null || true; rm -rf "$PW_RUNTIME_DIR"' EXIT
+        for _ in $(seq 1 30); do
+          [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break
+          sleep 0.1
+        done
+
+        # Run graphical tests headlessly under Xvfb
+        xvfb-run -a ctest -C Release --output-on-failure
 
     - name: Build and Package tar.gz
       run: cmake --build ${{github.workspace}}/build --config Release --target create_tar_gz --parallel 2

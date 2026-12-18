@@ -66,27 +66,45 @@ if [ -n "$REAL_QMAKE" ] && [ -x "$REAL_QMAKE" ]; then
     QT_PLUGINS_DIR="$("$REAL_QMAKE" -query QT_INSTALL_PLUGINS)"
     QT_LIBS_DIR="$("$REAL_QMAKE" -query QT_INSTALL_LIBS)"
 
-    # Qt 6.x official Linux binaries link optional imageformats plugins (e.g. libqtiff.so -> libtiff.so.5)
-    # against older distro SONAMEs absent on Ubuntu 24.04+/26.04 (libtiff.so.6). Shadow QT_INSTALL_PLUGINS
-    # inside staging and omit any optional imageformats plugin whose host dependencies are missing.
-    if [ -d "$QT_PLUGINS_DIR/imageformats" ]; then
+    # Qt 6.x official Linux binaries link some optional plugins (e.g. imageformats/libqtiff.so -> libtiff.so.5,
+    # or multimedia/libgstreamermediaplugin.so when GStreamer isn't installed on minimal CI hosts) against
+    # libraries absent on the host. Shadow QT_INSTALL_PLUGINS inside staging and omit any optional plugin
+    # in imageformats/ or multimedia/ whose host dependencies are missing.
+    FILTERED_PLUGIN_DIRS=()
+    for subdir in imageformats multimedia; do
+        if [ -d "$QT_PLUGINS_DIR/$subdir" ]; then
+            FILTERED_PLUGIN_DIRS+=("$subdir")
+        fi
+    done
+
+    if [ ${#FILTERED_PLUGIN_DIRS[@]} -gt 0 ]; then
         SHADOW_PLUGINS_DIR="$STAGING_DIR/qt_plugins"
-        mkdir -p "$SHADOW_PLUGINS_DIR/imageformats"
+        mkdir -p "$SHADOW_PLUGINS_DIR"
         for entry in "$QT_PLUGINS_DIR"/*; do
             base="$(basename "$entry")"
-            if [ "$base" != "imageformats" ]; then
+            skip_link=false
+            for subdir in "${FILTERED_PLUGIN_DIRS[@]}"; do
+                if [ "$base" = "$subdir" ]; then
+                    skip_link=true
+                    break
+                fi
+            done
+            if [ "$skip_link" = false ]; then
                 ln -s "$entry" "$SHADOW_PLUGINS_DIR/$base"
             fi
         done
-        for plugin in "$QT_PLUGINS_DIR/imageformats"/*.so; do
-            [ -e "$plugin" ] || continue
-            missing_deps="$(LD_LIBRARY_PATH="${QT_LIBS_DIR}:${LD_LIBRARY_PATH:-}" ldd "$plugin" 2>/dev/null | grep '=> not found' || true)"
-            if [ -n "$missing_deps" ]; then
-                echo "Skipping optional Qt imageformat plugin $(basename "$plugin") due to missing host dependency:"
-                echo "$missing_deps"
-            else
-                cp -a "$plugin" "$SHADOW_PLUGINS_DIR/imageformats/"
-            fi
+        for subdir in "${FILTERED_PLUGIN_DIRS[@]}"; do
+            mkdir -p "$SHADOW_PLUGINS_DIR/$subdir"
+            for plugin in "$QT_PLUGINS_DIR/$subdir"/*.so; do
+                [ -e "$plugin" ] || continue
+                missing_deps="$(LD_LIBRARY_PATH="${QT_LIBS_DIR}:${LD_LIBRARY_PATH:-}" ldd "$plugin" 2>/dev/null | grep '=> not found' || true)"
+                if [ -n "$missing_deps" ]; then
+                    echo "Skipping optional Qt $subdir plugin $(basename "$plugin") due to missing host dependency:"
+                    echo "$missing_deps"
+                else
+                    cp -a "$plugin" "$SHADOW_PLUGINS_DIR/$subdir/"
+                fi
+            done
         done
 
         QMAKE_WRAPPER="$STAGING_DIR/qmake-wrapper.sh"
