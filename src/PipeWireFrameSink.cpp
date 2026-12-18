@@ -156,9 +156,9 @@ public:
             2
         );
 
-        spa_fraction rate = SPA_FRACTION(1, 60);
+#if PW_CHECK_VERSION(1, 4, 0)
         pw_stream_set_rate(m_stream, 1.0);
-        Q_UNUSED(rate);
+#endif
 
         // Drive the PipeWire graph directly on our own PipeWire thread loop at 60 Hz (16.666 ms)
         // so that graph cycles never stall or depend on the Qt GUI event loop timer.

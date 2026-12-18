@@ -79,9 +79,10 @@ cmake --build .
 Install the necessary compilers, CMake, and the required development libraries directly via `apt`:
 ```bash
 sudo apt update
-sudo apt install build-essential cmake ninja-build
+sudo apt install build-essential cmake ninja-build pkg-config
 sudo apt install qt6-base-dev qt6-declarative-dev qt6-multimedia-dev
 sudo apt install libprotobuf-dev protobuf-compiler
+sudo apt install libpipewire-0.3-dev libdrm-dev libgbm-dev libfontconfig-dev
 sudo apt install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev
 ```
 
