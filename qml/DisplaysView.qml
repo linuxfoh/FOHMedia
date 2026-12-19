@@ -1768,6 +1768,19 @@ Item {
                                                             model: AppContext.chromecastManager ? AppContext.chromecastManager.discoveryModel : null
                                                             textRole: "displayLabel"
                                                             displayText: count > 0 ? currentText : "No Chromecasts discovered on network..."
+
+                                                            // Explicit required-property delegate prevents Fusion's default
+                                                            // `model[textRole]` lookup from being shadowed by the model's "model" role.
+                                                            delegate: ItemDelegate {
+                                                                required property int index
+                                                                required property string displayLabel
+
+                                                                width: ListView.view ? ListView.view.width : discoveredCastCombo.width
+                                                                text: displayLabel
+                                                                font: discoveredCastCombo.font
+                                                                highlighted: discoveredCastCombo.highlightedIndex === index
+                                                                hoverEnabled: discoveredCastCombo.hoverEnabled
+                                                            }
                                                         }
 
                                                         FohIconButton {
