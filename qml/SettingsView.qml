@@ -1027,7 +1027,7 @@ Item {
                                                               ? ("Listening on " + AppContext.webStageServer.primaryLanIp + ":" + AppContext.webStageServer.port)
                                                               : "Standby"
                                                         font.pixelSize: 10
-                                                        font.family: webServerCard.serverListening ? AppContext.fixedFontFamily : ""
+                                                        font.family: webServerCard.serverListening ? AppContext.fixedFontFamily : Qt.application.font.family
                                                         color: webServerCard.serverListening ? "#86efac" : "#9a9ca8"
                                                     }
                                                 }

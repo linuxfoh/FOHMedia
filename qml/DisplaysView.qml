@@ -467,7 +467,7 @@ Item {
                                       ? ("LAN Web " + (parent.parent.lanIp ? (parent.parent.lanIp + ":" + parent.parent.port) : (":" + parent.parent.port)))
                                       : "Web Server Offline"
                                 font.pixelSize: 11
-                                font.family: parent.parent.online ? AppContext.fixedFontFamily : ""
+                                font.family: parent.parent.online ? AppContext.fixedFontFamily : Qt.application.font.family
                                 color: parent.parent.online ? "#b8bac6" : "#fca5a5"
                             }
                         }
