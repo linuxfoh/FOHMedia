@@ -17,6 +17,7 @@
 #include "ScreenModel.h"
 #include "ChromecastManager.h"
 #include "WebStageServer.h"
+#include "ControlServer.h"
 
 class QQmlEngine;
 
@@ -38,6 +39,7 @@ class AppContext : public QObject {
     Q_PROPERTY(MediaViewModel* videoMediaModel READ videoMediaModel CONSTANT)
     Q_PROPERTY(ChromecastManager* chromecastManager READ chromecastManager CONSTANT)
     Q_PROPERTY(WebStageServer* webStageServer READ webStageServer CONSTANT)
+    Q_PROPERTY(ControlServer* controlServer READ controlServer CONSTANT)
     Q_PROPERTY(QString fixedFontFamily READ fixedFontFamily CONSTANT)
     Q_PROPERTY(QStringList monospaceFontFamilies READ monospaceFontFamilies CONSTANT)
     Q_PROPERTY(QStringList allFontFamilies READ allFontFamilies CONSTANT)
@@ -61,6 +63,7 @@ public:
     MediaViewModel* videoMediaModel() const { return m_videoMediaModel; }
     ChromecastManager* chromecastManager() const { return m_chromecastManager; }
     WebStageServer* webStageServer() const { return m_webStageServer; }
+    ControlServer* controlServer() const { return m_controlServer; }
     QString fixedFontFamily() const;
     QStringList monospaceFontFamilies() const;
     QStringList allFontFamilies() const;
@@ -85,6 +88,7 @@ private:
     MediaViewModel* m_videoMediaModel = nullptr;
     ChromecastManager* m_chromecastManager = nullptr;
     WebStageServer* m_webStageServer = nullptr;
+    ControlServer* m_controlServer = nullptr;
     QMetaObject::Connection m_activeDeckBgConn;
     mutable QString m_cachedFixedFontFamily;
     mutable bool m_fixedFontCached = false;

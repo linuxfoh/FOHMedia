@@ -1,0 +1,28 @@
+{
+  "$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+  "type": "connection",
+  "id": "linuxfoh-fohmedia",
+  "name": "FOHMedia",
+  "shortname": "fohmedia",
+  "description": "Control FOHMedia live presentations, slides, decks, per-display clear/lock controls, timers, transitions, and backgrounds.",
+  "version": "1.2.1",
+  "license": "GPL-3.0-only",
+  "repository": "git+https://github.com/linuxfoh/FOHMedia.git",
+  "bugs": "https://github.com/linuxfoh/FOHMedia/issues",
+  "maintainers": [
+    {
+      "name": "Linux FOH / FOHMedia",
+      "email": "info@linuxfoh.org"
+    }
+  ],
+  "legacyIds": [],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "2.0.4",
+    "entrypoint": "../dist/main.js"
+  },
+  "manufacturer": "Linux FOH",
+  "products": ["FOHMedia"],
+  "keywords": ["presentation", "lyrics", "church", "foh", "live", "slides", "propresenter"]
+}

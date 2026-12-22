@@ -9,6 +9,7 @@ Rectangle {
     color: {
         if (root.layoutName === "Disabled") return "#000000"
         if (root.isTransparentLayout) return "transparent"
+        if (root.clearBackground) return "#000000"
         if (root.layoutProps && root.layoutProps.backgroundColor !== undefined) {
             return root.layoutProps.backgroundColor
         }
@@ -68,6 +69,12 @@ Rectangle {
     property string transitionType: "Cut"
     property int transitionDurationMs: 0
     property int currentSlideIndex: -1
+    property bool clearForeground: false
+    property bool clearBackground: false
+
+    readonly property string effectiveSlideText: root.clearForeground ? "" : root.slideText
+    readonly property string effectiveNextSlideText: root.clearForeground ? "" : root.nextSlideText
+    readonly property string effectiveForegroundMedia: root.clearForeground ? "" : root.foregroundMedia
 
     function isColorTransparent(c) {
         if (!c) return false
@@ -109,11 +116,12 @@ Rectangle {
     // The text/layout currently displayed on the active audience layer.
     // Kept in sync with DisplayEngine's audienceAlreadyMatches checks.
     property string displayedLayoutName: layoutName
-    property string displayedSlideText: slideText
-    property string displayedNextSlideText: nextSlideText
-    property string displayedForegroundMedia: foregroundMedia
+    property string displayedSlideText: effectiveSlideText
+    property string displayedNextSlideText: effectiveNextSlideText
+    property string displayedForegroundMedia: effectiveForegroundMedia
 
     property int lastSlideIndex: -1
+    property bool lastClearForeground: false
 
     // Ping-pong layer state for zero-flash GPU cross-dissolve
     property bool activeIsA: true
@@ -139,9 +147,9 @@ Rectangle {
 
     function syncDisplayedFromTarget() {
         root.displayedLayoutName = root.layoutName;
-        root.displayedSlideText = root.slideText;
-        root.displayedNextSlideText = root.nextSlideText;
-        root.displayedForegroundMedia = root.foregroundMedia;
+        root.displayedSlideText = root.effectiveSlideText;
+        root.displayedNextSlideText = root.effectiveNextSlideText;
+        root.displayedForegroundMedia = root.effectiveForegroundMedia;
     }
 
     function clearInactiveLayer(layer) {
@@ -258,6 +266,7 @@ Rectangle {
     onNextSlideTextChanged: scheduleCheckTransition()
     onLayoutNameChanged: scheduleCheckTransition()
     onForegroundMediaChanged: scheduleCheckTransition()
+    onClearForegroundChanged: scheduleCheckTransition()
     onCurrentSlideIndexChanged: scheduleCheckTransition()
 
     function checkTransition() {
@@ -267,8 +276,9 @@ Rectangle {
 
         if (root.lastSlideIndex === -1) {
             root.lastSlideIndex = root.currentSlideIndex;
+            root.lastClearForeground = root.clearForeground;
             syncDisplayedFromTarget();
-            setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+            setLayerContent(currentActive, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
             currentActive.opacity = 1.0;
             currentActive.x = 0;
             currentActive.y = 0;
@@ -277,11 +287,11 @@ Rectangle {
             return;
         }
 
-        if (root.currentSlideIndex === root.lastSlideIndex) {
+        if (root.currentSlideIndex === root.lastSlideIndex && root.clearForeground === root.lastClearForeground) {
             // Live Edit: Instant update if not mid-two-phase transition.
             if (!root.twoPhaseRunning) {
                 syncDisplayedFromTarget();
-                setLayerContent((root.pendingDissolve || root.pendingCut) ? currentInactive : currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                setLayerContent((root.pendingDissolve || root.pendingCut) ? currentInactive : currentActive, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
                 if (root.dissolving && root.useShaderDissolve) {
                     (root.activeIsA ? sourceLayerA : sourceLayerB).scheduleUpdate();
                 }
@@ -289,21 +299,22 @@ Rectangle {
             return;
         }
 
-        // Slide changed
+        // Slide changed or clearForeground toggled
         root.lastSlideIndex = root.currentSlideIndex;
+        root.lastClearForeground = root.clearForeground;
 
         // Check for silent shift (identical visual content on audience screen)
-        if (root.displayedSlideText === root.slideText &&
+        if (root.displayedSlideText === root.effectiveSlideText &&
             root.displayedLayoutName === root.layoutName &&
-            root.displayedForegroundMedia === root.foregroundMedia) {
+            root.displayedForegroundMedia === root.effectiveForegroundMedia) {
             stopAllTransitions();
             clearInactiveLayer(currentInactive);
             currentActive.opacity = 1.0;
             currentActive.x = 0;
             currentActive.y = 0;
             currentActive.visible = true;
-            currentActive.nextSlideText = root.nextSlideText;
-            root.displayedNextSlideText = root.nextSlideText;
+            currentActive.nextSlideText = root.effectiveNextSlideText;
+            root.displayedNextSlideText = root.effectiveNextSlideText;
             return;
         }
 
@@ -312,7 +323,7 @@ Rectangle {
         // so Cut never flickers to black while asynchronous image loading finishes.
         if (root.isStage || root.transitionType === "Cut" || root.transitionDurationMs <= 0) {
             stopAllTransitions();
-            if (root.foregroundMedia !== "") {
+            if (root.effectiveForegroundMedia !== "") {
                 let outgoing = currentActive;
                 outgoing.x = 0;
                 outgoing.y = 0;
@@ -321,7 +332,7 @@ Rectangle {
 
                 let incoming = currentInactive;
                 syncDisplayedFromTarget();
-                setLayerContent(incoming, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                setLayerContent(incoming, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
                 incoming.x = 0;
                 incoming.y = 0;
                 incoming.opacity = 0.0;
@@ -336,7 +347,7 @@ Rectangle {
             } else {
                 clearInactiveLayer(currentInactive);
                 syncDisplayedFromTarget();
-                setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                setLayerContent(currentActive, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
                 currentActive.opacity = 1.0;
                 currentActive.x = 0;
                 currentActive.y = 0;
@@ -359,7 +370,7 @@ Rectangle {
             // Prepare incoming content on the alternate layer before starting the dissolve.
             let incoming = currentInactive;
             syncDisplayedFromTarget();
-            setLayerContent(incoming, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+            setLayerContent(incoming, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
             incoming.x = 0;
             incoming.y = 0;
             incoming.opacity = 0.0;
@@ -402,7 +413,7 @@ Rectangle {
         } else {
             // Unknown transition string: fall back cleanly to Cut
             syncDisplayedFromTarget();
-            setLayerContent(currentActive, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+            setLayerContent(currentActive, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
         }
     }
 
@@ -418,7 +429,15 @@ Rectangle {
     Loader {
         id: backgroundVideoLoader
         anchors.fill: parent
-        active: root.hasGlobalVideo
+        opacity: root.clearBackground ? 0.0 : 1.0
+        Behavior on opacity {
+            enabled: !root.isStage && root.transitionType !== "Cut" && root.transitionDurationMs > 0
+            NumberAnimation {
+                duration: Math.max(1, root.transitionDurationMs)
+                easing.type: Easing.InOutQuad
+            }
+        }
+        active: root.hasGlobalVideo && (!root.clearBackground || opacity > 0.001)
         sourceComponent: Component {
             Item {
                 anchors.fill: parent
@@ -466,6 +485,14 @@ Rectangle {
         id: stationarySlide
         anchors.fill: parent
         z: 0
+        opacity: root.clearBackground ? 0.0 : 1.0
+        Behavior on opacity {
+            enabled: !root.isStage && root.transitionType !== "Cut" && root.transitionDurationMs > 0
+            NumberAnimation {
+                duration: Math.max(1, root.transitionDurationMs)
+                easing.type: Easing.InOutQuad
+            }
+        }
         layoutName: root.layoutName
         sharedLayoutProps: root.layoutProps
         slideText: ""
@@ -503,8 +530,8 @@ Rectangle {
         showBackground: false
         renderBackground: false
         renderTimers: false
-        renderText: visible
-        renderCustomElements: visible
+        renderText: visible && !root.clearForeground
+        renderCustomElements: visible && !root.clearForeground
 
         quickEditEnabled: false
         textRenderType: TextEdit.QtRendering
@@ -539,8 +566,8 @@ Rectangle {
         showBackground: false
         renderBackground: false
         renderTimers: false
-        renderText: visible
-        renderCustomElements: visible
+        renderText: visible && !root.clearForeground
+        renderCustomElements: visible && !root.clearForeground
 
         quickEditEnabled: false
         textRenderType: TextEdit.QtRendering
@@ -684,7 +711,7 @@ Rectangle {
             script: {
                 let layer = root.activeLayer;
                 root.syncDisplayedFromTarget();
-                root.setLayerContent(layer, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
                 layer.x = 0;
                 layer.y = 0;
                 layer.opacity = 0.0;
@@ -716,7 +743,7 @@ Rectangle {
             script: {
                 let layer = root.activeLayer;
                 root.syncDisplayedFromTarget();
-                root.setLayerContent(layer, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
                 layer.x = root.slideInStartOffset;
                 layer.y = 0;
                 layer.opacity = 1.0;
@@ -749,7 +776,7 @@ Rectangle {
             script: {
                 let layer = root.activeLayer;
                 root.syncDisplayedFromTarget();
-                root.setLayerContent(layer, root.layoutName, root.slideText, root.nextSlideText, root.foregroundMedia);
+                root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia);
                 layer.x = 0;
                 layer.y = root.slideInStartOffset;
                 layer.opacity = 1.0;

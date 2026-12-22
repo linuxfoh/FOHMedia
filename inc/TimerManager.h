@@ -87,6 +87,7 @@ public:
     Q_INVOKABLE void startTimer(const QString& id);
     Q_INVOKABLE void stopTimer(const QString& id);
     Q_INVOKABLE void resetTimer(const QString& id);
+    Q_INVOKABLE bool adjustTimerDuration(const QString& id, qint64 deltaMs);
 
     Q_INVOKABLE QString getTimerString(const QString& id) const;
     Q_INVOKABLE QJsonObject getTimer(const QString& id) const;

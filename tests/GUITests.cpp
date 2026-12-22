@@ -34,6 +34,7 @@
 #include "../inc/ChromecastDisplayOutput.h"
 #include "../inc/ChromecastManager.h"
 #include "../inc/WebStageServer.h"
+#include "../inc/ControlServer.h"
 #include "../inc/StageProtocol.h"
 #include "../inc/TimerManager.h"
 #include <QKeySequence>
@@ -3868,6 +3869,472 @@ private slots:
             QVERIFY(svContent.contains("id: loadServiceDialogLoader"));
             QVERIFY(svContent.contains("id: loadLyricsDialogLoader"));
         }
+    }
+
+    void testPerDisplayClearForegroundBackgroundAndLock() {
+        DisplayOptions opts;
+        opts.audienceDelayMs = 0;
+        DisplayEngine engine(opts);
+
+        ScreenModel screenModel;
+        ScreenConfig aud;
+        aud.name = QStringLiteral("Audience");
+        aud.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+        ScreenConfig stg;
+        stg.name = QStringLiteral("Stage");
+        stg.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+        screenModel.setScreens({aud, stg});
+        engine.setScreenModel(&screenModel);
+
+        SlideData s1;
+        s1.lines = {QStringLiteral("First Slide")};
+        s1.componentName = QStringLiteral("Verse 1");
+        s1.foregroundImage = QStringLiteral("fg1.png");
+
+        SlideData s2;
+        s2.lines = {QStringLiteral("Second Slide")};
+        s2.componentName = QStringLiteral("Chorus");
+        s2.foregroundImage = QStringLiteral("fg2.png");
+
+        engine.setGlobalBackgroundMedia(QStringLiteral("motion_bg.mp4"), false);
+        engine.setSlidesContent({s1, s2});
+        QCOMPARE(engine.currentSlideNumber(), 1);
+
+        // 1. Toggle Clear Foreground & Clear Background independently per display
+        QVERIFY(engine.toggleScreenClearForeground(QStringLiteral("Audience")));
+        QVERIFY(engine.isScreenForegroundCleared(QStringLiteral("Audience")));
+        QVERIFY(!engine.isScreenForegroundCleared(QStringLiteral("Stage")));
+        QVERIFY(!engine.isScreenBackgroundCleared(QStringLiteral("Audience")));
+
+        QVERIFY(engine.toggleScreenClearBackground(QStringLiteral("Audience")));
+        QVERIFY(engine.isScreenBackgroundCleared(QStringLiteral("Audience")));
+
+        // Effective preview reflects cleared flags
+        QVariantMap audPrev = engine.screenEffectivePreviewState(QStringLiteral("Audience"));
+        QCOMPARE(audPrev["clearForeground"].toBool(), true);
+        QCOMPARE(audPrev["clearBackground"].toBool(), true);
+        QCOMPARE(audPrev["locked"].toBool(), false);
+
+        // 2. Advancing to next slide auto-redisplays BOTH Clear Foreground and Clear Background on unlocked screens
+        engine.advanceSlides(1);
+        QCOMPARE(engine.currentSlideNumber(), 2);
+        QVERIFY(!engine.isScreenForegroundCleared(QStringLiteral("Audience")));
+        QVERIFY(!engine.isScreenBackgroundCleared(QStringLiteral("Audience")));
+
+        // 3. Clear Foreground on Audience, then Lock Audience -> frozen on Slide 2 with clearForeground=true
+        QVERIFY(engine.setScreenClearForeground(QStringLiteral("Audience"), true));
+        engine.setScreenLocked(QStringLiteral("Audience"), true);
+        QVERIFY(engine.isScreenLocked(QStringLiteral("Audience")));
+        QVERIFY(engine.isScreenForegroundCleared(QStringLiteral("Audience")));
+
+        // While locked, Clear Foreground and Clear Background calls must be blocked
+        QVERIFY(!engine.setScreenClearForeground(QStringLiteral("Audience"), false));
+        QVERIFY(!engine.setScreenClearBackground(QStringLiteral("Audience"), true));
+        QVERIFY(engine.isScreenForegroundCleared(QStringLiteral("Audience")));
+        QVERIFY(!engine.isScreenBackgroundCleared(QStringLiteral("Audience")));
+
+        // Navigate back to Slide 1 and change background -> Audience stays frozen on Slide 2 + old background!
+        engine.setGlobalBackgroundMedia(QStringLiteral("new_bg.mp4"), false);
+        engine.jumpToSlide(0);
+        QCOMPARE(engine.currentSlideNumber(), 1);
+
+        QVariantMap frozenPrev = engine.screenEffectivePreviewState(QStringLiteral("Audience"));
+        QCOMPARE(frozenPrev["locked"].toBool(), true);
+        QCOMPARE(frozenPrev["slideText"].toString(), QStringLiteral("Second Slide"));
+        QCOMPARE(frozenPrev["foregroundMedia"].toString(), QStringLiteral("fg2.png"));
+        QCOMPARE(frozenPrev["globalBackgroundMedia"].toString(), QStringLiteral("motion_bg.mp4"));
+        QCOMPARE(frozenPrev["clearForeground"].toBool(), true);
+
+        // Stage was NOT locked, so Stage shows Slide 1 + new background
+        QVariantMap stagePrev = engine.screenEffectivePreviewState(QStringLiteral("Stage"));
+        QCOMPARE(stagePrev["locked"].toBool(), false);
+        QCOMPARE(stagePrev["slideText"].toString(), QStringLiteral("First Slide"));
+        QCOMPARE(stagePrev["globalBackgroundMedia"].toString(), QStringLiteral("new_bg.mp4"));
+
+        // 4. Unlocking Audience resets pre-lock clear flags and immediately catches up to Slide 1 + new_bg.mp4
+        engine.setScreenLocked(QStringLiteral("Audience"), false);
+        QVERIFY(!engine.isScreenLocked(QStringLiteral("Audience")));
+        QVERIFY(!engine.isScreenForegroundCleared(QStringLiteral("Audience")));
+        QVariantMap unlockedPrev = engine.screenEffectivePreviewState(QStringLiteral("Audience"));
+        QCOMPARE(unlockedPrev["slideText"].toString(), QStringLiteral("First Slide"));
+        QCOMPARE(unlockedPrev["globalBackgroundMedia"].toString(), QStringLiteral("new_bg.mp4"));
+        QCOMPARE(unlockedPrev["clearForeground"].toBool(), false);
+
+        // 5. Verify UI controls & receiver support clearForeground / clearBackground / lock
+        QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/ServicesView.qml");
+        QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString svContent = QString::fromUtf8(svFile.readAll());
+        QVERIFY(svContent.contains("toggleScreenClearForeground"));
+        QVERIFY(svContent.contains("toggleScreenClearBackground"));
+        QVERIFY(svContent.contains("toggleScreenLocked"));
+        QVERIFY(svContent.contains("iconName: \"clear-foreground\""));
+        QVERIFY(svContent.contains("iconName: \"clear-background\""));
+
+        QFile rxFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/receiver.js");
+        QVERIFY(rxFile.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString rxContent = QString::fromUtf8(rxFile.readAll());
+        QVERIFY(rxContent.contains("stateMsg.clearForeground"));
+        QVERIFY(rxContent.contains("stateMsg.clearBackground"));
+    }
+
+    void testControlServerHttpWebSocketAuthAndCommands() {
+        DisplayOptions opts;
+        opts.audienceDelayMs = 0;
+        DisplayEngine engine(opts);
+        ScreenModel screenModel;
+        ScreenConfig aud;
+        aud.name = QStringLiteral("Audience");
+        aud.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+        ScreenConfig stg;
+        stg.name = QStringLiteral("Stage");
+        stg.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+        screenModel.setScreens({aud, stg});
+        engine.setScreenModel(&screenModel);
+
+        ShowViewModel showModel(nullptr);
+        showModel.newShow(QStringLiteral("CompanionTestShow"));
+        Show* show = showModel.activeShow();
+        QVERIFY(show != nullptr);
+
+        SlideDeck* deck1 = new SlideDeck(QStringLiteral("Opening Song"));
+        SlideData d1v1; d1v1.lines = {QStringLiteral("Amazing Grace")}; d1v1.componentName = QStringLiteral("Verse 1");
+        SlideData d1c1; d1c1.lines = {QStringLiteral("How sweet the sound")}; d1c1.componentName = QStringLiteral("Chorus");
+        deck1->addComponent(QStringLiteral("Verse 1"), {d1v1});
+        deck1->addComponent(QStringLiteral("Chorus"), {d1c1});
+        Arrangement* arr1 = deck1->appendArrangement(QStringLiteral("Default"));
+        arr1->setSequence({QStringLiteral("Verse 1"), QStringLiteral("Chorus")});
+        deck1->setActiveArrangement(QStringLiteral("Default"));
+
+        SlideDeck* deck2 = new SlideDeck(QStringLiteral("Closing Song"));
+        SlideData d2s1; d2s1.lines = {QStringLiteral("Final Slide")}; d2s1.componentName = QStringLiteral("Outro");
+        deck2->addComponent(QStringLiteral("Outro"), {d2s1});
+        Arrangement* arr2 = deck2->appendArrangement(QStringLiteral("Default"));
+        arr2->setSequence({QStringLiteral("Outro")});
+        deck2->setActiveArrangement(QStringLiteral("Default"));
+
+        show->addDeck(deck1);
+        show->addDeck(deck2);
+
+        SlideDeckViewModel deckModel;
+        QObject::connect(&showModel, &ShowViewModel::activeDeckChanged, &deckModel, &SlideDeckViewModel::setDeck);
+        QObject::connect(&deckModel, &SlideDeckViewModel::slidesRebuilt, [&]() {
+            engine.setSlidesContent(deckModel.toSlideDataList());
+        });
+        showModel.setActiveIndex(0);
+        deckModel.setDeck(showModel.activeDeck());
+        QCOMPARE(engine.totalSlideCount(), 2);
+
+        TimerManager timerManager;
+        timerManager.addTimer(QStringLiteral("Countdown"), TimerManager::CountdownDuration, 5 * 60 * 1000, QDateTime());
+
+        SettingsManager settings;
+        ControlServer server;
+        server.setDisplayEngine(&engine);
+        server.setShowViewModel(&showModel);
+        server.setSlideDeckViewModel(&deckModel);
+        server.setTimerManager(&timerManager);
+        server.setScreenModel(&screenModel);
+        server.setSettingsManager(&settings);
+
+        const QString secretToken = QStringLiteral("test-pin-9482");
+        QVERIFY(server.start(0, false, secretToken));
+        QVERIFY(server.isListening());
+        const quint16 port = static_cast<quint16>(server.port());
+        QVERIFY(port > 0);
+
+        auto httpRoundTrip = [&](const QByteArray& rawReq) -> QByteArray {
+            QTcpSocket sock;
+            sock.connectToHost(QHostAddress::LocalHost, port);
+            if (!sock.waitForConnected(2000)) return {};
+            sock.write(rawReq);
+            sock.flush();
+            QByteArray resp;
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 2000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                if (sock.bytesAvailable() > 0) resp.append(sock.readAll());
+                if (sock.state() == QAbstractSocket::UnconnectedState && sock.bytesAvailable() == 0) break;
+                QTest::qWait(5);
+            }
+            resp.append(sock.readAll());
+            return resp;
+        };
+
+        // 1. HTTP without token -> 401 Unauthorized
+        const QByteArray unauthResp = httpRoundTrip(
+            "GET /api/v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        QVERIFY(unauthResp.startsWith("HTTP/1.1 401 "));
+
+        // 2. HTTP with valid Bearer token -> 200 OK with full state
+        const QByteArray statusResp = httpRoundTrip(
+            "GET /api/v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + secretToken.toUtf8() + "\r\nConnection: close\r\n\r\n");
+        QVERIFY(statusResp.startsWith("HTTP/1.1 200 "));
+        const QByteArray statusBody = statusResp.mid(statusResp.indexOf("\r\n\r\n") + 4);
+        const QJsonObject statusObj = QJsonDocument::fromJson(statusBody).object();
+        QCOMPARE(statusObj["ok"].toBool(), true);
+        QCOMPARE(statusObj["data"].toObject()["show"].toObject()["deckName"].toString(), QStringLiteral("Opening Song"));
+        QCOMPARE(statusObj["data"].toObject()["slide"].toObject()["slideIndex"].toInt(), 1);
+
+        // 3. HTTP POST command: slide.jumpSection -> Chorus (slide 2)
+        const QByteArray cmdBody = QByteArrayLiteral("{\"cmd\":\"slide.jumpSection\",\"params\":{\"section\":\"Chorus\"}}");
+        const QByteArray cmdResp = httpRoundTrip(
+            "POST /api/v1/command HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + secretToken.toUtf8() +
+            "\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(cmdBody.size()) +
+            "\r\nConnection: close\r\n\r\n" + cmdBody);
+        QVERIFY(cmdResp.startsWith("HTTP/1.1 200 "));
+        QCOMPARE(engine.currentSlideNumber(), 2);
+
+        // 4. WebSocket connection with interactive auth + masked JSON commands + push events
+        auto makeMaskedClientFrame = [](const QByteArray& payload) -> QByteArray {
+            QByteArray frame;
+            frame.append(static_cast<char>(0x81)); // FIN + Text
+            if (payload.size() <= 125) {
+                frame.append(static_cast<char>(0x80 | payload.size()));
+            } else {
+                frame.append(static_cast<char>(0x80 | 126));
+                char lenBytes[2];
+                qToBigEndian<quint16>(static_cast<quint16>(payload.size()), reinterpret_cast<uchar*>(lenBytes));
+                frame.append(lenBytes, 2);
+            }
+            const uchar mask[4] = {0x37, 0xFA, 0x21, 0x3D};
+            frame.append(reinterpret_cast<const char*>(mask), 4);
+            for (qsizetype i = 0; i < payload.size(); ++i) {
+                frame.append(static_cast<char>(static_cast<uchar>(payload[i]) ^ mask[i & 3]));
+            }
+            return frame;
+        };
+
+        auto decodeServerFrames = [](QByteArray& buf) -> QList<QJsonObject> {
+            QList<QJsonObject> out;
+            while (buf.size() >= 2) {
+                const auto* d = reinterpret_cast<const uchar*>(buf.constData());
+                const quint8 opcode = d[0] & 0x0F;
+                quint64 len = d[1] & 0x7F;
+                qsizetype hdr = 2;
+                if (len == 126) {
+                    if (buf.size() < 4) break;
+                    len = qFromBigEndian<quint16>(d + 2);
+                    hdr = 4;
+                } else if (len == 127) {
+                    if (buf.size() < 10) break;
+                    len = qFromBigEndian<quint64>(d + 2);
+                    hdr = 10;
+                }
+                if (buf.size() < hdr + static_cast<qsizetype>(len)) break;
+                const QByteArray payload = buf.mid(hdr, static_cast<qsizetype>(len));
+                buf.remove(0, hdr + static_cast<qsizetype>(len));
+                if (opcode == 0x01) {
+                    out.append(QJsonDocument::fromJson(payload).object());
+                }
+            }
+            return out;
+        };
+
+        QTcpSocket ws;
+        ws.connectToHost(QHostAddress::LocalHost, port);
+        QVERIFY(ws.waitForConnected(2000));
+        ws.write("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        ws.flush();
+
+        QByteArray wsBuf;
+        auto pumpWs = [&](int ms = 100) {
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < ms) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                if (ws.bytesAvailable() > 0) wsBuf.append(ws.readAll());
+                QTest::qWait(5);
+            }
+            wsBuf.append(ws.readAll());
+        };
+        pumpWs(120);
+        const qsizetype hdrEnd = wsBuf.indexOf("\r\n\r\n");
+        QVERIFY(hdrEnd > 0);
+        QVERIFY(wsBuf.left(hdrEnd).contains("101 Switching Protocols"));
+        wsBuf.remove(0, hdrEnd + 4);
+
+        auto msgs = decodeServerFrames(wsBuf);
+        QVERIFY(!msgs.isEmpty());
+        QCOMPARE(msgs.first()["type"].toString(), QStringLiteral("auth_required"));
+
+        // Authenticate via WS auth message
+        ws.write(makeMaskedClientFrame(QJsonDocument(QJsonObject{
+            {"type", "auth"}, {"token", secretToken}
+        }).toJson(QJsonDocument::Compact)));
+        ws.flush();
+        pumpWs(120);
+        msgs = decodeServerFrames(wsBuf);
+        QVERIFY(msgs.size() >= 2);
+        QCOMPARE(msgs[0]["type"].toString(), QStringLiteral("auth_result"));
+        QCOMPARE(msgs[0]["ok"].toBool(), true);
+        QCOMPARE(msgs[1]["event"].toString(), QStringLiteral("state.full"));
+        QCOMPARE(server.connectedClientCount(), 1);
+
+        // Send Tier 1/2/3 commands over WS: cross-deck slide.next -> Closing Song slide 1
+        ws.write(makeMaskedClientFrame(QByteArrayLiteral("{\"id\":\"1\",\"cmd\":\"slide.next\",\"params\":{\"crossDeck\":true}}")));
+        ws.write(makeMaskedClientFrame(QByteArrayLiteral("{\"id\":\"2\",\"cmd\":\"timer.start\",\"params\":{\"name\":\"Countdown\"}}")));
+        ws.write(makeMaskedClientFrame(QByteArrayLiteral("{\"id\":\"3\",\"cmd\":\"timer.adjust\",\"params\":{\"index\":1,\"deltaSeconds\":60}}")));
+        ws.write(makeMaskedClientFrame(QByteArrayLiteral("{\"id\":\"4\",\"cmd\":\"display.toggleClearForeground\",\"params\":{\"screen\":\"Audience\"}}")));
+        ws.write(makeMaskedClientFrame(QByteArrayLiteral("{\"id\":\"5\",\"cmd\":\"display.toggleLocked\",\"params\":{\"screen\":\"Audience\"}}")));
+        ws.write(makeMaskedClientFrame(QByteArrayLiteral("{\"id\":\"6\",\"cmd\":\"display.toggleClearBackground\",\"params\":{\"screen\":\"Audience\"}}"))); // must fail while locked!
+        ws.flush();
+        pumpWs(150);
+
+        QCOMPARE(showModel.activeIndex(), 1);
+        QCOMPARE(engine.currentSlideNumber(), 1);
+        QCOMPARE(timerManager.data(timerManager.index(0, 0), TimerManager::StateRole).toInt(), static_cast<int>(TimerManager::Running));
+        QCOMPARE(timerManager.data(timerManager.index(0, 0), TimerManager::DurationMsRole).toLongLong(), 6LL * 60 * 1000);
+        QVERIFY(engine.isScreenLocked(QStringLiteral("Audience")));
+        QVERIFY(engine.isScreenForegroundCleared(QStringLiteral("Audience")));
+        QVERIFY(!engine.isScreenBackgroundCleared(QStringLiteral("Audience")));
+
+        msgs = decodeServerFrames(wsBuf);
+        bool sawLockedRejection = false;
+        for (const QJsonObject& m : msgs) {
+            if (m["type"].toString() == "response" && m["id"].toString() == "6") {
+                QCOMPARE(m["ok"].toBool(), false);
+                QVERIFY(m["error"].toString().contains("locked", Qt::CaseInsensitive));
+                sawLockedRejection = true;
+            }
+        }
+        QVERIFY(sawLockedRejection);
+
+        // 5. Press-twice Stop Presentation safety
+        bool ok = false;
+        server.executeCommand(QStringLiteral("presentation.start"), {}, &ok);
+        QVERIFY(ok);
+        QVERIFY(engine.isRunning());
+
+        // First press arms confirmation window (does NOT stop yet!)
+        const QJsonObject stop1 = server.executeCommand(QStringLiteral("presentation.stop"), {}, &ok);
+        QVERIFY(ok);
+        QVERIFY(engine.isRunning());
+        QCOMPARE(stop1["data"].toObject()["armed"].toBool(), true);
+        QVERIFY(server.isStopArmed());
+
+        // Second press within window stops presentation
+        const QJsonObject stop2 = server.executeCommand(QStringLiteral("presentation.stop"), {}, &ok);
+        QVERIFY(ok);
+        QVERIFY(!engine.isRunning());
+        QCOMPARE(stop2["data"].toObject()["stopped"].toBool(), true);
+        QVERIFY(!server.isStopArmed());
+
+        // 6. Multi-show navigation (show.next, show.previous -> last deck, show.select, show.load by name with spaces, show.unload)
+        const QString savedShowTitle = QStringLiteral("__Companion Test Show %1").arg(QDateTime::currentMSecsSinceEpoch());
+        QString savedShowPath;
+        {
+            Show tempShow(savedShowTitle);
+            SlideDeck* td1 = new SlideDeck(QStringLiteral("Segment Intro"));
+            SlideData ts1; ts1.lines = {QStringLiteral("Welcome")}; ts1.componentName = QStringLiteral("Intro");
+            td1->addComponent(QStringLiteral("Intro"), {ts1});
+            Arrangement* ta1 = td1->appendArrangement(QStringLiteral("Default"));
+            ta1->setSequence({QStringLiteral("Intro")});
+            td1->setActiveArrangement(QStringLiteral("Default"));
+
+            SlideDeck* td2 = new SlideDeck(QStringLiteral("Segment Closing"));
+            SlideData ts2; ts2.lines = {QStringLiteral("Thank You")}; ts2.componentName = QStringLiteral("Outro");
+            td2->addComponent(QStringLiteral("Outro"), {ts2});
+            Arrangement* ta2 = td2->appendArrangement(QStringLiteral("Default"));
+            ta2->setSequence({QStringLiteral("Outro")});
+            td2->setActiveArrangement(QStringLiteral("Default"));
+
+            tempShow.addDeck(td1);
+            tempShow.addDeck(td2);
+            QString safeFile = savedShowTitle;
+            safeFile.replace(' ', '_');
+            savedShowPath = QDir(Library::showsDir()).absoluteFilePath(safeFile + QStringLiteral(".fohs"));
+            tempShow.setSourceFile(savedShowPath);
+            ShowSerializer::saveShowToFile(&tempShow);
+        }
+        auto cleanupSavedShow = qScopeGuard([&]() {
+            if (!savedShowPath.isEmpty()) QFile::remove(savedShowPath);
+        });
+
+        // Load show by name with spaces
+        const QJsonObject loadResp = server.executeCommand(
+            QStringLiteral("show.load"),
+            QJsonObject{{QStringLiteral("name"), savedShowTitle}, {QStringLiteral("activate"), true}},
+            &ok);
+        QVERIFY(ok);
+        QCOMPARE(loadResp["data"].toObject()["showCount"].toInt(), 2);
+        QCOMPARE(loadResp["data"].toObject()["showName"].toString(), savedShowTitle);
+        QCOMPARE(loadResp["data"].toObject()["deckName"].toString(), QStringLiteral("Segment Intro"));
+
+        // Loading the same show again must not duplicate it
+        const QJsonObject loadDupResp = server.executeCommand(
+            QStringLiteral("show.load"),
+            QJsonObject{{QStringLiteral("name"), savedShowTitle}, {QStringLiteral("activate"), true}},
+            &ok);
+        QVERIFY(ok);
+        QCOMPARE(loadDupResp["data"].toObject()["showCount"].toInt(), 2);
+
+        // show.previous -> jumps to LAST slide deck of previous show ("Closing Song" in CompanionTestShow)
+        const QJsonObject prevShowResp = server.executeCommand(QStringLiteral("show.previous"), {}, &ok);
+        QVERIFY(ok);
+        QCOMPARE(prevShowResp["data"].toObject()["showName"].toString(), QStringLiteral("CompanionTestShow"));
+        QCOMPARE(prevShowResp["data"].toObject()["deckName"].toString(), QStringLiteral("Closing Song"));
+
+        // show.next -> jumps straight to FIRST slide deck of next show ("Segment Intro" in savedShowTitle)
+        const QJsonObject nextShowResp = server.executeCommand(QStringLiteral("show.next"), {}, &ok);
+        QVERIFY(ok);
+        QCOMPARE(nextShowResp["data"].toObject()["showName"].toString(), savedShowTitle);
+        QCOMPARE(nextShowResp["data"].toObject()["deckName"].toString(), QStringLiteral("Segment Intro"));
+
+        // show.unload by explicit name with spaces
+        const QJsonObject unloadNamedResp = server.executeCommand(
+            QStringLiteral("show.unload"),
+            QJsonObject{{QStringLiteral("name"), savedShowTitle}},
+            &ok);
+        QVERIFY(ok);
+        QCOMPARE(unloadNamedResp["data"].toObject()["showCount"].toInt(), 1);
+        QCOMPARE(unloadNamedResp["data"].toObject()["showName"].toString(), QStringLiteral("CompanionTestShow"));
+
+        // show.unload with empty name -> unloads current active show
+        const QJsonObject unloadCurResp = server.executeCommand(QStringLiteral("show.unload"), {}, &ok);
+        QVERIFY(ok);
+        QCOMPARE(unloadCurResp["data"].toObject()["showCount"].toInt(), 0);
+
+        // 7. timer.setTargetTime (hh:mm:ss AM/PM and 24-hour formats)
+        const QJsonObject setTimeResp = server.executeCommand(
+            QStringLiteral("timer.setTargetTime"),
+            QJsonObject{
+                {QStringLiteral("index"), 1},
+                {QStringLiteral("time"), QStringLiteral("05:00:00 PM")},
+                {QStringLiteral("autoStart"), false}
+            },
+            &ok);
+        QVERIFY(ok);
+        QCOMPARE(timerManager.data(timerManager.index(0, 0), TimerManager::TypeRole).toInt(),
+                 static_cast<int>(TimerManager::CountdownToTime));
+        QCOMPARE(timerManager.data(timerManager.index(0, 0), TimerManager::TargetTimeRole).toTime(), QTime(17, 0, 0));
+        QCOMPARE(timerManager.data(timerManager.index(0, 0), TimerManager::StateRole).toInt(),
+                 static_cast<int>(TimerManager::Stopped));
+        Q_UNUSED(setTimeResp);
+
+        // Short AM/PM format + autoStart=true
+        server.executeCommand(
+            QStringLiteral("timer.setTargetTime"),
+            QJsonObject{
+                {QStringLiteral("index"), 1},
+                {QStringLiteral("time"), QStringLiteral("9:30 AM")},
+                {QStringLiteral("autoStart"), true}
+            },
+            &ok);
+        QVERIFY(ok);
+        QCOMPARE(timerManager.data(timerManager.index(0, 0), TimerManager::TargetTimeRole).toTime(), QTime(9, 30, 0));
+        QCOMPARE(timerManager.data(timerManager.index(0, 0), TimerManager::StateRole).toInt(),
+                 static_cast<int>(TimerManager::Running));
+
+        // Invalid time string returns ok=false
+        server.executeCommand(
+            QStringLiteral("timer.setTargetTime"),
+            QJsonObject{{QStringLiteral("index"), 1}, {QStringLiteral("time"), QStringLiteral("not-a-time")}},
+            &ok);
+        QVERIFY(!ok);
+
+        ws.disconnectFromHost();
+        server.stop();
     }
 };
 

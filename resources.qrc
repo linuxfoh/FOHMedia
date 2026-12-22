@@ -21,6 +21,8 @@
     <file alias="components-default.svg">Media/icons/components-default.svg</file>
     <file alias="component-tag-menu.svg">Media/icons/component-tag-menu.svg</file>
     <file alias="text-clean.svg">Media/icons/text-clean.svg</file>
+    <file alias="clear-foreground.svg">Media/icons/clear-foreground.svg</file>
+    <file alias="clear-background.svg">Media/icons/clear-background.svg</file>
     <file alias="display-plus.svg">Media/icons/display-plus.svg</file>
     <file alias="image-import.svg">Media/icons/image-import.svg</file>
     <file alias="video-import.svg">Media/icons/video-import.svg</file>

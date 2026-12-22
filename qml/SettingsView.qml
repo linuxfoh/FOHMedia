@@ -1056,22 +1056,278 @@ Item {
                                                 }
                                             }
 
-                                            SpinBox {
-                                                id: webDisplayPortSpin
-                                                from: 1024
-                                                to: 65535
-                                                editable: true
-                                                onValueModified: AppContext.settingsManager.webDisplayPort = value
-                                            }
-                                            Binding {
-                                                target: webDisplayPortSpin
-                                                property: "value"
-                                                value: AppContext.settingsManager.webDisplayPort
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                                             SpinBox {
+                                                 id: webDisplayPortSpin
+                                                 from: 1024
+                                                 to: 65535
+                                                 editable: true
+                                                 onValueModified: AppContext.settingsManager.webDisplayPort = value
+                                             }
+                                             Binding {
+                                                 target: webDisplayPortSpin
+                                                 property: "value"
+                                                 value: AppContext.settingsManager.webDisplayPort
+                                             }
+                                         }
+                                     }
+                                 }
+
+                                 // Card 3: Remote Control / Companion Server
+                                 Rectangle {
+                                     id: controlServerCard
+                                     Layout.fillWidth: true
+                                     implicitHeight: ctrlCol.implicitHeight + 28
+                                     radius: 8
+                                     color: "#222226"
+                                     border.color: "#303038"
+                                     border.width: 1
+
+                                     readonly property bool serverListening: Boolean(AppContext.controlServer && AppContext.controlServer.isListening)
+                                     readonly property int clientCount: AppContext.controlServer ? AppContext.controlServer.connectedClientCount : 0
+                                     property bool showToken: false
+
+                                     ColumnLayout {
+                                         id: ctrlCol
+                                         anchors.fill: parent
+                                         anchors.margins: 14
+                                         spacing: 12
+
+                                         RowLayout {
+                                             Layout.fillWidth: true
+                                             spacing: 7
+                                             Image {
+                                                 source: "qrc:/fohmedia/icons/sliders.svg"
+                                                 sourceSize: Qt.size(14, 14)
+                                                 width: 14; height: 14
+                                                 opacity: 0.75
+                                             }
+                                             Label {
+                                                 text: "REMOTE CONTROL / COMPANION SERVER"
+                                                 font.pixelSize: 10
+                                                 font.bold: true
+                                                 font.letterSpacing: 0.9
+                                                 color: "#8a8c98"
+                                                 Layout.fillWidth: true
+                                             }
+                                             Rectangle {
+                                                 radius: 10
+                                                 color: controlServerCard.serverListening
+                                                        ? Qt.rgba(0.13, 0.77, 0.37, 0.16)
+                                                        : "#18181d"
+                                                 border.color: controlServerCard.serverListening
+                                                               ? Qt.rgba(0.13, 0.77, 0.37, 0.5)
+                                                               : "#32323c"
+                                                 border.width: 1
+                                                 implicitHeight: 22
+                                                 implicitWidth: ctrlPillRow.implicitWidth + 14
+                                                 RowLayout {
+                                                     id: ctrlPillRow
+                                                     anchors.centerIn: parent
+                                                     spacing: 5
+                                                     Rectangle {
+                                                         width: 7; height: 7; radius: 3.5
+                                                         color: controlServerCard.serverListening ? "#22c55e" : "#6b7280"
+                                                     }
+                                                     Label {
+                                                         text: controlServerCard.serverListening
+                                                               ? (AppContext.controlServer.bindAddress + ":" + AppContext.controlServer.port
+                                                                  + " · " + controlServerCard.clientCount
+                                                                  + (controlServerCard.clientCount === 1 ? " client" : " clients"))
+                                                               : (AppContext.controlServer && AppContext.controlServer.lastError !== ""
+                                                                  ? ("Error: " + AppContext.controlServer.lastError)
+                                                                  : "Disabled")
+                                                         font.pixelSize: 10
+                                                         font.family: controlServerCard.serverListening ? AppContext.fixedFontFamily : Qt.application.font.family
+                                                         color: controlServerCard.serverListening ? "#86efac" : "#9a9ca8"
+                                                     }
+                                                 }
+                                             }
+                                         }
+
+                                         // Enable toggle
+                                         RowLayout {
+                                             Layout.fillWidth: true
+                                             spacing: 14
+                                             ColumnLayout {
+                                                 Layout.fillWidth: true
+                                                 spacing: 2
+                                                 Label {
+                                                     text: "Enable Control Server"
+                                                     font.pixelSize: 13
+                                                     font.bold: true
+                                                     color: "#eceef4"
+                                                 }
+                                                 Label {
+                                                     text: "Exposes WebSocket (/ws) and HTTP JSON (/api/v1) control for Bitfocus Companion and Stream Deck."
+                                                     font.pixelSize: 11
+                                                     color: "#7e808c"
+                                                     wrapMode: Text.WordWrap
+                                                     Layout.fillWidth: true
+                                                 }
+                                             }
+                                             StudioSwitch {
+                                                 checked: AppContext.settingsManager.controlServerEnabled
+                                                 onToggled: AppContext.settingsManager.controlServerEnabled = checked
+                                             }
+                                         }
+
+                                         Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
+                                         // Port
+                                         RowLayout {
+                                             Layout.fillWidth: true
+                                             spacing: 14
+                                             ColumnLayout {
+                                                 Layout.fillWidth: true
+                                                 spacing: 2
+                                                 Label {
+                                                     text: "Control Server Port"
+                                                     font.pixelSize: 13
+                                                     font.bold: true
+                                                     color: "#eceef4"
+                                                 }
+                                                 Label {
+                                                     text: "Default port 8091 (separate from the Web Display server on port 8090)."
+                                                     font.pixelSize: 11
+                                                     color: "#7e808c"
+                                                     wrapMode: Text.WordWrap
+                                                     Layout.fillWidth: true
+                                                 }
+                                             }
+                                             SpinBox {
+                                                 id: controlServerPortSpin
+                                                 from: 1024
+                                                 to: 65535
+                                                 editable: true
+                                                 enabled: AppContext.settingsManager.controlServerEnabled
+                                                 onValueModified: AppContext.settingsManager.controlServerPort = value
+                                             }
+                                             Binding {
+                                                 target: controlServerPortSpin
+                                                 property: "value"
+                                                 value: AppContext.settingsManager.controlServerPort
+                                             }
+                                         }
+
+                                         Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
+                                         // LAN Access toggle
+                                         RowLayout {
+                                             Layout.fillWidth: true
+                                             spacing: 14
+                                             ColumnLayout {
+                                                 Layout.fillWidth: true
+                                                 spacing: 2
+                                                 RowLayout {
+                                                     spacing: 7
+                                                     Label {
+                                                         text: "Allow LAN Connections"
+                                                         font.pixelSize: 13
+                                                         font.bold: true
+                                                         color: "#eceef4"
+                                                     }
+                                                     Rectangle {
+                                                         visible: AppContext.settingsManager.controlServerLanAccess && AppContext.settingsManager.controlServerAuthToken === ""
+                                                         radius: 3
+                                                         color: Qt.rgba(0.96, 0.62, 0.04, 0.16)
+                                                         border.color: Qt.rgba(0.96, 0.62, 0.04, 0.5)
+                                                         border.width: 1
+                                                         implicitHeight: 16
+                                                         implicitWidth: noTokWarnLbl.implicitWidth + 8
+                                                         Label {
+                                                             id: noTokWarnLbl
+                                                             anchors.centerIn: parent
+                                                             text: "SET TOKEN RECOMMENDED"
+                                                             font.pixelSize: 8
+                                                             font.bold: true
+                                                             color: "#fbbf24"
+                                                         }
+                                                     }
+                                                 }
+                                                 Label {
+                                                     text: "When off, only local applications (127.0.0.1) can connect. Enable to allow Companion on another computer."
+                                                     font.pixelSize: 11
+                                                     color: "#7e808c"
+                                                     wrapMode: Text.WordWrap
+                                                     Layout.fillWidth: true
+                                                 }
+                                             }
+                                             StudioSwitch {
+                                                 enabled: AppContext.settingsManager.controlServerEnabled
+                                                 checked: AppContext.settingsManager.controlServerLanAccess
+                                                 onToggled: AppContext.settingsManager.controlServerLanAccess = checked
+                                             }
+                                         }
+
+                                         Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
+                                         // Optional Auth Token / PIN
+                                         ColumnLayout {
+                                             Layout.fillWidth: true
+                                             spacing: 5
+                                             Label {
+                                                 text: "Optional Auth Token / PIN"
+                                                 font.pixelSize: 12
+                                                 font.bold: true
+                                                 color: "#e2e4ec"
+                                             }
+                                             Label {
+                                                 text: "Leave blank for open local access, or set a token/PIN that Companion must supply to connect and control FOHMedia."
+                                                 font.pixelSize: 11
+                                                 color: "#7e808c"
+                                                 wrapMode: Text.WordWrap
+                                                 Layout.fillWidth: true
+                                             }
+                                             RowLayout {
+                                                 Layout.fillWidth: true
+                                                 spacing: 6
+                                                 TextField {
+                                                     id: controlAuthTokenField
+                                                     Layout.fillWidth: true
+                                                     enabled: AppContext.settingsManager.controlServerEnabled
+                                                     font.family: AppContext.fixedFontFamily
+                                                     echoMode: controlServerCard.showToken ? TextInput.Normal : TextInput.Password
+                                                     placeholderText: "None (optional)"
+                                                     text: AppContext.settingsManager.controlServerAuthToken
+                                                     onEditingFinished: AppContext.settingsManager.controlServerAuthToken = text.trim()
+                                                 }
+                                                 Button {
+                                                     focusPolicy: Qt.NoFocus
+                                                     text: controlServerCard.showToken ? "Hide" : "Show"
+                                                     implicitHeight: 30
+                                                     enabled: AppContext.settingsManager.controlServerEnabled
+                                                     onClicked: controlServerCard.showToken = !controlServerCard.showToken
+                                                 }
+                                                 FohIconButton {
+                                                     iconName: "refresh"
+                                                     iconSize: 15
+                                                     implicitWidth: 30
+                                                     implicitHeight: 30
+                                                     enabled: AppContext.settingsManager.controlServerEnabled
+                                                     tooltipText: "Generate Random Auth Token"
+                                                     onClicked: {
+                                                         AppContext.settingsManager.generateControlServerToken()
+                                                         controlServerCard.showToken = true
+                                                     }
+                                                 }
+                                                 FohIconButton {
+                                                     iconName: "copy"
+                                                     iconSize: 15
+                                                     implicitWidth: 30
+                                                     implicitHeight: 30
+                                                     enabled: AppContext.settingsManager.controlServerAuthToken !== ""
+                                                     tooltipText: "Copy Auth Token"
+                                                     onClicked: {
+                                                         if (AppContext.controlServer) {
+                                                             AppContext.controlServer.copyAuthTokenToClipboard()
+                                                         }
+                                                     }
+                                                 }
+                                             }
+                                         }
+                                     }
+                                 }
+                             }
     }
 
     // PAGE 2: SERVICES & LEADERS

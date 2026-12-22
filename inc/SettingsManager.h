@@ -27,6 +27,10 @@ class SettingsManager : public QObject {
     Q_PROPERTY(QString chromecastAppId READ chromecastAppId WRITE setChromecastAppId NOTIFY chromecastAppIdChanged)
     Q_PROPERTY(bool chromecastStopOnEnd READ chromecastStopOnEnd WRITE setChromecastStopOnEnd NOTIFY chromecastStopOnEndChanged)
     Q_PROPERTY(int webDisplayPort READ webDisplayPort WRITE setWebDisplayPort NOTIFY webDisplayPortChanged)
+    Q_PROPERTY(bool controlServerEnabled READ controlServerEnabled WRITE setControlServerEnabled NOTIFY controlServerEnabledChanged)
+    Q_PROPERTY(int controlServerPort READ controlServerPort WRITE setControlServerPort NOTIFY controlServerPortChanged)
+    Q_PROPERTY(bool controlServerLanAccess READ controlServerLanAccess WRITE setControlServerLanAccess NOTIFY controlServerLanAccessChanged)
+    Q_PROPERTY(QString controlServerAuthToken READ controlServerAuthToken WRITE setControlServerAuthToken NOTIFY controlServerAuthTokenChanged)
     Q_PROPERTY(QString lyricsEditorFontFamily READ lyricsEditorFontFamily WRITE setLyricsEditorFontFamily NOTIFY lyricsEditorFontFamilyChanged)
     Q_PROPERTY(int lyricsEditorFontSize READ lyricsEditorFontSize WRITE setLyricsEditorFontSize NOTIFY lyricsEditorFontSizeChanged)
 
@@ -111,6 +115,19 @@ public:
     int webDisplayPort() const { return m_webDisplayPort; }
     void setWebDisplayPort(int port);
 
+    bool controlServerEnabled() const { return m_controlServerEnabled; }
+    void setControlServerEnabled(bool enabled);
+
+    int controlServerPort() const { return m_controlServerPort; }
+    void setControlServerPort(int port);
+
+    bool controlServerLanAccess() const { return m_controlServerLanAccess; }
+    void setControlServerLanAccess(bool lanAccess);
+
+    QString controlServerAuthToken() const { return m_controlServerAuthToken; }
+    void setControlServerAuthToken(const QString& token);
+    Q_INVOKABLE QString generateControlServerToken();
+
     QString lyricsEditorFontFamily() const { return m_lyricsEditorFontFamily; }
     void setLyricsEditorFontFamily(const QString& family);
 
@@ -185,6 +202,10 @@ signals:
     void chromecastAppIdChanged();
     void chromecastStopOnEndChanged();
     void webDisplayPortChanged();
+    void controlServerEnabledChanged();
+    void controlServerPortChanged();
+    void controlServerLanAccessChanged();
+    void controlServerAuthTokenChanged();
     void lyricsEditorFontFamilyChanged();
     void lyricsEditorFontSizeChanged();
     void settingsLoaded();
@@ -215,6 +236,10 @@ private:
     QString m_chromecastAppId = QStringLiteral("059248BC");
     bool m_chromecastStopOnEnd = true;
     int m_webDisplayPort = 8090;
+    bool m_controlServerEnabled = true;
+    int m_controlServerPort = 8091;
+    bool m_controlServerLanAccess = false;
+    QString m_controlServerAuthToken;
     QString m_lyricsEditorFontFamily;
     int m_lyricsEditorFontSize = 0;
 

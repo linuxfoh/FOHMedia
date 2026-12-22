@@ -6,6 +6,7 @@
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <QJsonDocument>
+#include <QRandomGenerator>
 #include <QDebug>
 
 namespace {
@@ -68,6 +69,10 @@ void SettingsManager::applyDefaults() {
     m_chromecastAppId = QStringLiteral("059248BC");
     m_chromecastStopOnEnd = true;
     m_webDisplayPort = 8090;
+    m_controlServerEnabled = true;
+    m_controlServerPort = 8091;
+    m_controlServerLanAccess = false;
+    m_controlServerAuthToken.clear();
     m_lyricsEditorFontFamily.clear();
     m_lyricsEditorFontSize = 0;
 }
@@ -139,6 +144,18 @@ void SettingsManager::loadSettings() {
         }
         if (root.contains("webDisplayPort")) {
             setWebDisplayPort(root["webDisplayPort"].toInt(8090));
+        }
+        if (root.contains("controlServerEnabled")) {
+            setControlServerEnabled(root["controlServerEnabled"].toBool(true));
+        }
+        if (root.contains("controlServerPort")) {
+            setControlServerPort(root["controlServerPort"].toInt(8091));
+        }
+        if (root.contains("controlServerLanAccess")) {
+            setControlServerLanAccess(root["controlServerLanAccess"].toBool(false));
+        }
+        if (root.contains("controlServerAuthToken") && root["controlServerAuthToken"].isString()) {
+            setControlServerAuthToken(root["controlServerAuthToken"].toString());
         }
         if (root.contains("lyricsEditorFontFamily") && root["lyricsEditorFontFamily"].isString()) {
             setLyricsEditorFontFamily(root["lyricsEditorFontFamily"].toString());
@@ -225,6 +242,10 @@ void SettingsManager::saveSettings() {
     root["chromecastAppId"] = m_chromecastAppId;
     root["chromecastStopOnEnd"] = m_chromecastStopOnEnd;
     root["webDisplayPort"] = m_webDisplayPort;
+    root["controlServerEnabled"] = m_controlServerEnabled;
+    root["controlServerPort"] = m_controlServerPort;
+    root["controlServerLanAccess"] = m_controlServerLanAccess;
+    root["controlServerAuthToken"] = m_controlServerAuthToken;
     root["lyricsEditorFontFamily"] = m_lyricsEditorFontFamily;
     root["lyricsEditorFontSize"] = m_lyricsEditorFontSize;
     QJsonArray leadersArray;
@@ -399,6 +420,53 @@ void SettingsManager::setWebDisplayPort(int port) {
         emit webDisplayPortChanged();
         scheduleSave();
     }
+}
+
+void SettingsManager::setControlServerEnabled(bool enabled) {
+    if (m_controlServerEnabled != enabled) {
+        m_controlServerEnabled = enabled;
+        emit controlServerEnabledChanged();
+        scheduleSave();
+    }
+}
+
+void SettingsManager::setControlServerPort(int port) {
+    const int clamped = qBound(1024, port, 65535);
+    if (m_controlServerPort != clamped) {
+        m_controlServerPort = clamped;
+        emit controlServerPortChanged();
+        scheduleSave();
+    }
+}
+
+void SettingsManager::setControlServerLanAccess(bool lanAccess) {
+    if (m_controlServerLanAccess != lanAccess) {
+        m_controlServerLanAccess = lanAccess;
+        emit controlServerLanAccessChanged();
+        scheduleSave();
+    }
+}
+
+void SettingsManager::setControlServerAuthToken(const QString& token) {
+    const QString trimmed = token.trimmed();
+    if (m_controlServerAuthToken != trimmed) {
+        m_controlServerAuthToken = trimmed;
+        emit controlServerAuthTokenChanged();
+        scheduleSave();
+    }
+}
+
+QString SettingsManager::generateControlServerToken() {
+    static constexpr char kAlphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    constexpr int kAlphaLen = static_cast<int>(sizeof(kAlphabet) - 1);
+    QString token;
+    token.reserve(16);
+    auto* rng = QRandomGenerator::system();
+    for (int i = 0; i < 16; ++i) {
+        token.append(QLatin1Char(kAlphabet[rng->bounded(kAlphaLen)]));
+    }
+    setControlServerAuthToken(token);
+    return token;
 }
 
 void SettingsManager::setLyricsEditorFontFamily(const QString& family) {

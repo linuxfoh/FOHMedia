@@ -237,6 +237,42 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     QObject::connect(m_timerManager, &TimerManager::timerStateChanged, m_displayEngine, &DisplayEngine::pushChromecastState);
     QObject::connect(m_showModel, &ShowViewModel::showProgressTextChanged, m_displayEngine, &DisplayEngine::pushChromecastState);
     QObject::connect(m_settingsManager, &SettingsManager::lyricsColorChanged, m_displayEngine, &DisplayEngine::pushChromecastState);
+
+    // Remote Control / Bitfocus Companion Server
+    m_controlServer = new ControlServer(this);
+    m_controlServer->setDisplayEngine(m_displayEngine);
+    m_controlServer->setShowViewModel(m_showModel);
+    m_controlServer->setSlideDeckViewModel(m_slideDeckModel);
+    m_controlServer->setTimerManager(m_timerManager);
+    m_controlServer->setScreenModel(m_screenModel);
+    m_controlServer->setSettingsManager(m_settingsManager);
+    m_controlServer->setWebStageServer(m_webStageServer);
+    m_controlServer->setChromecastManager(m_chromecastManager);
+    m_controlServer->setMediaModels(m_imageMediaModel, m_videoMediaModel);
+    m_controlServer->setComponentColorResolver([this](const QString& name, const QColor& fallback) {
+        return getComponentColor(name, fallback);
+    });
+
+    auto syncControlServer = [this]() {
+        if (!m_controlServer || !m_settingsManager) return;
+        if (m_settingsManager->controlServerEnabled()) {
+            m_controlServer->start(
+                m_settingsManager->controlServerPort(),
+                m_settingsManager->controlServerLanAccess(),
+                m_settingsManager->controlServerAuthToken());
+        } else {
+            m_controlServer->stop();
+        }
+    };
+    QObject::connect(m_settingsManager, &SettingsManager::controlServerEnabledChanged, this, syncControlServer);
+    QObject::connect(m_settingsManager, &SettingsManager::controlServerPortChanged, this, syncControlServer);
+    QObject::connect(m_settingsManager, &SettingsManager::controlServerLanAccessChanged, this, syncControlServer);
+    QObject::connect(m_settingsManager, &SettingsManager::controlServerAuthTokenChanged, this, [this]() {
+        if (m_controlServer && m_settingsManager) {
+            m_controlServer->setAuthToken(m_settingsManager->controlServerAuthToken());
+        }
+    });
+    syncControlServer();
 }
 
 QUrl AppContext::getLocalFileUrl(const QString& path) const {

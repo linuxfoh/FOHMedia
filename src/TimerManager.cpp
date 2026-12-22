@@ -268,6 +268,27 @@ void TimerManager::resetTimer(const QString& id) {
     }
 }
 
+bool TimerManager::adjustTimerDuration(const QString& id, qint64 deltaMs) {
+    for (int i = 0; i < m_timers.count(); ++i) {
+        if (m_timers[i].id == id) {
+            if (m_timers[i].type != CountdownDuration) {
+                return false;
+            }
+            m_timers[i].durationMs = std::max<qint64>(0, m_timers[i].durationMs + deltaMs);
+            if (m_timers[i].state == Expired && m_timers[i].durationMs > m_timers[i].accumulatedMs) {
+                m_timers[i].state = Stopped;
+            }
+            calculateCurrentString(m_timers[i]);
+            updateTickTimerState();
+            emit dataChanged(index(i), index(i), {DurationMsRole, StateRole, CurrentStringRole, IsNegativeRole});
+            emit timersChanged();
+            emit timerStateChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
 QString TimerManager::getTimerString(const QString& id) const {
     for (const auto& t : m_timers) {
         if (t.id == id) {

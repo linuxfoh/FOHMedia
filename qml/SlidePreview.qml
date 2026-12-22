@@ -18,6 +18,8 @@ Rectangle {
     property bool renderText: true
     property bool renderTimers: true
     property bool renderCustomElements: true
+    property bool clearForeground: false
+    property bool clearBackground: false
     property int textRenderQuality: Text.DefaultRenderTypeQuality
     property var sharedLayoutProps: null
 
@@ -94,6 +96,9 @@ Rectangle {
         }
         if (!root.renderBackground) {
             return "transparent";
+        }
+        if (root.clearBackground) {
+            return root.isTransparentLayout ? "transparent" : "#000000";
         }
         if (!root.showBackground) {
             return "#000000";
@@ -184,13 +189,13 @@ Rectangle {
             )
             asynchronous: true
             smooth: true
-            visible: root.renderBackground && source.toString() !== ""
+            visible: root.renderBackground && !root.clearBackground && source.toString() !== ""
         }
 
         // Layout-driven Slide Image bounding box (strict on live displays & monitors)
         Item {
             id: slideImageBox
-            visible: root.foregroundMedia !== "" && root.renderText && layoutProps && layoutProps.hasSlideImage === true
+            visible: root.foregroundMedia !== "" && root.renderText && !root.clearForeground && layoutProps && layoutProps.hasSlideImage === true
             x: (layoutProps && layoutProps.slideImageBoundsX !== undefined) ? layoutProps.slideImageBoundsX : 0
             y: (layoutProps && layoutProps.slideImageBoundsY !== undefined) ? layoutProps.slideImageBoundsY : 0
             width: (layoutProps && layoutProps.slideImageBoundsWidth !== undefined) ? layoutProps.slideImageBoundsWidth : layoutContainer.width
@@ -327,7 +332,7 @@ Rectangle {
             id: fallbackSlideImage
             anchors.fill: parent
             z: -50
-            visible: root.allowImageFallback && root.foregroundMedia !== "" && root.renderText && (!layoutProps || layoutProps.hasSlideImage !== true)
+            visible: root.allowImageFallback && root.foregroundMedia !== "" && root.renderText && !root.clearForeground && (!layoutProps || layoutProps.hasSlideImage !== true)
             source: {
                 if (!root.visible || !visible || root.width <= 0 || root.height <= 0) return "";
                 if (root.foregroundMedia.startsWith("qrc:/")) {
@@ -357,7 +362,7 @@ Rectangle {
 
         Text {
             id: textDisplayItem
-            visible: root.renderText && !root.quickEditEnabled && (!layoutProps || layoutProps.hasMainText !== false)
+            visible: root.renderText && !root.clearForeground && !root.quickEditEnabled && (!layoutProps || layoutProps.hasMainText !== false)
             z: (layoutProps && layoutProps.mainTextZOrder !== undefined) ? layoutProps.mainTextZOrder : 1
             x: layoutProps.textBoundsX !== undefined ? layoutProps.textBoundsX : 0
             y: layoutProps.textBoundsY !== undefined ? layoutProps.textBoundsY : 0
@@ -382,7 +387,7 @@ Rectangle {
         
         Text {
             id: nextTextEditItem
-            visible: root.renderText && root.nextSlideText !== "" && layoutProps.hasNextText === true
+            visible: root.renderText && !root.clearForeground && root.nextSlideText !== "" && layoutProps.hasNextText === true
             z: (layoutProps && layoutProps.nextTextZOrder !== undefined) ? layoutProps.nextTextZOrder : 2
             x: layoutProps.nextTextBoundsX !== undefined ? layoutProps.nextTextBoundsX : 0
             y: layoutProps.nextTextBoundsY !== undefined ? layoutProps.nextTextBoundsY : layoutContainer.height / 2
@@ -453,14 +458,14 @@ Rectangle {
         
         // Render Custom Elements directly in layoutContainer so zOrder interleaves with text/images
         Repeater {
-            model: (root.renderText && root.renderCustomElements && layoutProps && layoutProps.customElements) ? layoutProps.customElements : []
+            model: (root.renderText && !root.clearForeground && root.renderCustomElements && layoutProps && layoutProps.customElements) ? layoutProps.customElements : []
             
             delegate: Item {
                 id: customElementDelegate
                 property var elementData: modelData
                 readonly property string elementType: (elementData && elementData.elementId) ? elementData.elementId.split("_")[0] : ""
                 
-                visible: root.renderText && root.renderCustomElements
+                visible: root.renderText && !root.clearForeground && root.renderCustomElements
                 z: (elementData && elementData.zOrder !== undefined) ? elementData.zOrder : 11
                 x: (elementData && elementData.bounds) ? elementData.bounds.x : 0
                 y: (elementData && elementData.bounds) ? elementData.bounds.y : 0

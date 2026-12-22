@@ -457,7 +457,8 @@
           if (this.layout && !this.layout.disabled) {
             if (activeBgId === mediaId && this.bgImageEl) {
               this.bgImageEl.src = blobUrl;
-              this.bgImageEl.style.display = "block";
+              const bgCleared = Boolean(this.state && this.state.clearBackground);
+              this.bgImageEl.style.display = bgCleared ? "none" : "block";
             }
           }
           if (activeFgId === mediaId) {
@@ -641,11 +642,34 @@
         return;
       }
 
+      const clearFg = Boolean(stateMsg.clearForeground);
+      const clearBg = Boolean(stateMsg.clearBackground);
+
+      // Apply per-display Clear Background (black for opaque layouts, transparent for transparent layouts)
+      const canvas = this.layout.canvas || {};
+      const origBgColor = canvas.backgroundColor || "#000000";
+      const normBg = String(origBgColor).trim().toLowerCase();
+      const isTransparentBg =
+        normBg === "transparent" ||
+        normBg === "#00000000" ||
+        /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\)$/.test(normBg);
+      this.canvasEl.style.backgroundColor = clearBg ? (isTransparentBg ? "transparent" : "#000000") : origBgColor;
+      if (this.bgImageEl) {
+        if (clearBg) {
+          this.bgImageEl.style.display = "none";
+        } else if (this.bgImageEl.getAttribute("src")) {
+          this.bgImageEl.style.display = "block";
+        }
+      }
+
       for (const record of this.widgetDomMap.values()) {
         const kind = record.spec.kind;
+        if (kind !== "timer") {
+          record.el.style.visibility = clearFg ? "hidden" : "";
+        }
         switch (kind) {
           case "slideImage": {
-            const mediaId = stateMsg.foregroundImage || "";
+            const mediaId = clearFg ? "" : (stateMsg.foregroundImage || "");
             const src = mediaId ? this._resolveMediaSrc(mediaId) : "";
             if (record.imgEl) {
               if (!mediaId) {
@@ -704,12 +728,12 @@
             break;
           }
           case "nextText": {
-            const txt = stateMsg.nextSlideText || "";
+            const txt = clearFg ? "" : (stateMsg.nextSlideText || "");
             if (record.lastRenderedText !== txt) {
               record.lastRenderedText = txt;
               record.innerEl.textContent = txt;
-              record.el.style.visibility = txt ? "visible" : "hidden";
             }
+            record.el.style.visibility = (!clearFg && txt) ? "visible" : "hidden";
             break;
           }
           case "SlideCount": {

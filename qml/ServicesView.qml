@@ -3392,97 +3392,236 @@ SplitView {
                         }
                     }
 
-                    sourceComponent: Rectangle {
-                        implicitHeight: monPrevCol.implicitHeight + 2
-                        radius: 7
-                        color: "#121318"
+                    sourceComponent: RowLayout {
+                        spacing: 6
+                        implicitHeight: Math.max(monitorCardRect.implicitHeight, monitorControlRail.implicitHeight)
 
-                        ColumnLayout {
-                            id: monPrevCol
-                            anchors.top: parent.top
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.margins: 1
-                            spacing: 0
+                        readonly property int ctrlRev: AppContext.displayEngine ? AppContext.displayEngine.screenControlsRevision : 0
+                        readonly property var effState: {
+                            void ctrlRev
+                            void monitorsLayout.previewData
+                            void (AppContext.displayEngine ? AppContext.displayEngine.globalBackgroundMedia : "")
+                            if (AppContext.displayEngine) {
+                                return AppContext.displayEngine.screenEffectivePreviewState(monitorPreviewLoader.screenName)
+                            }
+                            return ({
+                                layoutName: monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default",
+                                slideText: "",
+                                nextSlideText: "",
+                                foregroundMedia: "",
+                                globalBackgroundMedia: "",
+                                clearForeground: false,
+                                clearBackground: false,
+                                locked: false
+                            })
+                        }
+                        readonly property bool fgCleared: Boolean(effState.clearForeground)
+                        readonly property bool bgCleared: Boolean(effState.clearBackground)
+                        readonly property bool isLocked: Boolean(effState.locked)
+                        readonly property string effLayoutName: effState.layoutName || (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default")
 
-                            // Subtle multiviewer label bar (rounded top corners stay inside outer border)
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 22
-                                topLeftRadius: 6
-                                topRightRadius: 6
-                                color: "#1b1c22"
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
-                                    spacing: 5
+                        Rectangle {
+                            id: monitorCardRect
+                            Layout.fillWidth: true
+                            implicitHeight: monPrevCol.implicitHeight + 2
+                            radius: 7
+                            color: "#121318"
 
-                                    Image {
-                                        source: "qrc:/fohmedia/icons/monitor.svg"
-                                        sourceSize: Qt.size(11, 11)
-                                        width: 11; height: 11
-                                        opacity: 0.65
+                            ColumnLayout {
+                                id: monPrevCol
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.margins: 1
+                                spacing: 0
+
+                                // Subtle multiviewer label bar (rounded top corners stay inside outer border)
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 22
+                                    topLeftRadius: 6
+                                    topRightRadius: 6
+                                    color: "#1b1c22"
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        spacing: 5
+
+                                        Image {
+                                            source: "qrc:/fohmedia/icons/monitor.svg"
+                                            sourceSize: Qt.size(11, 11)
+                                            width: 11; height: 11
+                                            opacity: 0.65
+                                        }
+                                        Label {
+                                            text: monitorPreviewLoader.screenName.toUpperCase()
+                                            font.pixelSize: 9
+                                            font.bold: true
+                                            font.letterSpacing: 0.7
+                                            color: "#9a9ca8"
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Rectangle {
+                                            visible: isLocked
+                                            radius: 3
+                                            color: Qt.rgba(0.96, 0.62, 0.04, 0.20)
+                                            border.color: Qt.rgba(0.96, 0.62, 0.04, 0.60)
+                                            border.width: 1
+                                            implicitHeight: 14
+                                            implicitWidth: lockBadgeLbl.implicitWidth + 8
+                                            Label {
+                                                id: lockBadgeLbl
+                                                anchors.centerIn: parent
+                                                text: "LOCKED"
+                                                font.pixelSize: 7
+                                                font.bold: true
+                                                color: "#fbbf24"
+                                            }
+                                        }
+                                        Rectangle {
+                                            visible: !isLocked && (fgCleared || bgCleared)
+                                            radius: 3
+                                            color: Qt.rgba(0.97, 0.44, 0.44, 0.18)
+                                            border.color: Qt.rgba(0.97, 0.44, 0.44, 0.55)
+                                            border.width: 1
+                                            implicitHeight: 14
+                                            implicitWidth: clearBadgeLbl.implicitWidth + 8
+                                            Label {
+                                                id: clearBadgeLbl
+                                                anchors.centerIn: parent
+                                                text: (fgCleared && bgCleared) ? "BLANK" : (fgCleared ? "FG OFF" : "BG OFF")
+                                                font.pixelSize: 7
+                                                font.bold: true
+                                                color: "#fca5a5"
+                                            }
+                                        }
+                                        Label {
+                                            text: effLayoutName
+                                            font.pixelSize: 9
+                                            color: "#6a6c7a"
+                                            elide: Text.ElideRight
+                                        }
                                     }
-                                    Label {
-                                        text: monitorPreviewLoader.screenName.toUpperCase()
-                                        font.pixelSize: 9
-                                        font.bold: true
-                                        font.letterSpacing: 0.7
-                                        color: "#9a9ca8"
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                    }
-                                    Label {
-                                        text: monitorsLayout.previewData.layouts
-                                              ? (monitorsLayout.previewData.layouts[monitorPreviewLoader.screenName] || (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default"))
-                                              : (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default")
-                                        font.pixelSize: 9
-                                        color: "#6a6c7a"
-                                        elide: Text.ElideRight
+                                }
+
+                                // Subtle dark bezel wrapper so SlidePreview's square corners never clip the rounded outline
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.round((width - 6) * 9 / 16) + 6
+                                    bottomLeftRadius: 6
+                                    bottomRightRadius: 6
+                                    color: "#121318"
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        anchors.margins: 3
+                                        color: "#000000"
+                                        clip: true
+
+                                        SlidePreview {
+                                            anchors.fill: parent
+                                            layoutName: effLayoutName
+                                            sharedLayoutProps: slideGrid.getCachedLayoutProps(effLayoutName)
+                                            slideText: effState.slideText || ""
+                                            nextSlideText: effState.nextSlideText || ""
+                                            showBackground: true
+                                            globalBackgroundMedia: effState.globalBackgroundMedia || ""
+                                            foregroundMedia: effState.foregroundMedia || ""
+                                            clearForeground: fgCleared
+                                            clearBackground: bgCleared
+                                            quickEditEnabled: false
+                                        }
                                     }
                                 }
                             }
 
-                            // Subtle dark bezel wrapper so SlidePreview's square corners never clip the rounded outline
+                            // Top-layer rounded outline so corners stay 100% solid and uninterrupted
                             Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: Math.round((width - 6) * 9 / 16) + 6
-                                bottomLeftRadius: 6
-                                bottomRightRadius: 6
-                                color: "#121318"
-
-                                Rectangle {
-                                    anchors.fill: parent
-                                    anchors.margins: 3
-                                    color: "#000000"
-                                    clip: true
-
-                                    SlidePreview {
-                                        anchors.fill: parent
-                                        layoutName: monitorsLayout.previewData.layouts ? (monitorsLayout.previewData.layouts[monitorPreviewLoader.screenName] || (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default")) : (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default")
-                                        sharedLayoutProps: slideGrid.getCachedLayoutProps(layoutName)
-                                        slideText: monitorsLayout.previewData.slideText || ""
-                                        nextSlideText: monitorsLayout.previewData.nextSlideText || ""
-                                        showBackground: true
-                                        globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
-                                        foregroundMedia: monitorsLayout.previewData.foregroundMedia || ""
-                                        quickEditEnabled: false
-                                    }
-                                }
+                                anchors.fill: parent
+                                radius: 7
+                                color: "transparent"
+                                border.color: isLocked
+                                              ? Qt.rgba(0.96, 0.62, 0.04, 0.75)
+                                              : ((fgCleared || bgCleared)
+                                                 ? Qt.rgba(0.97, 0.44, 0.44, 0.60)
+                                                 : ((AppContext.displayEngine && AppContext.displayEngine.isRunning)
+                                                    ? Qt.rgba(0.13, 0.77, 0.37, 0.50)
+                                                    : "#2e2e38"))
+                                border.width: 1
+                                z: 10
                             }
                         }
 
-                        // Top-layer rounded outline so corners stay 100% solid and uninterrupted
+                        // Per-Display Output Controls Rail (Clear Foreground, Clear Background, Lock)
                         Rectangle {
-                            anchors.fill: parent
+                            id: monitorControlRail
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 32
+                            implicitHeight: railButtonsCol.implicitHeight + 8
                             radius: 7
-                            color: "transparent"
-                            border.color: (AppContext.displayEngine && AppContext.displayEngine.isRunning)
-                                          ? Qt.rgba(0.13, 0.77, 0.37, 0.50)
-                                          : "#2e2e38"
+                            color: "#1b1c22"
+                            border.color: "#2e2e38"
                             border.width: 1
-                            z: 10
+
+                            ColumnLayout {
+                                id: railButtonsCol
+                                anchors.centerIn: parent
+                                spacing: 4
+
+                                FohIconButton {
+                                    iconName: "clear-foreground"
+                                    iconSize: 14
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    destructive: true
+                                    checked: fgCleared
+                                    enabled: !isLocked
+                                    tooltipText: fgCleared
+                                                 ? ("Restore Foreground on " + monitorPreviewLoader.screenName)
+                                                 : ("Clear Foreground on " + monitorPreviewLoader.screenName)
+                                    onClicked: {
+                                        if (AppContext.displayEngine) {
+                                            AppContext.displayEngine.toggleScreenClearForeground(monitorPreviewLoader.screenName)
+                                        }
+                                    }
+                                }
+
+                                FohIconButton {
+                                    iconName: "clear-background"
+                                    iconSize: 14
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    destructive: true
+                                    checked: bgCleared
+                                    enabled: !isLocked
+                                    tooltipText: bgCleared
+                                                 ? ("Restore Background on " + monitorPreviewLoader.screenName)
+                                                 : ("Clear Background on " + monitorPreviewLoader.screenName)
+                                    onClicked: {
+                                        if (AppContext.displayEngine) {
+                                            AppContext.displayEngine.toggleScreenClearBackground(monitorPreviewLoader.screenName)
+                                        }
+                                    }
+                                }
+
+                                FohIconButton {
+                                    iconName: "lock"
+                                    iconSize: 14
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    checked: isLocked
+                                    tooltipText: isLocked
+                                                 ? ("Unlock " + monitorPreviewLoader.screenName + " Display")
+                                                 : ("Lock " + monitorPreviewLoader.screenName + " Display")
+                                    onClicked: {
+                                        if (AppContext.displayEngine) {
+                                            AppContext.displayEngine.toggleScreenLocked(monitorPreviewLoader.screenName)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

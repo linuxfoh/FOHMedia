@@ -54,6 +54,241 @@ QString DisplayEngine::currentNextSlideText() const {
     return m_deck[m_currentSlideIndex + 1].lines.join("\n");
 }
 
+QString DisplayEngine::currentForegroundImage() const {
+    if (m_deck.isEmpty() || m_currentSlideIndex < 0 || m_currentSlideIndex >= m_deck.size()) return QString();
+    return m_deck[m_currentSlideIndex].foregroundImage;
+}
+
+QString DisplayEngine::normalizeScreenKey(const QString& screenName) {
+    return screenName.trimmed().toLower();
+}
+
+QString DisplayEngine::resolveLayoutForScreen(const QString& screenName, const SlideData& slide) const {
+    QString layoutFile = slide.layouts.value(screenName);
+    if (layoutFile.isEmpty()) {
+        const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
+        layoutFile = resolveDefaultLayoutFile(screenName, isStage);
+    }
+    if (layoutFile.endsWith(QLatin1String(".fohl"))) {
+        layoutFile.chop(5);
+    }
+    return layoutFile;
+}
+
+bool DisplayEngine::isScreenForegroundCleared(const QString& screenName) const {
+    const auto it = m_screenControls.constFind(normalizeScreenKey(screenName));
+    if (it == m_screenControls.constEnd()) return false;
+    return it->locked ? it->frozenClearForeground : it->clearForeground;
+}
+
+bool DisplayEngine::isScreenBackgroundCleared(const QString& screenName) const {
+    const auto it = m_screenControls.constFind(normalizeScreenKey(screenName));
+    if (it == m_screenControls.constEnd()) return false;
+    return it->locked ? it->frozenClearBackground : it->clearBackground;
+}
+
+bool DisplayEngine::isScreenLocked(const QString& screenName) const {
+    const auto it = m_screenControls.constFind(normalizeScreenKey(screenName));
+    return it != m_screenControls.constEnd() && it->locked;
+}
+
+QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName) const {
+    QVariantMap out;
+    const QString key = normalizeScreenKey(screenName);
+    const auto it = m_screenControls.constFind(key);
+
+    if (it != m_screenControls.constEnd() && it->locked) {
+        out[QStringLiteral("layoutName")] = it->frozenLayoutName;
+        out[QStringLiteral("slideText")] = it->frozenSlideText;
+        out[QStringLiteral("nextSlideText")] = it->frozenNextSlideText;
+        out[QStringLiteral("foregroundMedia")] = it->frozenForegroundMedia;
+        out[QStringLiteral("globalBackgroundMedia")] = it->frozenGlobalBackgroundMedia;
+        out[QStringLiteral("clearForeground")] = it->frozenClearForeground;
+        out[QStringLiteral("clearBackground")] = it->frozenClearBackground;
+        out[QStringLiteral("locked")] = true;
+        return out;
+    }
+
+    SlideData currentSlide;
+    if (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size()) {
+        currentSlide = m_deck[m_currentSlideIndex];
+    }
+
+    out[QStringLiteral("layoutName")] = resolveLayoutForScreen(screenName, currentSlide);
+    out[QStringLiteral("slideText")] = currentSlideText();
+    out[QStringLiteral("nextSlideText")] = currentNextSlideText();
+    out[QStringLiteral("foregroundMedia")] = currentSlide.foregroundImage;
+    out[QStringLiteral("globalBackgroundMedia")] = m_globalBackgroundMedia;
+    out[QStringLiteral("clearForeground")] = (it != m_screenControls.constEnd()) ? it->clearForeground : false;
+    out[QStringLiteral("clearBackground")] = (it != m_screenControls.constEnd()) ? it->clearBackground : false;
+    out[QStringLiteral("locked")] = false;
+    return out;
+}
+
+bool DisplayEngine::setScreenClearForeground(const QString& screenName, bool cleared) {
+    const QString key = normalizeScreenKey(screenName);
+    if (key.isEmpty()) return false;
+
+    ScreenControlState& st = m_screenControls[key];
+    if (st.locked) {
+        return false; // Blocked while locked
+    }
+    if (st.clearForeground == cleared) {
+        return true;
+    }
+    st.clearForeground = cleared;
+    m_screenControlsRevision++;
+    applySingleScreenUpdate(screenName);
+    emit screenControlStateChanged(screenName);
+    emit screenControlsRevisionChanged();
+    return true;
+}
+
+bool DisplayEngine::setScreenClearBackground(const QString& screenName, bool cleared) {
+    const QString key = normalizeScreenKey(screenName);
+    if (key.isEmpty()) return false;
+
+    ScreenControlState& st = m_screenControls[key];
+    if (st.locked) {
+        return false; // Blocked while locked
+    }
+    if (st.clearBackground == cleared) {
+        return true;
+    }
+    st.clearBackground = cleared;
+    m_screenControlsRevision++;
+    applySingleScreenUpdate(screenName);
+    emit screenControlStateChanged(screenName);
+    emit screenControlsRevisionChanged();
+    return true;
+}
+
+void DisplayEngine::setScreenLocked(const QString& screenName, bool locked) {
+    const QString key = normalizeScreenKey(screenName);
+    if (key.isEmpty()) return;
+
+    ScreenControlState& st = m_screenControls[key];
+    if (st.locked == locked) {
+        return;
+    }
+
+    if (locked) {
+        // Capture exact visual state at the moment of locking
+        SlideData currentSlide;
+        if (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size()) {
+            currentSlide = m_deck[m_currentSlideIndex];
+        }
+        st.frozenLayoutName = resolveLayoutForScreen(screenName, currentSlide);
+        st.frozenSlideText = currentSlideText();
+        st.frozenNextSlideText = currentNextSlideText();
+        st.frozenForegroundMedia = currentSlide.foregroundImage;
+        st.frozenGlobalBackgroundMedia = m_globalBackgroundMedia;
+        st.frozenSlideIndex = m_currentSlideIndex;
+        st.frozenClearForeground = st.clearForeground;
+        st.frozenClearBackground = st.clearBackground;
+        st.locked = true;
+    } else {
+        // Unlocking resets pre-lock clear flags and immediately catches up to the live slide
+        st.locked = false;
+        st.clearForeground = false;
+        st.clearBackground = false;
+        st.frozenClearForeground = false;
+        st.frozenClearBackground = false;
+        applySingleScreenUpdate(screenName);
+    }
+
+    m_screenControlsRevision++;
+    emit screenControlStateChanged(screenName);
+    emit screenControlsRevisionChanged();
+}
+
+bool DisplayEngine::toggleScreenClearForeground(const QString& screenName) {
+    return setScreenClearForeground(screenName, !isScreenForegroundCleared(screenName));
+}
+
+bool DisplayEngine::toggleScreenClearBackground(const QString& screenName) {
+    return setScreenClearBackground(screenName, !isScreenBackgroundCleared(screenName));
+}
+
+void DisplayEngine::toggleScreenLocked(const QString& screenName) {
+    setScreenLocked(screenName, !isScreenLocked(screenName));
+}
+
+void DisplayEngine::setAllScreensClear(bool clearForeground, bool clearBackground) {
+    QStringList names;
+    if (m_screenModel) {
+        names = m_screenModel->getScreenNames();
+    } else {
+        names << QStringLiteral("Audience") << QStringLiteral("Stage");
+    }
+    for (const QString& name : names) {
+        if (isScreenLocked(name)) continue;
+        setScreenClearForeground(name, clearForeground);
+        setScreenClearBackground(name, clearBackground);
+    }
+}
+
+void DisplayEngine::restoreAllScreens() {
+    setAllScreensClear(false, false);
+}
+
+void DisplayEngine::setAllScreensLocked(bool locked) {
+    QStringList names;
+    if (m_screenModel) {
+        names = m_screenModel->getScreenNames();
+    } else {
+        names << QStringLiteral("Audience") << QStringLiteral("Stage");
+    }
+    for (const QString& name : names) {
+        setScreenLocked(name, locked);
+    }
+}
+
+void DisplayEngine::resetUnlockedScreenClears() {
+    QStringList changedKeys;
+    for (auto it = m_screenControls.begin(); it != m_screenControls.end(); ++it) {
+        if (!it->locked && (it->clearForeground || it->clearBackground)) {
+            it->clearForeground = false;
+            it->clearBackground = false;
+            changedKeys.append(it.key());
+        }
+    }
+    if (!changedKeys.isEmpty()) {
+        m_screenControlsRevision++;
+        for (const QString& key : changedKeys) {
+            // Find canonical screen name if available
+            QString canonical = key;
+            if (m_screenModel) {
+                for (const QString& sName : m_screenModel->getScreenNames()) {
+                    if (normalizeScreenKey(sName) == key) {
+                        canonical = sName;
+                        break;
+                    }
+                }
+            }
+            emit screenControlStateChanged(canonical);
+        }
+        emit screenControlsRevisionChanged();
+    }
+}
+
+void DisplayEngine::resetAllScreenControls() {
+    if (m_screenControls.isEmpty()) return;
+    bool anyActive = false;
+    for (const auto& st : std::as_const(m_screenControls)) {
+        if (st.clearForeground || st.clearBackground || st.locked) {
+            anyActive = true;
+            break;
+        }
+    }
+    m_screenControls.clear();
+    if (anyActive) {
+        m_screenControlsRevision++;
+        emit screenControlStateChanged(QString());
+        emit screenControlsRevisionChanged();
+    }
+}
+
 QString DisplayEngine::currentComponentGroupName() const {
     if (m_deck.isEmpty() || m_currentSlideIndex >= m_deck.size()) return "";
     return m_deck[m_currentSlideIndex].componentName;
@@ -332,6 +567,7 @@ void DisplayEngine::setSlidesContent(const QList<SlideData>& slides)
 {
     m_deck = slides;
     m_currentSlideIndex = 0;
+    resetUnlockedScreenClears();
     rebuildMinimapTypes();
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
@@ -343,6 +579,7 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
     if (slides.isEmpty()) {
         m_deck = slides;
         m_currentSlideIndex = 0;
+        resetUnlockedScreenClears();
         rebuildMinimapTypes();
         updateQmlContext();
         emit slideIndexChanged(m_currentSlideIndex);
@@ -353,6 +590,7 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
     if (newSlideIndex >= 0) {
         m_deck = slides;
         m_currentSlideIndex = qBound(0, newSlideIndex, static_cast<int>(m_deck.size()) - 1);
+        resetUnlockedScreenClears();
         rebuildMinimapTypes();
         updateQmlContext();
         emit slideIndexChanged(m_currentSlideIndex);
@@ -446,6 +684,7 @@ void DisplayEngine::advanceSlides(int count) {
     }
 
     m_currentSlideIndex = newIndex;
+    resetUnlockedScreenClears();
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -462,6 +701,7 @@ void DisplayEngine::retreatSlides(int count) {
     } else {
         m_currentSlideIndex -= count;
     }
+    resetUnlockedScreenClears();
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -471,6 +711,7 @@ void DisplayEngine::jumpToSlide(size_t index) {
     if (m_deck.isEmpty() || static_cast<qsizetype>(index) >= m_deck.size()) return;
 
     m_currentSlideIndex = static_cast<int>(index);
+    resetUnlockedScreenClears();
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -511,6 +752,31 @@ void DisplayEngine::onLayoutSaved(const QString& layoutName) {
     }
 }
 
+QJsonObject DisplayEngine::buildChromecastStateJsonForScreen(const QString& screenName, const QJsonObject& baseState) const {
+    const auto it = m_screenControls.constFind(normalizeScreenKey(screenName));
+    if (it == m_screenControls.constEnd() || (!it->clearForeground && !it->clearBackground && !it->locked)) {
+        return baseState;
+    }
+
+    QJsonObject state = baseState;
+    const bool effClearFg = it->locked ? it->frozenClearForeground : it->clearForeground;
+    const bool effClearBg = it->locked ? it->frozenClearBackground : it->clearBackground;
+
+    if (it->locked) {
+        state[QStringLiteral("slideText")] = effClearFg ? QString() : it->frozenSlideText;
+        state[QStringLiteral("nextSlideText")] = effClearFg ? QString() : it->frozenNextSlideText;
+        state[QStringLiteral("foregroundImage")] = effClearFg ? QString() : it->frozenForegroundMedia;
+    } else if (effClearFg) {
+        state[QStringLiteral("slideText")] = QString();
+        state[QStringLiteral("nextSlideText")] = QString();
+        state[QStringLiteral("foregroundImage")] = QString();
+    }
+
+    state[QStringLiteral("clearForeground")] = effClearFg;
+    state[QStringLiteral("clearBackground")] = effClearBg;
+    return state;
+}
+
 void DisplayEngine::pushChromecastState() {
     if (!m_running) return;
     bool hasAny = !m_activeWebScreens.isEmpty() && m_webStageServer != nullptr;
@@ -524,20 +790,39 @@ void DisplayEngine::pushChromecastState() {
     }
     if (!hasAny) return;
 
-    // Serialize the live state JSON EXACTLY ONCE and share bytes across all Chromecasts & Web viewers
-    const QByteArray stateUtf8 = StageProtocol::serializeCompactJson(buildChromecastStateJson());
+    // Serialize the base live state JSON ONCE for all default unlocked screens;
+    // only build per-screen overrides for screens with clear/lock active.
+    const QJsonObject baseStateObj = buildChromecastStateJson();
+    const QByteArray baseStateUtf8 = StageProtocol::serializeCompactJson(baseStateObj);
     const QString currentForegroundImage =
         (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < static_cast<int>(m_deck.size()))
             ? m_deck[m_currentSlideIndex].foregroundImage
             : QString();
+
     for (const auto& item : m_screenViews) {
-        if (item.chromecastOutput) {
-            item.chromecastOutput->updateState(stateUtf8, currentForegroundImage);
+        if (!item.chromecastOutput) continue;
+        const auto ctrlIt = m_screenControls.constFind(normalizeScreenKey(item.screenName));
+        const bool hasOverride = ctrlIt != m_screenControls.constEnd() &&
+                                 (ctrlIt->clearForeground || ctrlIt->clearBackground || ctrlIt->locked);
+        if (!hasOverride) {
+            item.chromecastOutput->updateState(baseStateUtf8, currentForegroundImage);
+        } else {
+            const QJsonObject screenObj = buildChromecastStateJsonForScreen(item.screenName, baseStateObj);
+            const QString effFg = screenObj.value(QStringLiteral("foregroundImage")).toString();
+            item.chromecastOutput->updateState(StageProtocol::serializeCompactJson(screenObj), effFg);
         }
     }
     if (m_webStageServer) {
         for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
-            m_webStageServer->updateScreenState(it.key(), stateUtf8);
+            const auto ctrlIt = m_screenControls.constFind(normalizeScreenKey(it.key()));
+            const bool hasOverride = ctrlIt != m_screenControls.constEnd() &&
+                                     (ctrlIt->clearForeground || ctrlIt->clearBackground || ctrlIt->locked);
+            if (!hasOverride) {
+                m_webStageServer->updateScreenState(it.key(), baseStateUtf8);
+            } else {
+                const QJsonObject screenObj = buildChromecastStateJsonForScreen(it.key(), baseStateObj);
+                m_webStageServer->updateScreenState(it.key(), StageProtocol::serializeCompactJson(screenObj));
+            }
         }
     }
 }
@@ -657,7 +942,8 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
 
     // Build & serialize live state JSON ONCE and deduplicate layout disk reads + JSON encoding
     // across all Chromecasts and Web/Tablet viewers sharing the same layout.
-    const QByteArray stateUtf8 = StageProtocol::serializeCompactJson(buildChromecastStateJson());
+    const QJsonObject baseStateObj = buildChromecastStateJson();
+    const QByteArray stateUtf8 = StageProtocol::serializeCompactJson(baseStateObj);
     QHash<QString, StageProtocol::LayoutPayload> builtLayouts;
     auto getOrBuildLayout = [&](const QString& layoutName) -> const StageProtocol::LayoutPayload& {
         const QString key = layoutName.toLower();
@@ -691,12 +977,21 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
 
     for (const auto& item : m_screenViews) {
         if (!item.chromecastOutput) continue;
+        if (isScreenLocked(item.screenName)) continue; // Frozen: keep current layout & slide untouched
 
         const QString targetLayout = resolveLayoutForChromecastScreen(item.screenName, currentSlide);
         if (forceLayoutRefresh || item.chromecastOutput->currentLayoutName() != targetLayout) {
             item.chromecastOutput->updateLayout(getOrBuildLayout(targetLayout));
         }
-        item.chromecastOutput->updateState(stateUtf8, currentSlide.foregroundImage);
+        const auto ctrlIt = m_screenControls.constFind(normalizeScreenKey(item.screenName));
+        const bool hasClear = ctrlIt != m_screenControls.constEnd() && (ctrlIt->clearForeground || ctrlIt->clearBackground);
+        if (!hasClear) {
+            item.chromecastOutput->updateState(stateUtf8, currentSlide.foregroundImage);
+        } else {
+            const QJsonObject screenObj = buildChromecastStateJsonForScreen(item.screenName, baseStateObj);
+            const QString effFg = screenObj.value(QStringLiteral("foregroundImage")).toString();
+            item.chromecastOutput->updateState(StageProtocol::serializeCompactJson(screenObj), effFg);
+        }
 
         QStringList prefetchIds;
         QSet<QString> seenPrefetch;
@@ -725,12 +1020,20 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
 
     if (hasAnyWeb) {
         for (auto it = m_activeWebScreens.begin(); it != m_activeWebScreens.end(); ++it) {
+            if (isScreenLocked(it.key())) continue; // Frozen: keep current layout & slide untouched
             const QString targetLayout = resolveLayoutForChromecastScreen(it.key(), currentSlide);
             if (forceLayoutRefresh || it.value() != targetLayout) {
                 m_webStageServer->updateScreenLayout(it.key(), getOrBuildLayout(targetLayout));
                 it.value() = targetLayout;
             }
-            m_webStageServer->updateScreenState(it.key(), stateUtf8);
+            const auto ctrlIt = m_screenControls.constFind(normalizeScreenKey(it.key()));
+            const bool hasClear = ctrlIt != m_screenControls.constEnd() && (ctrlIt->clearForeground || ctrlIt->clearBackground);
+            if (!hasClear) {
+                m_webStageServer->updateScreenState(it.key(), stateUtf8);
+            } else {
+                const QJsonObject screenObj = buildChromecastStateJsonForScreen(it.key(), baseStateObj);
+                m_webStageServer->updateScreenState(it.key(), StageProtocol::serializeCompactJson(screenObj));
+            }
         }
     }
 }
@@ -986,10 +1289,80 @@ void DisplayEngine::stop() {
     if (m_webStageServer) {
         m_webStageServer->clearLiveScreens();
     }
+    resetAllScreenControls();
 
     if (wasRunning) {
         emit stopped();
         emit isRunningChanged();
+    }
+}
+
+void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
+    if (!m_running) return;
+    const QString targetKey = normalizeScreenKey(screenName);
+    if (isScreenLocked(screenName)) return;
+
+    SlideData currentSlide;
+    QString nextSlideLines;
+    if (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < static_cast<int>(m_deck.size())) {
+        currentSlide = m_deck[m_currentSlideIndex];
+    }
+    if (!m_deck.isEmpty() && m_currentSlideIndex + 1 < static_cast<int>(m_deck.size())) {
+        nextSlideLines = m_deck[m_currentSlideIndex + 1].lines.join("\n");
+    }
+
+    const int slideIdx = m_currentSlideIndex;
+    const QString slideText = currentSlide.lines.join("\n");
+    const bool clearFg = isScreenForegroundCleared(screenName);
+    const bool clearBg = isScreenBackgroundCleared(screenName);
+
+    for (const auto& item : m_screenViews) {
+        if (normalizeScreenKey(item.screenName) != targetKey) continue;
+
+        if (QQuickItem* root = item.rootObject()) {
+            const QString layout = resolveLayoutForScreen(item.screenName, currentSlide);
+            root->setProperty("layoutName", layout);
+            root->setProperty("slideText", slideText);
+            root->setProperty("nextSlideText", nextSlideLines);
+            root->setProperty("transitionType", m_transitionType);
+            root->setProperty("transitionDurationMs", m_transitionDurationMs);
+            root->setProperty("globalBackgroundMedia", m_globalBackgroundMedia);
+            root->setProperty("foregroundMedia", currentSlide.foregroundImage);
+            root->setProperty("clearForeground", clearFg);
+            root->setProperty("clearBackground", clearBg);
+            root->setProperty("currentSlideIndex", slideIdx);
+            QMetaObject::invokeMethod(root, "checkTransition", Qt::DirectConnection);
+            if (item.virtualOutput) {
+                item.virtualOutput->renderNextFrame();
+            }
+        }
+
+        if (item.chromecastOutput) {
+            const QString targetLayout = resolveLayoutForChromecastScreen(item.screenName, currentSlide);
+            if (item.chromecastOutput->currentLayoutName() != targetLayout) {
+                const bool isDisabled = (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+                item.chromecastOutput->updateLayout(StageProtocol::buildLayoutPayload(loadSlideLayout(targetLayout), targetLayout, isDisabled));
+            }
+            const QJsonObject baseStateObj = buildChromecastStateJson();
+            const QJsonObject screenObj = buildChromecastStateJsonForScreen(item.screenName, baseStateObj);
+            const QString effFg = screenObj.value(QStringLiteral("foregroundImage")).toString();
+            item.chromecastOutput->updateState(StageProtocol::serializeCompactJson(screenObj), effFg);
+        }
+    }
+
+    if (m_webStageServer) {
+        for (auto it = m_activeWebScreens.begin(); it != m_activeWebScreens.end(); ++it) {
+            if (normalizeScreenKey(it.key()) != targetKey) continue;
+            const QString targetLayout = resolveLayoutForChromecastScreen(it.key(), currentSlide);
+            if (it.value() != targetLayout) {
+                const bool isDisabled = (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+                m_webStageServer->updateScreenLayout(it.key(), StageProtocol::buildLayoutPayload(loadSlideLayout(targetLayout), targetLayout, isDisabled));
+                it.value() = targetLayout;
+            }
+            const QJsonObject baseStateObj = buildChromecastStateJson();
+            const QJsonObject screenObj = buildChromecastStateJsonForScreen(it.key(), baseStateObj);
+            m_webStageServer->updateScreenState(it.key(), StageProtocol::serializeCompactJson(screenObj));
+        }
     }
 }
 
@@ -1019,6 +1392,7 @@ void DisplayEngine::applyAudienceUpdate() {
         const QString& sName = item.screenName;
         bool isStage = (sName.compare("Stage", Qt::CaseInsensitive) == 0);
         if (isStage) continue; // Stage is updated immediately in updateQmlContext
+        if (isScreenLocked(sName)) continue; // Frozen display ignores updates
 
         QString layoutFile = currentSlide.layouts.value(sName);
         if (layoutFile.isEmpty()) {
@@ -1036,6 +1410,8 @@ void DisplayEngine::applyAudienceUpdate() {
         root->setProperty("transitionDurationMs", transDur);
         root->setProperty("globalBackgroundMedia", bgMedia);
         root->setProperty("foregroundMedia", currentSlide.foregroundImage);
+        root->setProperty("clearForeground", isScreenForegroundCleared(sName));
+        root->setProperty("clearBackground", isScreenBackgroundCleared(sName));
         root->setProperty("currentSlideIndex", slideIdx);
         QMetaObject::invokeMethod(root, "checkTransition", Qt::DirectConnection);
 
@@ -1074,6 +1450,7 @@ void DisplayEngine::updateQmlContext(bool immediate) {
         if (!root) continue;
 
         const QString& sName = item.screenName;
+        if (isScreenLocked(sName)) continue; // Frozen display ignores updates
         bool isStage = (sName.compare("Stage", Qt::CaseInsensitive) == 0);
 
         if (isStage || immediate || m_audienceDelayMs <= 0) {
@@ -1092,6 +1469,8 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             root->setProperty("transitionDurationMs", transDur);
             root->setProperty("globalBackgroundMedia", bgMedia);
             root->setProperty("foregroundMedia", currentSlide.foregroundImage);
+            root->setProperty("clearForeground", isScreenForegroundCleared(sName));
+            root->setProperty("clearBackground", isScreenBackgroundCleared(sName));
             root->setProperty("currentSlideIndex", slideIdx);
             QMetaObject::invokeMethod(root, "checkTransition", Qt::DirectConnection);
 
@@ -1110,16 +1489,23 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             QQuickItem* root = item.rootObject();
             if (!root) continue;
             if (item.screenName.compare("Stage", Qt::CaseInsensitive) == 0) continue;
+            if (isScreenLocked(item.screenName)) continue;
             QString curText = root->property("displayedSlideText").toString();
             QString curLayout = root->property("displayedLayoutName").toString();
             QString curBgMedia = root->property("globalBackgroundMedia").toString();
             QString curFgMedia = root->property("displayedForegroundMedia").toString();
-            QString newText = currentSlide.lines.join("\n");
+            bool curClearFg = root->property("clearForeground").toBool();
+            bool curClearBg = root->property("clearBackground").toBool();
+            bool wantClearFg = isScreenForegroundCleared(item.screenName);
+            bool wantClearBg = isScreenBackgroundCleared(item.screenName);
+            QString newText = wantClearFg ? QString() : currentSlide.lines.join("\n");
+            QString newFgMedia = wantClearFg ? QString() : currentSlide.foregroundImage;
             QString layoutFile = currentSlide.layouts.value(item.screenName);
             if (layoutFile.isEmpty()) layoutFile = "Default.fohl";
             if (layoutFile.endsWith(".fohl")) layoutFile.chop(5);
             if (curText != newText || curLayout != layoutFile ||
-                curBgMedia != bgMedia || curFgMedia != currentSlide.foregroundImage) {
+                curBgMedia != bgMedia || curFgMedia != newFgMedia ||
+                curClearFg != wantClearFg || curClearBg != wantClearBg) {
                 audienceAlreadyMatches = false;
                 break;
             }

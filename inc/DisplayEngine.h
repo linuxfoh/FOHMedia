@@ -61,10 +61,26 @@ class DisplayEngine : public QObject {
     Q_PROPERTY(QString transitionType READ transitionType WRITE setTransitionType NOTIFY transitionTypeChanged)
     Q_PROPERTY(int transitionDurationMs READ transitionDurationMs WRITE setTransitionDurationMs NOTIFY transitionDurationMsChanged)
     Q_PROPERTY(QString globalBackgroundMedia READ globalBackgroundMedia WRITE setGlobalBackgroundMedia NOTIFY globalBackgroundMediaChanged)
+    Q_PROPERTY(int screenControlsRevision READ screenControlsRevision NOTIFY screenControlsRevisionChanged)
 
 public:
     enum class TransitionType { Cut, Dissolve, Fade, SlideLeft, SlideRight, SlideUp, SlideDown };
     Q_ENUM(TransitionType)
+
+    struct ScreenControlState {
+        bool clearForeground = false;
+        bool clearBackground = false;
+        bool locked = false;
+
+        QString frozenLayoutName;
+        QString frozenSlideText;
+        QString frozenNextSlideText;
+        QString frozenForegroundMedia;
+        QString frozenGlobalBackgroundMedia;
+        int frozenSlideIndex = -1;
+        bool frozenClearForeground = false;
+        bool frozenClearBackground = false;
+    };
 
     explicit DisplayEngine(const DisplayOptions& opts, QObject* parent = nullptr);
     ~DisplayEngine() override;
@@ -105,6 +121,22 @@ public:
 
     QString globalBackgroundMedia() const { return m_globalBackgroundMedia; }
     void setGlobalBackgroundMedia(const QString& media, bool updateContext = true);
+
+    int screenControlsRevision() const { return m_screenControlsRevision; }
+    Q_INVOKABLE bool isScreenForegroundCleared(const QString& screenName) const;
+    Q_INVOKABLE bool isScreenBackgroundCleared(const QString& screenName) const;
+    Q_INVOKABLE bool isScreenLocked(const QString& screenName) const;
+    Q_INVOKABLE QVariantMap screenEffectivePreviewState(const QString& screenName) const;
+    Q_INVOKABLE bool setScreenClearForeground(const QString& screenName, bool cleared);
+    Q_INVOKABLE bool setScreenClearBackground(const QString& screenName, bool cleared);
+    Q_INVOKABLE void setScreenLocked(const QString& screenName, bool locked);
+    Q_INVOKABLE bool toggleScreenClearForeground(const QString& screenName);
+    Q_INVOKABLE bool toggleScreenClearBackground(const QString& screenName);
+    Q_INVOKABLE void toggleScreenLocked(const QString& screenName);
+    Q_INVOKABLE void setAllScreensClear(bool clearForeground, bool clearBackground);
+    Q_INVOKABLE void restoreAllScreens();
+    Q_INVOKABLE void setAllScreensLocked(bool locked);
+    QString currentForegroundImage() const;
 
     void setQmlEngine(QQmlEngine* engine) { m_qmlEngine = engine; }
     void setScreenModel(ScreenModel* model) { m_screenModel = model; }
@@ -172,6 +204,8 @@ signals:
     void globalBackgroundMediaChanged();
     void audienceDelayMsChanged();
     void hidePointerChanged();
+    void screenControlsRevisionChanged();
+    void screenControlStateChanged(const QString& screenName);
     void advanceSlideRequested();
     void retreatSlideRequested();
 
@@ -195,6 +229,12 @@ private:
 
     void updateQmlContext(bool immediate = false);
     void applyAudienceUpdate();
+    void applySingleScreenUpdate(const QString& screenName);
+    void resetUnlockedScreenClears();
+    void resetAllScreenControls();
+    QString resolveLayoutForScreen(const QString& screenName, const SlideData& slide) const;
+    QJsonObject buildChromecastStateJsonForScreen(const QString& screenName, const QJsonObject& baseState) const;
+    static QString normalizeScreenKey(const QString& screenName);
     void syncTransitionPropertiesToViews();
     void rebuildMinimapTypes();
     QString resolveDefaultLayoutFile(const QString& screenName, bool defaultToStage) const;
@@ -228,6 +268,8 @@ private:
 
     QList<ScreenViewInfo> m_screenViews;
     QHash<QString, QString> m_activeWebScreens; // screenName -> current layoutName
+    QHash<QString, ScreenControlState> m_screenControls; // normalized screenName -> per-screen override
+    int m_screenControlsRevision = 0;
     QQmlEngine* m_qmlEngine = nullptr;
     ScreenModel* m_screenModel = nullptr;
     ChromecastManager* m_chromecastManager = nullptr;
