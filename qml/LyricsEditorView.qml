@@ -14,7 +14,6 @@ Item {
 
     property string libraryFilter: AppContext.lyricsModel ? AppContext.lyricsModel.libraryTypeFilter : "all" // "all" | "lyrics" | "images"
     property string editorMode: "lyrics" // "lyrics" | "images"
-    property string previewScreen: "Audience"
     property int replaceSlideIndex: -1
     readonly property bool capturesNavigationKeys: libraryList.activeFocus
 
@@ -27,7 +26,6 @@ Item {
     readonly property bool hasOpenDialog:
         slideMediaPickerDialog.visible ||
         newImageDeckDialog.visible ||
-        deleteMappingDialog.visible ||
         newArrangementDialog.visible ||
         cloneArrangementDialog.visible ||
         renameArrangementDialog.visible ||
@@ -55,7 +53,6 @@ Item {
 
     Component.onCompleted: {
         AppContext.lyricsModel.refreshLibrary()
-        AppContext.lyricsModel.notifyAvailableLayoutsChanged()
         AppContext.lyricsModel.reloadCurrentDeck()
         root.editorMode = AppContext.lyricsModel.isCurrentDeckImageDeck ? "images" : "lyrics"
         _completedInit = true
@@ -63,7 +60,6 @@ Item {
     onVisibleChanged: {
         if (visible && _completedInit) {
             AppContext.lyricsModel.refreshLibrary()
-            AppContext.lyricsModel.notifyAvailableLayoutsChanged()
             if (searchField.text !== AppContext.lyricsModel.librarySearchQuery) {
                 searchField.text = AppContext.lyricsModel.librarySearchQuery
             }
@@ -229,78 +225,12 @@ Item {
         }
     }
 
-    FohDialog {
-        id: deleteMappingDialog
-        title: "Remove Screen Layout"
-        subtitle: "This screen will no longer use a custom layout override"
-        iconName: "trash"
-        destructive: true
-        acceptText: "Remove"
-        rejectText: "Cancel"
-        width: 420
-        property string screenName: ""
-
-        contentItem: ColumnLayout {
-            spacing: 10
-
-            Label {
-                Layout.fillWidth: true
-                text: "Remove the layout mapping for this display?"
-                wrapMode: Text.WordWrap
-                font.pixelSize: 13
-                color: "#d8dae4"
-                lineHeight: 1.4
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: rmMapScreenLbl.implicitHeight + 16
-                radius: 6
-                color: "#15151a"
-                border.width: 1
-                border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
-
-                Label {
-                    id: rmMapScreenLbl
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    text: deleteMappingDialog.screenName
-                    textFormat: Text.PlainText
-                    font.pixelSize: 13
-                    font.bold: true
-                    color: "#f2f3f8"
-                    elide: Text.ElideRight
-                }
-            }
-        }
-
-        onAccepted: {
-            AppContext.lyricsModel.removeScreenLayoutMapping(deleteMappingDialog.screenName)
-        }
-    }
-
     Connections {
         target: AppContext.lyricsModel
         function onRawLyricsTextChanged() {
             rawLyricsSyncTimer.stop()
             if (lyricsEditor.text !== AppContext.lyricsModel.rawLyricsText) {
                 lyricsEditor.text = AppContext.lyricsModel.rawLyricsText
-            }
-        }
-        function onScreenLayoutMappingsChanged() {
-            let mappings = AppContext.lyricsModel.screenLayoutMappings
-            if (!mappings || mappings.length === 0) return
-            let found = false
-            for (let i = 0; i < mappings.length; i++) {
-                if (mappings[i].screenName === root.previewScreen) {
-                    found = true
-                    break
-                }
-            }
-            if (!found) {
-                root.previewScreen = mappings[0].screenName
             }
         }
     }
@@ -1407,7 +1337,7 @@ Item {
                     }
                 }
 
-                // ── 2. DISPLAY LAYOUTS & BACKGROUND CARD (Collapsible) ───────
+                // ── 2. BACKGROUND MEDIA CARD (Collapsible) ──────────────────
                 Rectangle {
                     id: layoutsCard
                     Layout.fillWidth: true
@@ -1417,11 +1347,6 @@ Item {
                     border.color: "#303038"
                     border.width: 1
 
-                    readonly property var unmappedScreens: {
-                        let currentMappings = AppContext.lyricsModel.screenLayoutMappings.map(m => m.screenName)
-                        let allScreens = AppContext.screenModel.getScreenNames()
-                        return allScreens.filter(s => currentMappings.indexOf(s) === -1)
-                    }
                     readonly property string bgVideoPath: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
 
                     ColumnLayout {
@@ -1445,7 +1370,7 @@ Item {
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: 12
-                                anchors.rightMargin: 8
+                                anchors.rightMargin: 12
                                 spacing: 7
 
                                 Label {
@@ -1454,7 +1379,7 @@ Item {
                                     font.pixelSize: 11
                                 }
                                 Label {
-                                    text: "DISPLAY LAYOUTS & MEDIA"
+                                    text: "BACKGROUND MEDIA"
                                     font.pixelSize: 10
                                     font.bold: true
                                     font.letterSpacing: 0.9
@@ -1462,79 +1387,21 @@ Item {
                                     Layout.fillWidth: true
                                 }
 
-                                // Sleek chip button to add unmapped screen layout
-                                AbstractButton {
-                                    id: addLayoutChipBtn
-                                    visible: middlePane.layoutsExpanded
-                                    enabled: layoutsCard.unmappedScreens.length > 0
-                                    focusPolicy: Qt.NoFocus
-                                    padding: 0
-                                    implicitHeight: 24
-                                    implicitWidth: addLayRow.implicitWidth + 14
-                                    opacity: enabled ? 1.0 : 0.4
-                                    onClicked: addScreenLayoutMenu.open()
-
-                                    background: Rectangle {
-                                        radius: 5
-                                        color: addLayoutChipBtn.hovered ? "#2e2e38" : "#18181d"
-                                        border.color: addLayoutChipBtn.hovered ? palette.highlight : "#32323c"
-                                        border.width: 1
-                                        Behavior on border.color { ColorAnimation { duration: 100 } }
-                                    }
-                                    contentItem: Item {
-                                        RowLayout {
-                                            id: addLayRow
-                                            anchors.centerIn: parent
-                                            spacing: 5
-                                            Image {
-                                                source: "qrc:/fohmedia/icons/display-plus.svg"
-                                                sourceSize: Qt.size(13, 13)
-                                                width: 13; height: 13
-                                            }
-                                            Label {
-                                                text: "Add Display"
-                                                font.pixelSize: 11
-                                                color: "#d8dae4"
-                                            }
-                                        }
-                                    }
-                                    FohToolTip {
-                                        visible: parent.hovered
-                                        text: layoutsCard.unmappedScreens.length > 0
-                                              ? "Map an additional display layout to this deck"
-                                              : "All configured displays are already mapped"
-                                    }
-
-                                    Menu {
-                                        id: addScreenLayoutMenu
-                                        y: parent.height + 2
-
-                                        Instantiator {
-                                            model: layoutsCard.unmappedScreens
-                                            onObjectAdded: function(index, object) { addScreenLayoutMenu.insertItem(index, object) }
-                                            onObjectRemoved: function(index, object) { addScreenLayoutMenu.removeItem(object) }
-                                            delegate: MenuItem {
-                                                text: modelData
-                                                onTriggered: {
-                                                    AppContext.lyricsModel.addScreenLayoutMapping(modelData, "Default.fohl")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
                                 Label {
                                     visible: !middlePane.layoutsExpanded
                                     font.pixelSize: 11
                                     color: "#767886"
-                                    text: AppContext.lyricsModel.screenLayoutMappings.length + " displays" + (layoutsCard.bgVideoPath !== "" ? " · BG Video" : "")
+                                    text: layoutsCard.bgVideoPath !== ""
+                                          ? layoutsCard.bgVideoPath.split('/').pop()
+                                          : "None"
+                                    elide: Text.ElideMiddle
+                                    Layout.maximumWidth: 160
                                 }
                             }
 
                             MouseArea {
                                 id: layoutsHeaderHover
                                 anchors.fill: parent
-                                anchors.rightMargin: middlePane.layoutsExpanded ? (addLayoutChipBtn.implicitWidth + 14) : 0
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: middlePane.layoutsExpanded = !middlePane.layoutsExpanded
@@ -1553,76 +1420,6 @@ Item {
                             Layout.margins: 11
                             spacing: 8
                             visible: middlePane.layoutsExpanded
-
-                            Repeater {
-                                model: AppContext.lyricsModel.screenLayoutMappings
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    Image {
-                                        source: "qrc:/fohmedia/icons/monitor.svg"
-                                        sourceSize: Qt.size(14, 14)
-                                        width: 14; height: 14
-                                        opacity: 0.65
-                                    }
-
-                                    Label {
-                                        text: modelData.screenName
-                                        font.pixelSize: 12
-                                        font.bold: true
-                                        color: "#d4d6e0"
-                                        Layout.preferredWidth: 82
-                                        elide: Text.ElideRight
-                                    }
-
-                                    ComboBox {
-                                        id: layoutCombo
-                                        Layout.fillWidth: true
-                                        model: AppContext.lyricsModel.availableLayouts
-                                        onActivated: function(idx) {
-                                            let chosen = textAt(idx)
-                                            if (chosen !== "") {
-                                                AppContext.lyricsModel.setScreenLayoutMapping(modelData.screenName, chosen)
-                                            }
-                                        }
-                                    }
-                                    Binding {
-                                        target: layoutCombo
-                                        property: "currentIndex"
-                                        value: {
-                                            let list = AppContext.lyricsModel.availableLayouts
-                                            if (!list || list.length === 0) return -1
-                                            let target = (modelData.layoutFile || "").replace(/\.fohl$/i, "")
-                                            let idx = list.indexOf(target)
-                                            if (idx >= 0) return idx
-                                            return list.indexOf(modelData.layoutFile || "")
-                                        }
-                                    }
-
-                                    FohIconButton {
-                                        iconName: "trash"
-                                        iconSize: 14
-                                        implicitWidth: 28
-                                        implicitHeight: 28
-                                        destructive: true
-                                        visible: modelData.screenName !== "Audience" && modelData.screenName !== "Stage"
-                                        tooltipText: "Remove layout mapping"
-                                        onClicked: {
-                                            deleteMappingDialog.screenName = modelData.screenName
-                                            deleteMappingDialog.open()
-                                        }
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                height: 1
-                                color: "#2b2b34"
-                                Layout.topMargin: 2
-                            }
 
                             // Sleek Background Video Picker Row
                             RowLayout {
@@ -2524,43 +2321,6 @@ Item {
                         Layout.fillWidth: true
                         topPadding: 6
                     }
-
-                    // Dynamic preview screen switcher (reflects all mapped screens, incl. custom screens)
-                    RowLayout {
-                        spacing: 3
-                        Repeater {
-                            model: {
-                                let mappings = AppContext.lyricsModel.screenLayoutMappings
-                                if (!mappings || mappings.length === 0) return ["Audience", "Stage"]
-                                return mappings.map(function(m) { return m.screenName })
-                            }
-                            delegate: AbstractButton {
-                                id: screenChip
-                                implicitHeight: 24
-                                implicitWidth: screenChipLbl.implicitWidth + 16
-                                focusPolicy: Qt.NoFocus
-                                property bool isActive: root.previewScreen === modelData
-                                onClicked: root.previewScreen = modelData
-                                background: Rectangle {
-                                    radius: 4
-                                    color: screenChip.isActive
-                                           ? (modelData === "Stage" ? "#1f3247" : Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.22))
-                                           : (screenChip.hovered ? "#2a2a30" : "#202024")
-                                    border.color: screenChip.isActive ? (modelData === "Stage" ? "#3b82f6" : palette.highlight) : "#32323a"
-                                    border.width: 1
-                                }
-                                contentItem: Label {
-                                    id: screenChipLbl
-                                    text: modelData
-                                    font.pixelSize: 11
-                                    font.bold: screenChip.isActive
-                                    color: screenChip.isActive ? "#ffffff" : "#a0a0ac"
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-                        }
-                    }
                 }
 
                 GridView {
@@ -2649,24 +2409,19 @@ Item {
                                 }
                             }
                             
-                            // Slide Preview (faithful to assigned screen layout, including Disabled & SlideImage)
+                            // Slide Preview (display-agnostic content preview)
                             SlidePreview {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                layoutName: {
-                                    let chosen = (model.layouts && model.layouts[root.previewScreen]) ? model.layouts[root.previewScreen] : ""
-                                    if (chosen === "") {
-                                        return root.previewScreen === "Stage" ? "StageDefault" : "Default"
-                                    }
-                                    if (chosen === "Disabled.fohl") return "Disabled"
-                                    return chosen
-                                }
+                                layoutName: (model.cardLayout !== undefined && model.cardLayout !== "")
+                                            ? model.cardLayout
+                                            : (AppContext.lyricsModel.isCurrentDeckImageDeck ? "ImageDefault" : "Default")
                                 sharedLayoutProps: previewGrid.getCachedLayoutProps(layoutName)
                                 slideText: model.slideText || ""
                                 nextSlideText: model.nextSlideText || ""
                                 foregroundMedia: model.foregroundMedia || ""
                                 globalBackgroundMedia: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
-                                allowImageFallback: false
+                                allowImageFallback: true
                                 showBackground: true
                                 renderTimers: false
                                 renderCustomElements: false

@@ -531,7 +531,11 @@ QJsonArray DisplayEngine::minimapData() const {
 }
 
 QJsonArray DisplayEngine::getLayoutTimers(const QString& layoutName) const {
-    if (layoutName.isEmpty()) return QJsonArray();
+    if (layoutName.isEmpty() ||
+        layoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
+        layoutName.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+        return QJsonArray();
+    }
     QString layoutFile = layoutName + ".fohl";
     QString layoutPath = QDir(Library::layoutsDir()).filePath(layoutFile);
     
@@ -1060,6 +1064,16 @@ QString DisplayEngine::resolveLayoutForChromecastScreen(const QString& screenNam
 SlideLayout DisplayEngine::loadSlideLayout(const QString& layoutName) const {
     if (layoutName.isEmpty() || layoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
         return SlideLayout{};
+    }
+    if (layoutName.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0 ||
+        layoutName.compare(QLatin1String("Background Only.fohl"), Qt::CaseInsensitive) == 0) {
+        SlideLayout bgOnly;
+        bgOnly.name = QStringLiteral("Background Only");
+        bgOnly.backgroundColor = Qt::black;
+        bgOnly.hasMainText = false;
+        bgOnly.hasNextText = false;
+        bgOnly.hasSlideImage = false;
+        return bgOnly;
     }
     QString filename = layoutName;
     if (!filename.endsWith(QLatin1String(".fohl")) && !filename.endsWith(QLatin1String(".json"))) {

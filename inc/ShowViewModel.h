@@ -21,6 +21,10 @@ class ShowViewModel : public QAbstractListModel {
     Q_PROPERTY(QString showProgressText READ showProgressText NOTIFY showProgressTextChanged)
     Q_PROPERTY(QString defaultTransitionType READ defaultTransitionType WRITE setDefaultTransitionType NOTIFY defaultTransitionTypeChanged)
     Q_PROPERTY(int defaultTransitionDurationMs READ defaultTransitionDurationMs WRITE setDefaultTransitionDurationMs NOTIFY defaultTransitionDurationMsChanged)
+    Q_PROPERTY(QVariantList activeScreenLayoutMappings READ activeScreenLayoutMappings NOTIFY activeScreenLayoutMappingsChanged)
+    Q_PROPERTY(QStringList availableLayouts READ availableLayouts NOTIFY availableLayoutsChanged)
+    Q_PROPERTY(QString activeAudienceLayout READ activeAudienceLayout NOTIFY activeScreenLayoutMappingsChanged)
+    Q_PROPERTY(bool activeAudienceSuppressesText READ activeAudienceSuppressesText NOTIFY activeScreenLayoutMappingsChanged)
 
 public:
     enum ShowRoles {
@@ -60,6 +64,12 @@ public:
     int defaultTransitionDurationMs() const;
     void setDefaultTransitionDurationMs(int duration);
 
+    QMap<QString, QString> activeDeckDisplayLayouts() const;
+    QVariantList activeScreenLayoutMappings() const;
+    QStringList availableLayouts() const;
+    QString activeAudienceLayout() const;
+    bool activeAudienceSuppressesText() const;
+
 public slots:
     void setActiveIndex(int index);
     Q_INVOKABLE void selectNextDeck();
@@ -83,6 +93,11 @@ public slots:
     Q_INVOKABLE void removeDeck(int index);
     Q_INVOKABLE void moveDeck(int fromIndex, int toIndex);
     Q_INVOKABLE void reloadDeck(const QString& sourceFile);
+    Q_INVOKABLE void setActiveDeckScreenLayout(const QString& screenName, const QString& layoutFile);
+    Q_INVOKABLE void addActiveDeckScreenLayout(const QString& screenName, const QString& layoutFile = QStringLiteral("Default"));
+    Q_INVOKABLE void removeActiveDeckScreenLayout(const QString& screenName);
+    Q_INVOKABLE void notifyAvailableLayoutsChanged();
+    Q_INVOKABLE void saveActiveDeck();
 
 signals:
     void activeDeckChanged(SlideDeck* deck);
@@ -95,6 +110,8 @@ signals:
     void showProgressTextChanged();
     void layoutLibraryChanged();
     void deckLibraryChanged();
+    void activeScreenLayoutMappingsChanged();
+    void availableLayoutsChanged();
 
 private slots:
     void onDeckAdded(int index);
@@ -109,6 +126,7 @@ private slots:
 private:
     void connectShow(Show* show);
     void disconnectShow(Show* show);
+    void refreshAvailableLayoutsCache();
 
     struct CachedShowSummary {
         qint64 mtimeMs = 0;
@@ -116,7 +134,9 @@ private:
         QStringList decks;
     };
     mutable QHash<QString, CachedShowSummary> m_showsWithDecksCache;
+    QStringList m_availableLayouts;
     
     QList<QPointer<Show>> m_shows;
     int m_activeIndex = -1;
+    bool m_isReloadingDeck = false;
 };

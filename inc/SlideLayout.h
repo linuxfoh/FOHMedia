@@ -50,7 +50,6 @@ public:
     ~SlideLayout() = default;
 
     QString name;
-    QString targetScreen; // Name of the Screen this layout targets (e.g. "Audience")
     int width;
     int height;
     QColor backgroundColor;

@@ -2765,7 +2765,6 @@ private slots:
         // 1. Full round-trip with Slide Image box, Z-order, locking, and optional Main Text
         SlideLayout src;
         src.name = "StageWithImage";
-        src.targetScreen = "Stage";
         src.backgroundImage = "stage_bg.png";
         src.hasMainText = false;
         src.mainTextZOrder = 4;
@@ -2819,7 +2818,6 @@ private slots:
     void testStageProtocolSlideImageAndMediaChunks() {
         SlideLayout layout;
         layout.name = "StageImgTest";
-        layout.targetScreen = "Stage";
         layout.backgroundImage = "fixed_bg.jpg";
         layout.hasMainText = false;
         layout.hasSlideImage = true;
@@ -2887,9 +2885,11 @@ private slots:
     void testLayoutEditorViewModelUndoZOrderAndImageBox() {
         LayoutEditorViewModel vm;
         const QString testName = QStringLiteral("__TestImageLayout_%1").arg(QDateTime::currentMSecsSinceEpoch());
-        vm.createNewLayout(testName, QStringLiteral("Stage"));
+        vm.createNewLayout(testName, 1920, 1080, QStringLiteral("confidence"));
         QVERIFY(vm.hasActiveLayout());
-        QCOMPARE(vm.targetScreen(), QString("Stage"));
+        QCOMPARE(vm.canvasWidth(), 1920);
+        QCOMPARE(vm.canvasHeight(), 1080);
+        QCOMPARE(vm.hasNextText(), true);
 
         // Add Slide Image box & verify properties + undo/redo
         QCOMPARE(vm.hasSlideImage(), false);
@@ -2958,20 +2958,24 @@ private slots:
 
         LyricsEditorViewModel lyricsVm;
         lyricsVm.loadFromLibrary(savedFileName);
-        lyricsVm.setScreenLayoutMapping("Stage", "Stage Image");
         lyricsVm.saveDeck(true);
 
-        // Reload from disk and verify both image slides and the updated Stage layout are preserved
+        // Reload from disk and verify both image slides are preserved and saved .fohd is display-free
         const QString fullPath = QDir(Library::slidedecksDir()).filePath(savedFileName);
+        QFile rawFohd(fullPath);
+        QVERIFY(rawFohd.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QByteArray rawFohdBytes = rawFohd.readAll();
+        rawFohd.close();
+        QVERIFY(!rawFohdBytes.contains("\"layouts\""));
+
         std::unique_ptr<SlideDeck> reloaded(ShowSerializer::loadFohdFile(fullPath, static_cast<QObject*>(nullptr)));
         QVERIFY(reloaded != nullptr);
         const auto slides = reloaded->components().value("Images");
         QCOMPARE(slides.size(), 2);
         QCOMPARE(slides[0].foregroundImage, QString("testdir/img1.jpg"));
         QCOMPARE(slides[1].foregroundImage, QString("testdir/img2.jpg"));
-        QCOMPARE(slides[0].layouts.value("Stage"), QString("Stage Image"));
-        QCOMPARE(slides[1].layouts.value("Stage"), QString("Stage Image"));
-        QCOMPARE(slides[0].layouts.value("Audience"), QString("ImageDefault"));
+        QCOMPARE(Show::defaultDisplayLayoutsForDeck(reloaded.get()).value(QStringLiteral("Audience")),
+                 QStringLiteral("ImageDefault"));
 
         QFile::remove(fullPath);
     }
@@ -3030,7 +3034,7 @@ private slots:
     void testLayoutEditorViewModelHardeningAndZOrderConsistency() {
         LayoutEditorViewModel vm;
         const QString rawName = QStringLiteral("../Evil:Name_%1").arg(QDateTime::currentMSecsSinceEpoch());
-        vm.createNewLayout(rawName, QStringLiteral("Stage"));
+        vm.createNewLayout(rawName, 1920, 1080, QStringLiteral("confidence"));
         QVERIFY(vm.hasActiveLayout());
         const auto cleanup = qScopeGuard([&]() {
             if (vm.hasActiveLayout()) {
@@ -3108,14 +3112,9 @@ private slots:
         });
 
         vm.loadFromLibrary(savedFile);
-        QString audLayout;
-        for (const QVariant& entry : vm.screenLayoutMappings()) {
-            const QVariantMap m = entry.toMap();
-            if (m["screenName"].toString() == "Audience") {
-                audLayout = m["layoutFile"].toString();
-            }
-        }
-        QCOMPARE(audLayout, QString("ImageDefault"));
+        QCOMPARE(vm.isCurrentDeckImageDeck(), true);
+        QCOMPARE(Show::defaultDisplayLayoutsForDeck(vm.currentDeck()).value(QStringLiteral("Audience")),
+                 QStringLiteral("ImageDefault"));
 
         // 2. Add 3 slides, set sparse overlay text only on slide 1, verify granular model update (no reset)
         auto* slidesModel = qobject_cast<QAbstractItemModel*>(vm.imageSlidesModel());
@@ -3681,7 +3680,7 @@ private slots:
         // 2. LayoutEditorViewModel: hasActiveLayoutChanged & selectedFontFamilyChanged stay silent on bounds/style edits
         {
             LayoutEditorViewModel vm;
-            vm.createNewLayout(QStringLiteral("Batch4TestLayout"), QStringLiteral("Audience"));
+            vm.createNewLayout(QStringLiteral("Batch4TestLayout"), 1920, 1080, QStringLiteral("standard"));
             QVERIFY(vm.hasActiveLayout());
 
             QSignalSpy hasActiveSpy(&vm, &LayoutEditorViewModel::hasActiveLayoutChanged);
@@ -4783,6 +4782,213 @@ private slots:
             }
             mgr.setPassiveDiscoveryRequired(false);
             mgr.stopDiscovery();
+        }
+    }
+
+    void testShowScopedDisplayLayoutsBackgroundOnlyAndLayoutPresets() {
+        Library::ensureDirectories();
+
+        // ── 1. Show-scoped display_layouts persistence, duplicate-song independence, moveDeck & reloadDeck preservation ──
+        {
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            const QString deckBaseName = QStringLiteral("__TestCradle_%1.fohd").arg(QDateTime::currentMSecsSinceEpoch());
+            const QString deckFullPath = QDir(Library::slidedecksDir()).filePath(deckBaseName);
+            const QString showFullPath = tempDir.filePath(QStringLiteral("ChristmasEve.fohs"));
+            const auto cleanup = qScopeGuard([&]() {
+                QFile::remove(deckFullPath);
+                QFile::remove(showFullPath);
+            });
+
+            {
+                SlideDeck masterDeck(QStringLiteral("A Cradle in Bethlehem"));
+                masterDeck.setSourceFile(deckBaseName);
+                SlideData s1; s1.lines = {QStringLiteral("Sing sweet and low a lullaby"), QStringLiteral("Till angels say amen")};
+                masterDeck.addComponent(QStringLiteral("Chorus"), {s1});
+                masterDeck.setComponentOrder({QStringLiteral("Chorus")});
+                masterDeck.appendArrangement(QStringLiteral("Congregational"))->setSequence({QStringLiteral("Chorus")});
+                masterDeck.appendArrangement(QStringLiteral("Soloist"))->setSequence({QStringLiteral("Chorus")});
+                masterDeck.setDefaultArrangement(QStringLiteral("Congregational"));
+                masterDeck.setActiveArrangement(QStringLiteral("Congregational"));
+                ShowSerializer::saveDeckToFile(&masterDeck);
+            }
+
+            // Saved .fohd file MUST NOT contain any display "layouts" key
+            {
+                QFile f(deckFullPath);
+                QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+                QVERIFY(!f.readAll().contains("\"layouts\""));
+            }
+
+            ShowViewModel showVm(nullptr);
+            SlideDeckViewModel deckVm;
+            QObject::connect(&showVm, &ShowViewModel::activeDeckChanged, &deckVm, [&](SlideDeck* d) {
+                deckVm.setDisplayLayouts(showVm.activeDeckDisplayLayouts(), false);
+                deckVm.setDeck(d);
+            });
+            QObject::connect(&showVm, &ShowViewModel::activeScreenLayoutMappingsChanged, &deckVm, [&]() {
+                deckVm.setDisplayLayouts(showVm.activeDeckDisplayLayouts(), !deckVm.isDeckSwitching());
+            });
+
+            auto* show = new Show(QStringLiteral("Christmas Eve"), &showVm);
+            show->setSourceFile(showFullPath);
+            ShowSerializer::loadFohdFile(deckFullPath, show, QStringLiteral("Congregational"));
+            ShowSerializer::loadFohdFile(deckFullPath, show, QStringLiteral("Soloist"));
+            QCOMPARE(show->deckCount(), 2);
+
+            // Slot 0: Congregational (Audience -> Default). Slot 1: Special Song (Audience -> Background Only, Stream -> LowerThird)
+            show->setDeckLayoutForScreen(1, QStringLiteral("Audience"), QStringLiteral("Background Only"));
+            show->setDeckLayoutForScreen(1, QStringLiteral("Stream"), QStringLiteral("LowerThird"));
+            ShowSerializer::saveShowToFile(show);
+
+            // Load the saved .fohs into ShowViewModel and verify independent per-slot display_layouts
+            showVm.loadShow(showFullPath);
+            Show* loadedShow = showVm.activeShow();
+            QVERIFY(loadedShow != nullptr);
+            QCOMPARE(loadedShow->deckCount(), 2);
+            QCOMPARE(loadedShow->deckLayoutForScreen(0, QStringLiteral("Audience")), QStringLiteral("Default"));
+            QCOMPARE(loadedShow->deckLayoutForScreen(1, QStringLiteral("Audience")), QStringLiteral("Background Only"));
+            QCOMPARE(loadedShow->deckLayoutForScreen(1, QStringLiteral("Stream")), QStringLiteral("LowerThird"));
+
+            // Slot 0 active: Audience does NOT suppress text
+            showVm.setActiveIndex(0);
+            QCOMPARE(showVm.activeAudienceLayout(), QStringLiteral("Default"));
+            QCOMPARE(showVm.activeAudienceSuppressesText(), false);
+            QCOMPARE(deckVm.getCardLayout(0), QStringLiteral("Default"));
+
+            // Slot 1 active: Audience is "Background Only", suppresses text on Audience, YET card layout stays "Default"!
+            showVm.setActiveIndex(1);
+            QCOMPARE(showVm.activeAudienceLayout(), QStringLiteral("Background Only"));
+            QCOMPARE(showVm.activeAudienceSuppressesText(), true);
+            QCOMPARE(deckVm.toSlideDataList().first().layouts.value(QStringLiteral("Audience")),
+                     QStringLiteral("Background Only"));
+            QCOMPARE(deckVm.getCardLayout(0), QStringLiteral("Default"));
+
+            // Reloading the library .fohd after a lyric edit MUST preserve Slot 1's Show-scoped display_layouts!
+            {
+                std::unique_ptr<SlideDeck> edited(ShowSerializer::loadFohdFile(deckFullPath));
+                QVERIFY(edited != nullptr);
+                auto comps = edited->components();
+                comps[QStringLiteral("Chorus")][0].lines = {QStringLiteral("Updated Lyric For Singers")};
+                edited->setComponents(comps);
+                ShowSerializer::saveDeckToFile(edited.get());
+            }
+            showVm.reloadDeck(deckBaseName);
+            QCOMPARE(loadedShow->deckLayoutForScreen(0, QStringLiteral("Audience")), QStringLiteral("Default"));
+            QCOMPARE(loadedShow->deckLayoutForScreen(1, QStringLiteral("Audience")), QStringLiteral("Background Only"));
+            QCOMPARE(loadedShow->deckLayoutForScreen(1, QStringLiteral("Stream")), QStringLiteral("LowerThird"));
+            QCOMPARE(deckVm.selectedSlideText(), QStringLiteral("Updated Lyric For Singers"));
+
+            // Reordering slots moves display_layouts in lockstep
+            loadedShow->moveDeck(1, 0);
+            QCOMPARE(loadedShow->deckLayoutForScreen(0, QStringLiteral("Audience")), QStringLiteral("Background Only"));
+            QCOMPARE(loadedShow->deckLayoutForScreen(1, QStringLiteral("Audience")), QStringLiteral("Default"));
+        }
+
+        // ── 2. Legacy .fohs + .fohd automatic migration + custom no-text layout ("Default NOFG") card fallback ──
+        {
+            LayoutEditorViewModel layoutVm;
+            const QString noFgName = QStringLiteral("__TestDefaultNOFG_%1").arg(QDateTime::currentMSecsSinceEpoch());
+            layoutVm.createNewLayout(noFgName, 3840, 1080, QStringLiteral("blank"));
+            QVERIFY(layoutVm.hasActiveLayout());
+            QCOMPARE(layoutVm.canvasWidth(), 3840);
+            QCOMPARE(layoutVm.canvasHeight(), 1080);
+            QCOMPARE(layoutVm.hasMainText(), false);
+            const QString createdNoFgName = layoutVm.layoutName();
+            const QString noFgFilePath = QDir(Library::layoutsDir()).filePath(createdNoFgName + QStringLiteral(".fohl"));
+            const auto layoutCleanup = qScopeGuard([&]() {
+                QFile::remove(noFgFilePath);
+                Library::invalidateLayoutCache(createdNoFgName);
+            });
+
+            // Saved .fohl file MUST NOT contain "targetScreen"
+            {
+                QFile lf(noFgFilePath);
+                QVERIFY(lf.open(QIODevice::ReadOnly | QIODevice::Text));
+                QVERIFY(!lf.readAll().contains("\"targetScreen\""));
+            }
+
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            const QString legDeckName = QStringLiteral("__TestLegacyMig_%1.fohd").arg(QDateTime::currentMSecsSinceEpoch());
+            const QString legDeckPath = QDir(Library::slidedecksDir()).filePath(legDeckName);
+            const QString legShowPath = tempDir.filePath(QStringLiteral("LegacyShow.fohs"));
+            const auto migCleanup = qScopeGuard([&]() {
+                QFile::remove(legDeckPath);
+                QFile::remove(legShowPath);
+            });
+
+            // Write legacy .fohd WITH per-slide "layouts" and legacy .fohs WITHOUT "display_layouts"
+            {
+                QFile df(legDeckPath);
+                QVERIFY(df.open(QIODevice::WriteOnly | QIODevice::Text));
+                const QByteArray legacyFohd = QStringLiteral(R"({
+                    "format_version": 1,
+                    "metadata": { "title": "Legacy Special Song" },
+                    "component_order": ["Verse 1"],
+                    "components": {
+                        "Verse 1": [
+                            {
+                                "lines": ["Legacy Vocal Cue"],
+                                "layouts": { "Audience": "%1", "Stage": "StageDefault" }
+                            }
+                        ]
+                    },
+                    "arrangements": { "Default": ["Verse 1"] },
+                    "default_arrangement": "Default"
+                })").arg(createdNoFgName).toUtf8();
+                df.write(legacyFohd);
+                df.close();
+
+                QFile sf(legShowPath);
+                QVERIFY(sf.open(QIODevice::WriteOnly | QIODevice::Text));
+                const QByteArray legacyFohs = QStringLiteral(R"({
+                    "format_version": 1,
+                    "show_title": "Legacy Service",
+                    "decks": [ { "deck": "%1", "arrangement": "Default" } ]
+                })").arg(legDeckName).toUtf8();
+                sf.write(legacyFohs);
+                sf.close();
+            }
+
+            std::unique_ptr<Show> migratedShow(ShowSerializer::loadFohsFile(legShowPath));
+            QVERIFY(migratedShow != nullptr);
+            QCOMPARE(migratedShow->deckCount(), 1);
+            QCOMPARE(migratedShow->deckLayoutForScreen(0, QStringLiteral("Audience")), createdNoFgName);
+            QCOMPARE(migratedShow->deckLayoutForScreen(0, QStringLiteral("Stage")), QStringLiteral("StageDefault"));
+
+            // Operator cue card MUST fall back to "Default" (never blank createdNoFgName and never "StageDefault")!
+            SlideDeckViewModel cardVm;
+            cardVm.setDisplayLayouts(migratedShow->deckDisplayLayouts(0), false);
+            cardVm.setDeck(migratedShow->deckAt(0));
+            QCOMPARE(cardVm.rowCount(), 1);
+            QCOMPARE(cardVm.getCardLayout(0), QStringLiteral("Default"));
+        }
+
+        // ── 3. QML structural verification for Arrangement Editor indicators/popup & display-free editors ──
+        {
+            QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/ServicesView.qml");
+            QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString svSrc = QString::fromUtf8(svFile.readAll());
+            QVERIFY(svSrc.contains(QStringLiteral("text: \"ARRANGEMENT EDITOR\"")));
+            QVERIFY(svSrc.contains(QStringLiteral("tooltipText: \"Edit Arrangement\"")));
+            QVERIFY(svSrc.contains(QStringLiteral("id: displayLayoutsDialog")));
+            QVERIFY(svSrc.contains(QStringLiteral("id: openDisplayLayoutsBtn")));
+            QVERIFY(svSrc.contains(QStringLiteral("AppContext.showModel.activeScreenLayoutMappings")));
+
+            QFile lyrFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LyricsEditorView.qml");
+            QVERIFY(lyrFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString lyrSrc = QString::fromUtf8(lyrFile.readAll());
+            QVERIFY(lyrSrc.contains(QStringLiteral("text: \"BACKGROUND MEDIA\"")));
+            QVERIFY(!lyrSrc.contains(QStringLiteral("screenLayoutMappings")));
+            QVERIFY(!lyrSrc.contains(QStringLiteral("previewScreen")));
+
+            QFile leFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LayoutEditorView.qml");
+            QVERIFY(leFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString leSrc = QString::fromUtf8(leFile.readAll());
+            QVERIFY(leSrc.contains(QStringLiteral("text: \"PRESET GEOMETRY FROM\"")));
+            QVERIFY(leSrc.contains(QStringLiteral("text: \"STARTING TEMPLATE\"")));
+            QVERIFY(!leSrc.contains(QStringLiteral("targetScreen")));
         }
     }
 };

@@ -36,6 +36,10 @@ QString sanitizeLayoutName(const QString& rawName) {
     }
     return s.trimmed();
 }
+
+QString formatResolutionBadge(int w, int h) {
+    return QStringLiteral("%1\u00D7%2").arg(w > 0 ? w : 1920).arg(h > 0 ? h : 1080);
+}
 } // namespace
 
 LayoutEditorViewModel::LayoutEditorViewModel(QObject* parent)
@@ -62,12 +66,15 @@ void LayoutEditorViewModel::loadLayouts() {
     const bool hadActive = hasActiveLayout();
     beginResetModel();
     m_layoutFiles.clear();
-    m_layoutTargetScreens.clear();
+    m_layoutResolutions.clear();
     QDir dir(Library::layoutsDir());
     m_layoutFiles = dir.entryList({QStringLiteral("*.fohl")}, QDir::Files, QDir::Name);
     for (const QString& fn : m_layoutFiles) {
         const QVariantMap props = Library::getLayoutProperties(fn);
-        m_layoutTargetScreens.insert(fn, props.value(QStringLiteral("targetScreen"), QStringLiteral("Audience")).toString());
+        m_layoutResolutions.insert(
+            fn,
+            formatResolutionBadge(props.value(QStringLiteral("width"), 1920).toInt(),
+                                  props.value(QStringLiteral("height"), 1080).toInt()));
     }
     m_activeIndex = -1;
     m_activeLayout = SlideLayout{};
@@ -79,7 +86,6 @@ void LayoutEditorViewModel::loadLayouts() {
     }
     emitAllLayoutSignals();
     emit layoutNameChanged();
-    emit targetScreenChanged();
 }
 
 void LayoutEditorViewModel::refreshLayouts() {
@@ -104,10 +110,13 @@ void LayoutEditorViewModel::refreshLayouts() {
 
     beginResetModel();
     m_layoutFiles = files;
-    m_layoutTargetScreens.clear();
+    m_layoutResolutions.clear();
     for (const QString& fn : m_layoutFiles) {
         const QVariantMap props = Library::getLayoutProperties(fn);
-        m_layoutTargetScreens.insert(fn, props.value(QStringLiteral("targetScreen"), QStringLiteral("Audience")).toString());
+        m_layoutResolutions.insert(
+            fn,
+            formatResolutionBadge(props.value(QStringLiteral("width"), 1920).toInt(),
+                                  props.value(QStringLiteral("height"), 1080).toInt()));
     }
     m_activeIndex = prevActiveFile.isEmpty() ? -1 : static_cast<int>(m_layoutFiles.indexOf(prevActiveFile));
     if (m_activeIndex < 0 && !prevActiveFile.isEmpty()) {
@@ -121,7 +130,6 @@ void LayoutEditorViewModel::refreshLayouts() {
         emit hasActiveLayoutChanged();
         emitAllLayoutSignals();
         emit layoutNameChanged();
-        emit targetScreenChanged();
     }
 }
 
@@ -144,8 +152,8 @@ QVariant LayoutEditorViewModel::data(const QModelIndex& index, int role) const {
     if (role == IsActiveRole) {
         return index.row() == m_activeIndex;
     }
-    if (role == TargetScreenRole) {
-        return m_layoutTargetScreens.value(fileName, QStringLiteral("Audience"));
+    if (role == ResolutionRole) {
+        return m_layoutResolutions.value(fileName, QStringLiteral("1920\u00D71080"));
     }
 
     return {};
@@ -155,7 +163,7 @@ QHash<int, QByteArray> LayoutEditorViewModel::roleNames() const {
     QHash<int, QByteArray> roles;
     roles[NameRole] = "layoutName";
     roles[IsActiveRole] = "isActive";
-    roles[TargetScreenRole] = "targetScreen";
+    roles[ResolutionRole] = "resolution";
     return roles;
 }
 
@@ -180,7 +188,6 @@ void LayoutEditorViewModel::setActiveLayoutIndex(int index) {
         emit hasActiveLayoutChanged();
     }
     emitAllLayoutSignals();
-    emit targetScreenChanged();
     emit layoutNameChanged();
 }
 
@@ -247,40 +254,66 @@ void LayoutEditorViewModel::saveActiveLayout() {
 
     m_dirty = false;
     Library::invalidateLayoutCache(fileName);
-    m_layoutTargetScreens.insert(fileName, m_activeLayout.targetScreen);
-    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {TargetScreenRole});
+    m_layoutResolutions.insert(fileName, formatResolutionBadge(m_activeLayout.width, m_activeLayout.height));
+    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {ResolutionRole});
     emit layoutSaved(m_activeLayout.name);
 }
 
-void LayoutEditorViewModel::createNewLayout(const QString& name, const QString& targetScreen) {
+void LayoutEditorViewModel::createNewLayout(const QString& name,
+                                            int width,
+                                            int height,
+                                            const QString& templateId) {
     flushPendingSave();
     const QString trimmedName = sanitizeLayoutName(name);
     if (trimmedName.isEmpty()) return;
 
-    const QString screen = targetScreen.trimmed().isEmpty() ? QStringLiteral("Audience") : targetScreen.trimmed();
+    const int w = qBound(100, width > 0 ? width : 1920, 10000);
+    const int h = qBound(100, height > 0 ? height : 1080, 10000);
+    const QString tmpl = templateId.trimmed().toLower();
     const QString fileName = trimmedName + QStringLiteral(".fohl");
     const QString destPath = Library::uniqueDestPath(Library::layoutsDir(), fileName);
     const QFileInfo destInfo(destPath);
 
+    const int marginX = qMax(32, (w * 100) / 1920);
+    const int marginY = qMax(32, (h * 100) / 1080);
+
     SlideLayout newLayout;
     newLayout.name = destInfo.completeBaseName();
-    newLayout.targetScreen = screen;
-    newLayout.width = 1920;
-    newLayout.height = 1080;
+    newLayout.width = w;
+    newLayout.height = h;
     newLayout.fontFamily = QStringLiteral("Bebas Neue");
-    newLayout.fontSize = 90;
+    newLayout.fontSize = qMax(24, (h * 90) / 1080);
     newLayout.fontColor = Qt::white;
     newLayout.backgroundColor = Qt::black;
     newLayout.alignment = Qt::AlignCenter;
-    newLayout.hasMainText = true;
-    newLayout.mainTextZOrder = 1;
-    if (newLayout.targetScreen.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0) {
-        newLayout.textBounds = QRect(0, 0, 1920, 540);
+
+    if (tmpl == QLatin1String("blank")) {
+        newLayout.hasMainText = false;
+        newLayout.hasNextText = false;
+        newLayout.hasSlideImage = false;
+    } else if (tmpl == QLatin1String("confidence")) {
+        newLayout.hasMainText = true;
+        newLayout.textBounds = QRect(0, 0, w, h / 2);
+        newLayout.mainTextZOrder = 1;
         newLayout.hasNextText = true;
-        newLayout.nextTextBounds = QRect(0, 540, 1920, 540);
+        newLayout.nextTextBounds = QRect(0, h / 2, w, h - (h / 2));
+        newLayout.nextFontFamily = QStringLiteral("Bebas Neue");
+        newLayout.nextFontSize = qMax(20, (h * 70) / 1080);
+        newLayout.nextFontColor = QColor(QStringLiteral("#ffa500"));
         newLayout.nextTextZOrder = 2;
+    } else if (tmpl == QLatin1String("image")) {
+        newLayout.hasSlideImage = true;
+        newLayout.slideImageBounds = QRect(0, 0, w, h);
+        newLayout.slideImageFitMode = QStringLiteral("fit");
+        newLayout.slideImageZOrder = 0;
+        newLayout.hasMainText = true;
+        newLayout.textBounds = QRect(marginX, marginY, qMax(100, w - 2 * marginX), qMax(100, h - 2 * marginY));
+        newLayout.mainTextZOrder = 1;
     } else {
-        newLayout.textBounds = QRect(100, 100, 1720, 880);
+        // "standard" (default)
+        newLayout.hasMainText = true;
+        newLayout.textBounds = QRect(marginX, marginY, qMax(100, w - 2 * marginX), qMax(100, h - 2 * marginY));
+        newLayout.mainTextZOrder = 1;
     }
 
     if (!ShowSerializer::saveLayoutToFile(newLayout, destPath)) {
@@ -473,11 +506,10 @@ void LayoutEditorViewModel::undo() {
         m_selectedElementId.clear();
     }
     const QString fn = m_layoutFiles.at(m_activeIndex);
-    m_layoutTargetScreens.insert(fn, m_activeLayout.targetScreen);
-    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {TargetScreenRole});
+    m_layoutResolutions.insert(fn, formatResolutionBadge(m_activeLayout.width, m_activeLayout.height));
+    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {ResolutionRole});
     scheduleSave();
     emitAllLayoutSignals();
-    emit targetScreenChanged();
     emit undoRedoChanged();
 }
 
@@ -490,11 +522,10 @@ void LayoutEditorViewModel::redo() {
         m_selectedElementId.clear();
     }
     const QString fn = m_layoutFiles.at(m_activeIndex);
-    m_layoutTargetScreens.insert(fn, m_activeLayout.targetScreen);
-    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {TargetScreenRole});
+    m_layoutResolutions.insert(fn, formatResolutionBadge(m_activeLayout.width, m_activeLayout.height));
+    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {ResolutionRole});
     scheduleSave();
     emitAllLayoutSignals();
-    emit targetScreenChanged();
     emit undoRedoChanged();
 }
 
@@ -516,7 +547,6 @@ void LayoutEditorViewModel::emitAllLayoutSignals() {
 
 // --- Getters ---
 QString LayoutEditorViewModel::layoutName() const { return m_activeLayout.name; }
-QString LayoutEditorViewModel::targetScreen() const { return m_activeLayout.targetScreen; }
 int LayoutEditorViewModel::canvasWidth() const { return m_activeLayout.width; }
 int LayoutEditorViewModel::canvasHeight() const { return m_activeLayout.height; }
 QColor LayoutEditorViewModel::backgroundColor() const { return m_activeLayout.backgroundColor; }
@@ -573,6 +603,9 @@ void LayoutEditorViewModel::setCanvasSize(int width, int height) {
     pushUndoState();
     m_activeLayout.width = w;
     m_activeLayout.height = h;
+    const QString fn = m_layoutFiles.at(m_activeIndex);
+    m_layoutResolutions.insert(fn, formatResolutionBadge(w, h));
+    emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {ResolutionRole});
     scheduleSave();
     emit activeLayoutChanged();
 }
@@ -583,6 +616,9 @@ void LayoutEditorViewModel::setCanvasWidth(int width) {
     if (m_activeLayout.width != w) {
         pushUndoState(QStringLiteral("canvasW"));
         m_activeLayout.width = w;
+        const QString fn = m_layoutFiles.at(m_activeIndex);
+        m_layoutResolutions.insert(fn, formatResolutionBadge(m_activeLayout.width, m_activeLayout.height));
+        emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {ResolutionRole});
         scheduleSave();
         emit activeLayoutChanged();
     }
@@ -593,6 +629,9 @@ void LayoutEditorViewModel::setCanvasHeight(int height) {
     if (m_activeLayout.height != h) {
         pushUndoState(QStringLiteral("canvasH"));
         m_activeLayout.height = h;
+        const QString fn = m_layoutFiles.at(m_activeIndex);
+        m_layoutResolutions.insert(fn, formatResolutionBadge(m_activeLayout.width, m_activeLayout.height));
+        emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {ResolutionRole});
         scheduleSave();
         emit activeLayoutChanged();
     }
@@ -708,17 +747,6 @@ void LayoutEditorViewModel::setAllCaps(bool caps) {
         scheduleSave();
         emit activeLayoutChanged();
         if (m_selectedElementId == QLatin1String("mainText")) emit selectedStyleChanged();
-    }
-}
-void LayoutEditorViewModel::setTargetScreen(const QString& targetScreen) {
-    if (hasActiveLayout() && m_activeLayout.targetScreen != targetScreen) {
-        pushUndoState();
-        m_activeLayout.targetScreen = targetScreen;
-        const QString fn = m_layoutFiles.at(m_activeIndex);
-        m_layoutTargetScreens.insert(fn, m_activeLayout.targetScreen);
-        emit dataChanged(this->index(m_activeIndex, 0), this->index(m_activeIndex, 0), {TargetScreenRole});
-        emit targetScreenChanged();
-        scheduleSave();
     }
 }
 void LayoutEditorViewModel::setAlignment(int align) {

@@ -56,7 +56,20 @@ Show* ShowSerializer::loadFohsFile(const QString& filePath, QObject* parentObj) 
                     QString deckFile = deckObj["deck"].toString();
                     QString arr = deckObj["arrangement"].toString();
                     if (!deckFile.isEmpty()) {
+                        const int countBefore = show->deckCount();
                         loadFohdFile(baseDir.absoluteFilePath(deckFile), show, arr);
+                        if (show->deckCount() > countBefore &&
+                            deckObj.contains(QStringLiteral("display_layouts")) &&
+                            deckObj[QStringLiteral("display_layouts")].isObject()) {
+                            const QJsonObject dlObj = deckObj[QStringLiteral("display_layouts")].toObject();
+                            QMap<QString, QString> displayLayouts;
+                            for (auto it = dlObj.constBegin(); it != dlObj.constEnd(); ++it) {
+                                if (it.value().isString()) {
+                                    displayLayouts.insert(it.key(), it.value().toString());
+                                }
+                            }
+                            show->setDeckDisplayLayouts(show->deckCount() - 1, displayLayouts);
+                        }
                     }
                 }
             }
@@ -264,6 +277,7 @@ SlideDeck* ShowSerializer::loadFohdFile(const QString& filePath, QObject* parent
                         }
                     }
                 }
+                // Read legacy slide layouts only if explicitly present in older .fohd files (for one-time Show migration)
                 if (slideObj.contains("layouts") && slideObj["layouts"].isObject()) {
                     QJsonObject layoutsObj = slideObj["layouts"].toObject();
                     for (auto it = layoutsObj.begin(); it != layoutsObj.end(); ++it) {
@@ -272,12 +286,11 @@ SlideDeck* ShowSerializer::loadFohdFile(const QString& filePath, QObject* parent
                         else if (layoutVal.endsWith(".json")) layoutVal.chop(5);
                         data.layouts.insert(it.key(), layoutVal);
                     }
-                } else {
-                    // Backwards compatibility
+                } else if (slideObj.contains("main_layout_file") || slideObj.contains("stage_layout_file")) {
                     QString aud = slideObj["main_layout_file"].toString("Default");
                     if (aud.endsWith(".fohl")) aud.chop(5);
                     data.layouts["Audience"] = aud;
-                    
+
                     QString stage = slideObj["stage_layout_file"].toString("StageDefault");
                     if (stage.endsWith(".fohl")) stage.chop(5);
                     data.layouts["Stage"] = stage;
@@ -336,7 +349,7 @@ void ShowSerializer::saveShowToFile(Show* show) {
     }
 
     QJsonObject rootObj;
-    rootObj["format_version"] = 1;
+    rootObj["format_version"] = 2;
     rootObj["show_title"] = show->name();
     rootObj["default_transition_type"] = show->defaultTransitionType();
     rootObj["default_transition_duration"] = show->defaultTransitionDurationMs();
@@ -355,6 +368,20 @@ void ShowSerializer::saveShowToFile(Show* show) {
         QJsonObject deckObj;
         deckObj["deck"] = deckFile;
         deckObj["arrangement"] = deck->activeArrangementName();
+
+        QJsonObject displayLayoutsObj;
+        const QMap<QString, QString> displayLayouts = show->deckDisplayLayouts(i);
+        for (auto it = displayLayouts.constBegin(); it != displayLayouts.constEnd(); ++it) {
+            QString val = it.value();
+            if (val.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive) ||
+                val.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) {
+                val.chop(5);
+            }
+            if (!it.key().isEmpty() && !val.isEmpty()) {
+                displayLayoutsObj.insert(it.key(), val);
+            }
+        }
+        deckObj["display_layouts"] = displayLayoutsObj;
         decksArr.append(deckObj);
     }
     rootObj["decks"] = decksArr;
@@ -438,14 +465,6 @@ void ShowSerializer::saveDeckToFile(SlideDeck* deck) {
             QJsonArray linesArr;
             for (const QString& line : slide.lines) linesArr.append(line);
             slideObj["lines"] = linesArr;
-            QJsonObject layoutsObj;
-            for (auto it = slide.layouts.constBegin(); it != slide.layouts.constEnd(); ++it) {
-                QString layoutVal = it.value();
-                if (layoutVal.endsWith(".fohl")) layoutVal.chop(5);
-                else if (layoutVal.endsWith(".json")) layoutVal.chop(5);
-                layoutsObj[it.key()] = layoutVal;
-            }
-            slideObj["layouts"] = layoutsObj;
             if (!slide.foregroundImage.isEmpty()) {
                 slideObj["foreground_image"] = slide.foregroundImage;
             }

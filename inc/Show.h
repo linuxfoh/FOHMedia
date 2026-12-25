@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 #include <QString>
 #include <QList>
+#include <QMap>
 #include <QDate>
 
 class SlideDeck;
@@ -63,8 +64,16 @@ public:
     /// Move a deck from one position to another
     Q_INVOKABLE void moveDeck(int fromIndex, int toIndex);
 
-    /// Replace a deck at a specific position
+    /// Replace a deck at a specific position (preserves per-show display layouts for this slot)
     void replaceDeck(int index, SlideDeck* newDeck);
+
+    /// Per-slot Display -> Layout mappings owned by this Show
+    static QMap<QString, QString> defaultDisplayLayoutsForDeck(const SlideDeck* deck);
+    QMap<QString, QString> deckDisplayLayouts(int index) const;
+    void setDeckDisplayLayouts(int index, const QMap<QString, QString>& layouts);
+    QString deckLayoutForScreen(int index, const QString& screenName) const;
+    void setDeckLayoutForScreen(int index, const QString& screenName, const QString& layoutName);
+    void removeDeckLayoutForScreen(int index, const QString& screenName);
 
     void notifyActiveChanged();
     void notifyDeckActiveChanged(int deckIndex);
@@ -94,6 +103,7 @@ signals:
     void deckAboutToBeMoved(int fromIndex, int toIndex);
     void deckMoved(int fromIndex, int toIndex);
     void deckReplaced(int index);
+    void deckDisplayLayoutsChanged(int index);
     void defaultTransitionTypeChanged(const QString& type);
     void defaultTransitionDurationMsChanged(int duration);
     void serviceDateChanged(const QDate& date);
@@ -102,6 +112,7 @@ signals:
 private:
     QString m_name = QStringLiteral("Untitled Show");
     QList<SlideDeck*> m_decks;
+    QList<QMap<QString, QString>> m_deckDisplayLayouts;
     QString m_sourceFile;
     // --- Transition Settings ---
     QString m_defaultTransitionType = "Cut";

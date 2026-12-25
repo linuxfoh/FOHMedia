@@ -14,6 +14,7 @@
 ShowViewModel::ShowViewModel(Show* show, QObject* parent)
     : QAbstractListModel(parent)
 {
+    refreshAvailableLayoutsCache();
     if (show) {
         m_shows.append(show);
         connectShow(show);
@@ -45,6 +46,16 @@ void ShowViewModel::connectShow(Show* show) {
     connect(show, &Show::defaultTransitionTypeChanged, this, &ShowViewModel::autoSaveShow);
     connect(show, &Show::defaultTransitionDurationMsChanged, this, &ShowViewModel::defaultTransitionDurationMsChanged);
     connect(show, &Show::defaultTransitionDurationMsChanged, this, &ShowViewModel::autoSaveShow);
+    connect(show, &Show::deckDisplayLayoutsChanged, this, [this, show](int deckIndex) {
+        if (!show->sourceFile().isEmpty()) {
+            ShowSerializer::saveShowToFile(show);
+        } else {
+            autoSaveAllShows();
+        }
+        if (flatIndexForShowDeck(show, deckIndex) == m_activeIndex) {
+            emit activeScreenLayoutMappingsChanged();
+        }
+    });
 
     for (int i = 0; i < show->deckCount(); ++i) {
         if (auto* deck = show->deckAt(i)) {
@@ -279,6 +290,7 @@ void ShowViewModel::setActiveIndex(int index) {
             Show* oldShow = showAtFlatIndex(m_activeIndex, &oldDeckIdx);
             m_activeIndex = -1;
             emit activeDeckChanged(nullptr);
+            emit activeScreenLayoutMappingsChanged();
             emit activeIndexChanged();
             emit loadedShowsChanged();
             if (oldShow && oldDeckIdx >= 0) {
@@ -320,6 +332,7 @@ void ShowViewModel::setActiveIndex(int index) {
         }
 
         emit activeDeckChanged(activeDeck());
+        emit activeScreenLayoutMappingsChanged();
         emit showProgressTextChanged();
         emit activeIndexChanged();
         emit loadedShowsChanged();
@@ -464,8 +477,10 @@ void ShowViewModel::unloadShow(const QString& showName) {
                 setActiveIndex(0);
             } else if (m_activeIndex == -1) {
                 emit activeDeckChanged(nullptr);
+                emit activeScreenLayoutMappingsChanged();
             } else {
                 emit activeDeckChanged(activeDeck());
+                emit activeScreenLayoutMappingsChanged();
             }
             break;
         }
@@ -505,6 +520,7 @@ void ShowViewModel::onDeckAdded(int index) {
         // Force emit the activeDeckChanged signal so the UI updates.
         if (m_activeIndex == flatIndex) {
             emit activeDeckChanged(activeDeck());
+            emit activeScreenLayoutMappingsChanged();
             emit showProgressTextChanged();
         }
     }
@@ -609,6 +625,7 @@ void ShowViewModel::onDeckMoved(int fromIndex, int toIndex) {
     }
 
     emit activeDeckChanged(activeDeck());
+    emit activeScreenLayoutMappingsChanged();
     emit showProgressTextChanged();
     emit loadedShowsChanged();
     autoSaveShow();
@@ -620,13 +637,26 @@ void ShowViewModel::onDeckReplaced(int index) {
     
     if (auto* deck = senderShow->deckAt(index)) {
         connect(deck, &SlideDeck::activeArrangementChanged, this, &ShowViewModel::autoSaveShow);
+        connect(deck, &SlideDeck::globalBackgroundMediaChanged, this, [this, senderShow, deck](const QString&) {
+            int deckIdx = static_cast<int>(senderShow->decks().indexOf(deck));
+            if (deckIdx >= 0) {
+                int flatIdx = flatIndexForShowDeck(senderShow, deckIdx);
+                QModelIndex modelIdx = createIndex(flatIdx, 0);
+                emit dataChanged(modelIdx, modelIdx, {HasBackgroundVideoRole});
+                emit senderShow->dataChanged(senderShow->index(deckIdx, 0), senderShow->index(deckIdx, 0), {Show::HasBackgroundVideoRole});
+                if (!m_isReloadingDeck) {
+                    autoSaveShow();
+                }
+            }
+        });
     }
     int flatIdx = flatIndexForShowDeck(senderShow, index);
     QModelIndex qidx = createIndex(flatIdx, 0);
-    emit dataChanged(qidx, qidx, {NameRole, IsActiveRole});
+    emit dataChanged(qidx, qidx, {NameRole, IsActiveRole, HasBackgroundVideoRole});
     
     if (m_activeIndex == flatIdx) {
         emit activeDeckChanged(senderShow->deckAt(index));
+        emit activeScreenLayoutMappingsChanged();
     }
     
     for (Show* s : m_shows) {
@@ -635,7 +665,9 @@ void ShowViewModel::onDeckReplaced(int index) {
 
     emit showProgressTextChanged();
     emit loadedShowsChanged();
-    autoSaveShow();
+    if (!m_isReloadingDeck) {
+        autoSaveShow();
+    }
 }
 
 QVariantMap ShowViewModel::getLayoutProperties(const QString& layoutName) const {
@@ -919,9 +951,12 @@ void ShowViewModel::reloadDeck(const QString& sourceFile) {
     const QString targetFileName = QFileInfo(sourceFile).fileName();
     if (targetFileName.isEmpty()) return;
     QString fullPath = QDir(Library::slidedecksDir()).absoluteFilePath(targetFileName);
-    
+
+    m_isReloadingDeck = true;
+    QList<Show*> touchedShows;
     for (Show* s : m_shows) {
         if (!s) continue;
+        bool replacedInShow = false;
         for (int i = 0; i < s->deckCount(); ++i) {
             SlideDeck* existingDeck = s->deckAt(i);
             if (existingDeck &&
@@ -937,8 +972,19 @@ void ShowViewModel::reloadDeck(const QString& sourceFile) {
                         newDeck->setActiveArrangement("");
                     }
                     s->replaceDeck(i, newDeck);
+                    replacedInShow = true;
                 }
             }
+        }
+        if (replacedInShow) {
+            touchedShows.append(s);
+        }
+    }
+    m_isReloadingDeck = false;
+
+    for (Show* s : touchedShows) {
+        if (s && !s->sourceFile().isEmpty()) {
+            ShowSerializer::saveShowToFile(s);
         }
     }
 }
@@ -955,4 +1001,133 @@ bool ShowViewModel::isFirstDeckOfShow(int flatIndex) const {
     Show* curShow = showAtFlatIndex(flatIndex, &curDeckIdx);
     Show* prevShow = showAtFlatIndex(flatIndex - 1, &prevDeckIdx);
     return curShow != prevShow;
+}
+
+void ShowViewModel::refreshAvailableLayoutsCache() {
+    const QStringList files = Library::listLayoutFiles();
+    QStringList names;
+    names.reserve(files.size() + 2);
+    names.append(QStringLiteral("Disabled"));
+    names.append(QStringLiteral("Background Only"));
+    for (const QString& file : files) {
+        const QString base = QFileInfo(file).completeBaseName();
+        if (!base.isEmpty() && !names.contains(base)) {
+            names.append(base);
+        }
+    }
+    m_availableLayouts = std::move(names);
+}
+
+QStringList ShowViewModel::availableLayouts() const {
+    return m_availableLayouts;
+}
+
+void ShowViewModel::notifyAvailableLayoutsChanged() {
+    refreshAvailableLayoutsCache();
+    emit availableLayoutsChanged();
+    emit activeScreenLayoutMappingsChanged();
+}
+
+QMap<QString, QString> ShowViewModel::activeDeckDisplayLayouts() const {
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) {
+        return Show::defaultDisplayLayoutsForDeck(nullptr);
+    }
+    return s->deckDisplayLayouts(deckIdx);
+}
+
+QVariantList ShowViewModel::activeScreenLayoutMappings() const {
+    QVariantList list;
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) {
+        return list;
+    }
+    const QMap<QString, QString> map = s->deckDisplayLayouts(deckIdx);
+    auto appendRow = [&](const QString& screenName, const QString& layoutName) {
+        QVariantMap row;
+        row[QStringLiteral("screenName")] = screenName;
+        row[QStringLiteral("layoutFile")] = layoutName;
+        list.append(row);
+    };
+
+    if (map.contains(QStringLiteral("Audience"))) {
+        appendRow(QStringLiteral("Audience"), map.value(QStringLiteral("Audience")));
+    }
+    if (map.contains(QStringLiteral("Stage"))) {
+        appendRow(QStringLiteral("Stage"), map.value(QStringLiteral("Stage")));
+    }
+    for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+        if (it.key() == QLatin1String("Audience") || it.key() == QLatin1String("Stage")) {
+            continue;
+        }
+        appendRow(it.key(), it.value());
+    }
+    return list;
+}
+
+QString ShowViewModel::activeAudienceLayout() const {
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) {
+        return QStringLiteral("Default");
+    }
+    const QString aud = s->deckLayoutForScreen(deckIdx, QStringLiteral("Audience"));
+    return aud.isEmpty() ? QStringLiteral("Default") : aud;
+}
+
+bool ShowViewModel::activeAudienceSuppressesText() const {
+    SlideDeck* deck = activeDeck();
+    if (!deck) return false;
+    const QString aud = activeAudienceLayout();
+    if (aud.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
+        aud.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    const QVariantMap props = Library::getLayoutProperties(aud);
+    if (!props.isEmpty() && !props.value(QStringLiteral("hasMainText"), true).toBool()) {
+        // Only flag as suppressing text if this isn't an image-only layout on an image deck
+        const bool hasImg = props.value(QStringLiteral("hasSlideImage"), false).toBool();
+        if (!hasImg || !deck->components().contains(QStringLiteral("Images"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ShowViewModel::setActiveDeckScreenLayout(const QString& screenName, const QString& layoutFile) {
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) return;
+    s->setDeckLayoutForScreen(deckIdx, screenName, layoutFile);
+}
+
+void ShowViewModel::addActiveDeckScreenLayout(const QString& screenName, const QString& layoutFile) {
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) return;
+    if (s->deckLayoutForScreen(deckIdx, screenName).isEmpty()) {
+        s->setDeckLayoutForScreen(deckIdx, screenName, layoutFile);
+    }
+}
+
+void ShowViewModel::removeActiveDeckScreenLayout(const QString& screenName) {
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) return;
+    s->removeDeckLayoutForScreen(deckIdx, screenName);
+}
+
+void ShowViewModel::saveActiveDeck() {
+    SlideDeck* deck = activeDeck();
+    if (!deck) return;
+    ShowSerializer::saveDeckToFile(deck);
+    const QString srcFile = deck->sourceFile();
+    if (!srcFile.isEmpty()) {
+        reloadDeck(srcFile);
+    } else {
+        autoSaveShow();
+    }
+    emit deckLibraryChanged();
 }

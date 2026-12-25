@@ -37,6 +37,9 @@ public:
 
     SlideDeck* deck() const { return m_deck; }
     void setScreenModel(ScreenModel* model);
+    void setDisplayLayouts(const QMap<QString, QString>& layouts, bool emitUpdate = true);
+    QMap<QString, QString> effectiveDisplayLayouts() const;
+    void refreshCardLayouts();
 
 public slots:
     void setDeck(SlideDeck* deck);
@@ -130,4 +133,5 @@ private:
     int m_pendingFlushSlideIndex = -1;
     QTimer* m_saveTimer = nullptr;
     ScreenModel* m_screenModel = nullptr;
+    QMap<QString, QString> m_displayLayouts;
 };

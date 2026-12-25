@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QFile>
 #include "../inc/Arrangement.h"
+#include "../inc/Show.h"
 #include "../inc/ShowSerializer.h"
 #include "../inc/ScreenModel.h"
 #include <QJsonObject>
@@ -118,9 +119,10 @@ QVariant SlideDeckViewModel::data(const QModelIndex& index, int role) const {
         return slide->isFirst();
     } else if (role == LayoutsRole) {
         QJsonObject layoutsObj;
-        for (auto it = slide->layouts().constBegin(); it != slide->layouts().constEnd(); ++it) {
+        const QMap<QString, QString> effLayouts = effectiveDisplayLayouts();
+        for (auto it = effLayouts.constBegin(); it != effLayouts.constEnd(); ++it) {
             QString layout = it.value();
-            if (layout.endsWith(".fohl")) layout.chop(5);
+            if (layout.endsWith(".fohl", Qt::CaseInsensitive)) layout.chop(5);
             layoutsObj[it.key()] = layout;
         }
         return layoutsObj;
@@ -184,21 +186,8 @@ void SlideDeckViewModel::onComponentInserted(int index, const QString& name) {
     if (comps.contains(name) && !comps.value(name).isEmpty()) {
         newSlides = comps.value(name);
     } else {
-        QMap<QString, QString> defaultLayouts;
-        defaultLayouts["Audience"] = "Default.fohl";
-        defaultLayouts["Stage"] = "StageDefault.fohl";
-        
-        auto allComps = m_deck->components();
-        for (auto it = allComps.constBegin(); it != allComps.constEnd(); ++it) {
-            if (!it.value().isEmpty()) {
-                defaultLayouts = it.value().first().layouts;
-                break;
-            }
-        }
-
         SlideData emptySlide;
         emptySlide.lines.append("");
-        emptySlide.layouts = defaultLayouts;
         newSlides.append(emptySlide);
     }
     
@@ -211,7 +200,6 @@ void SlideDeckViewModel::onComponentInserted(int index, const QString& name) {
             bool isfirst = (i == 0);
             Slide* slide = new Slide(this, isfirst);
             slide->setPlainText(slideData.lines.join('\n'));
-            slide->setLayouts(slideData.layouts);
             slide->setForegroundImage(slideData.foregroundImage);
             slide->setProperty("componentName", name);
             slide->setProperty("arrangementIndex", index);
@@ -443,7 +431,6 @@ void SlideDeckViewModel::buildActiveSlides() {
                     slide = new Slide(slideData.lines.join('\n'), this, isfirst);
                 }
                 if (slide) {
-                    slide->setLayouts(slideData.layouts);
                     slide->setForegroundImage(slideData.foregroundImage);
                     slide->setProperty("componentName", compName);
                     slide->setProperty("arrangementIndex", arrIndex);
@@ -454,17 +441,6 @@ void SlideDeckViewModel::buildActiveSlides() {
         } else {
             Slide* slide = new Slide(this, isfirst);
             if (slide) {
-                // Try to infer layout from other components in the deck, otherwise default
-                QMap<QString, QString> defaultLayouts;
-                defaultLayouts["Audience"] = "Default.fohl";
-                defaultLayouts["Stage"] = "StageDefault.fohl";
-                for (auto it = comps.constBegin(); it != comps.constEnd(); ++it) {
-                    if (!it.value().isEmpty()) {
-                        defaultLayouts = it.value().first().layouts;
-                        break;
-                    }
-                }
-                slide->setLayouts(defaultLayouts);
                 slide->setProperty("componentName", compName);
                 slide->setProperty("arrangementIndex", arrIndex);
                 m_slides.append(slide);
@@ -637,7 +613,6 @@ void SlideDeckViewModel::flushSlidesToComponents(int lastEditedSlideIndex) {
 
         SlideData data;
         data.lines = slide->plainText().split(QLatin1Char('\n'));
-        data.layouts = slide->layouts();
         data.foregroundImage = slide->foregroundImage();
         
         currentInstance.slides.append(data);
@@ -677,22 +652,6 @@ Slide* SlideDeckViewModel::slideAt(int index) const {
 Slide* SlideDeckViewModel::appendSlide(const QString& text, bool isfirst) {
     beginInsertRows(QModelIndex(), static_cast<int>(m_slides.size()), static_cast<int>(m_slides.size()));
     auto* slide = text.isEmpty() ? new Slide(this, isfirst) : new Slide(text, this, isfirst);
-    if (!m_isFlushing) {
-        SlideData slideData;
-        slideData.lines = text.split('\n');
-        slideData.layouts["Audience"] = "Default.fohl";
-        slideData.layouts["Stage"] = "StageDefault.fohl";
-        
-        if (m_deck) {
-            // Find a default from the deck if possible
-            auto activeComps = m_deck->components();
-            if (!activeComps.isEmpty()) {
-                slideData.layouts = activeComps.first().first().layouts;
-            }
-        }
-        
-        slide->setLayouts(slideData.layouts);
-    }
     m_slides.append(slide);
     endInsertRows();
     emit slideAdded(static_cast<int>(m_slides.size()) - 1);
@@ -787,13 +746,6 @@ void SlideDeckViewModel::insertBlankSlideAfter(int index) {
     int newIndex = index + 1;
     beginInsertRows(QModelIndex(), newIndex, newIndex);
     Slide* slide = new Slide(this, false);
-    slide->setLayoutForScreen("Audience", "Default.fohl");
-    slide->setLayoutForScreen("Stage", "StageDefault.fohl");
-    
-    // Copy layouts from previous slide if it exists
-    if (index > 0 && index - 1 < m_slides.size()) {
-        slide->setLayouts(m_slides[index - 1]->layouts());
-    }
     slide->setProperty("componentName", compName);
     slide->setProperty("arrangementIndex", arrIndex);
     m_slides.insert(newIndex, slide);
@@ -943,15 +895,55 @@ int SlideDeckViewModel::arrangementIndexForSlideIndex(int slideIndex) const {
     return -1;
 }
 
+QMap<QString, QString> SlideDeckViewModel::effectiveDisplayLayouts() const {
+    if (!m_displayLayouts.isEmpty()) {
+        return m_displayLayouts;
+    }
+    return Show::defaultDisplayLayoutsForDeck(m_deck);
+}
+
+void SlideDeckViewModel::setDisplayLayouts(const QMap<QString, QString>& layouts, bool emitUpdate) {
+    QMap<QString, QString> normalized;
+    for (auto it = layouts.constBegin(); it != layouts.constEnd(); ++it) {
+        QString val = it.value().trimmed();
+        if (val.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive) ||
+            val.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) {
+            val.chop(5);
+        }
+        const QString key = it.key().trimmed();
+        if (!key.isEmpty() && !val.isEmpty()) {
+            normalized.insert(key, val);
+        }
+    }
+    if (m_displayLayouts == normalized) {
+        return;
+    }
+    m_displayLayouts = std::move(normalized);
+    if (!m_slides.isEmpty()) {
+        emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0),
+                         {LayoutsRole, CardLayoutRole});
+    }
+    if (emitUpdate) {
+        emit slidesUpdated();
+    }
+}
+
+void SlideDeckViewModel::refreshCardLayouts() {
+    if (!m_slides.isEmpty()) {
+        emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0), {CardLayoutRole});
+    }
+}
+
 QVariantMap SlideDeckViewModel::getSlideDataForPreview(int index) const {
     QVariantMap map;
     if (index >= 0 && index < m_slides.size()) {
         Slide* slide = m_slides[index];
         map["slideText"] = slide->plainText();
         QVariantMap layouts;
-        for (auto it = slide->layouts().constBegin(); it != slide->layouts().constEnd(); ++it) {
+        const QMap<QString, QString> effLayouts = effectiveDisplayLayouts();
+        for (auto it = effLayouts.constBegin(); it != effLayouts.constEnd(); ++it) {
             QString layout = it.value();
-            if (layout.endsWith(".fohl")) layout.chop(5);
+            if (layout.endsWith(".fohl", Qt::CaseInsensitive)) layout.chop(5);
             layouts[it.key()] = layout;
         }
         map["layouts"] = layouts;
@@ -975,6 +967,7 @@ QList<SlideData> SlideDeckViewModel::toSlideDataList() const {
     const int count = static_cast<int>(m_slides.size());
     QList<SlideData> dataList;
     dataList.reserve(count);
+    const QMap<QString, QString> effLayouts = effectiveDisplayLayouts();
 
     // Single-pass O(N) run-length grouping by arrangementIndex
     int runStart = 0;
@@ -988,7 +981,7 @@ QList<SlideData> SlideDeckViewModel::toSlideDataList() const {
         for (int i = runStart; i < runEnd; ++i) {
             SlideData data;
             data.lines = m_slides[i]->plainText().split(QLatin1Char('\n'));
-            data.layouts = m_slides[i]->layouts();
+            data.layouts = effLayouts;
             data.foregroundImage = m_slides[i]->foregroundImage();
             data.componentName = m_slides[i]->property("componentName").toString();
             data.groupSlideCount = runLen;
@@ -1014,16 +1007,24 @@ QString SlideDeckViewModel::selectedSlideText() const {
     return "";
 }
 
-QString SlideDeckViewModel::getLayoutForScreen(int index, const QString& screenName) const {
-    if (index >= 0 && index < m_slides.size()) {
-        QString layout = m_slides[index]->layoutForScreen(screenName);
-        if (layout.endsWith(".fohl")) layout.chop(5);
-        if (layout.isEmpty()) {
-            return (screenName == "Stage") ? "StageDefault" : "Default";
+QString SlideDeckViewModel::getLayoutForScreen(int /*index*/, const QString& screenName) const {
+    const QMap<QString, QString> effLayouts = effectiveDisplayLayouts();
+    QString layout = effLayouts.value(screenName);
+    if (layout.isEmpty()) {
+        for (auto it = effLayouts.constBegin(); it != effLayouts.constEnd(); ++it) {
+            if (it.key().compare(screenName, Qt::CaseInsensitive) == 0) {
+                layout = it.value();
+                break;
+            }
         }
-        return layout;
     }
-    return (screenName == "Stage") ? "StageDefault" : "Default";
+    if (layout.endsWith(".fohl", Qt::CaseInsensitive)) layout.chop(5);
+    if (layout.isEmpty()) {
+        return (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0)
+            ? QStringLiteral("StageDefault")
+            : QStringLiteral("Default");
+    }
+    return layout;
 }
 
 void SlideDeckViewModel::setScreenModel(ScreenModel* model) {
@@ -1033,16 +1034,11 @@ void SlideDeckViewModel::setScreenModel(ScreenModel* model) {
     }
     m_screenModel = model;
     if (m_screenModel) {
-        auto refreshCardLayouts = [this]() {
-            if (!m_slides.isEmpty()) {
-                emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0), {CardLayoutRole});
-            }
-        };
-        connect(m_screenModel, &ScreenModel::rowsInserted, this, refreshCardLayouts);
-        connect(m_screenModel, &ScreenModel::rowsRemoved, this, refreshCardLayouts);
-        connect(m_screenModel, &ScreenModel::modelReset, this, refreshCardLayouts);
+        connect(m_screenModel, &ScreenModel::rowsInserted, this, &SlideDeckViewModel::refreshCardLayouts);
+        connect(m_screenModel, &ScreenModel::rowsRemoved, this, &SlideDeckViewModel::refreshCardLayouts);
+        connect(m_screenModel, &ScreenModel::modelReset, this, &SlideDeckViewModel::refreshCardLayouts);
         connect(m_screenModel, &ScreenModel::dataChanged, this,
-                [refreshCardLayouts](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+                [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
                     if (roles.isEmpty() ||
                         roles.contains(ScreenModel::NameRole) ||
                         roles.contains(ScreenModel::DisabledRole) ||
@@ -1054,16 +1050,38 @@ void SlideDeckViewModel::setScreenModel(ScreenModel* model) {
 }
 
 QString SlideDeckViewModel::getCardLayout(int index) const {
-    if (index < 0 || index >= m_slides.size()) return "Default";
+    if (index < 0 || index >= m_slides.size()) return QStringLiteral("Default");
 
     const Slide* slide = m_slides[index];
-    const auto& layouts = slide->layouts();
+    const QMap<QString, QString> layouts = effectiveDisplayLayouts();
+
+    auto isUsableCardLayout = [&](QString candidate) -> bool {
+        if (candidate.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+            candidate.chop(5);
+        }
+        if (candidate.isEmpty() ||
+            candidate.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
+            candidate.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+            return false;
+        }
+        const QVariantMap props = Library::getLayoutProperties(candidate);
+        if (props.isEmpty()) {
+            return false;
+        }
+        const bool hasMain = props.value(QStringLiteral("hasMainText"), true).toBool();
+        const bool hasImgBox = props.value(QStringLiteral("hasSlideImage"), false).toBool();
+        const bool slideIsPureImage = slide && !slide->foregroundImage().isEmpty() && slide->plainText().trimmed().isEmpty();
+        if (slideIsPureImage) {
+            return hasImgBox || hasMain;
+        }
+        return hasMain;
+    };
 
     // Check if Audience screen is disabled in ScreenModel
     bool audienceDisabled = false;
     if (m_screenModel) {
         for (const auto& s : m_screenModel->screens()) {
-            if (s.name.compare("Audience", Qt::CaseInsensitive) == 0) {
+            if (s.name.compare(QLatin1String("Audience"), Qt::CaseInsensitive) == 0) {
                 if (s.disabled || s.hardwareDisplayIndex == -2) {
                     audienceDisabled = true;
                 }
@@ -1072,19 +1090,19 @@ QString SlideDeckViewModel::getCardLayout(int index) const {
         }
     }
 
-    // 1. Check "Audience" screen layout first (if Audience is not disabled)
+    // 1. Check "Audience" screen layout first (if Audience is not disabled and shows slide content)
     if (!audienceDisabled) {
-        QString audLayout = layouts.value("Audience");
-        if (audLayout.endsWith(".fohl")) audLayout.chop(5);
-        if (!audLayout.isEmpty() && audLayout != "Disabled") {
+        QString audLayout = layouts.value(QStringLiteral("Audience"));
+        if (audLayout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) audLayout.chop(5);
+        if (isUsableCardLayout(audLayout)) {
             return audLayout;
         }
     }
 
-    // 2. Check other non-Stage screens that are enabled
+    // 2. Check other non-Stage screens that are enabled and show slide content
     for (auto it = layouts.constBegin(); it != layouts.constEnd(); ++it) {
-        if (it.key().compare("Stage", Qt::CaseInsensitive) == 0 ||
-            it.key().compare("Audience", Qt::CaseInsensitive) == 0) {
+        if (it.key().compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0 ||
+            it.key().compare(QLatin1String("Audience"), Qt::CaseInsensitive) == 0) {
             continue;
         }
         if (m_screenModel) {
@@ -1101,37 +1119,39 @@ QString SlideDeckViewModel::getCardLayout(int index) const {
         }
 
         QString l = it.value();
-        if (l.endsWith(".fohl")) l.chop(5);
-        if (!l.isEmpty() && l != "Disabled") {
+        if (l.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) l.chop(5);
+        if (isUsableCardLayout(l)) {
             return l;
         }
     }
 
-    // 3. Fallback to "Default"
-    return "Default";
+    // 3. Fallback to clean content layout ("ImageDefault" for pure image slides if available, otherwise "Default")
+    if (slide && !slide->foregroundImage().isEmpty() &&
+        QFile::exists(QDir(Library::layoutsDir()).filePath(QStringLiteral("ImageDefault.fohl")))) {
+        return QStringLiteral("ImageDefault");
+    }
+    return QStringLiteral("Default");
 }
 
-void SlideDeckViewModel::setLayoutForScreen(int index, const QString& screenName, const QString& layoutFile) {
-    if (index >= 0 && index < m_slides.size()) {
-        QString file = layoutFile;
-        if (!file.endsWith(".fohl")) file += ".fohl";
-        m_slides[index]->setLayoutForScreen(screenName, file);
-        emit dataChanged(this->index(index, 0), this->index(index, 0), {LayoutsRole});
-        if (m_selectedSlideIndex == index) emitSelectedSlideChanged();
-        saveDeck();
-        emit slidesUpdated();
+void SlideDeckViewModel::setLayoutForScreen(int /*index*/, const QString& screenName, const QString& layoutFile) {
+    QMap<QString, QString> updated = effectiveDisplayLayouts();
+    QString clean = layoutFile.trimmed();
+    if (clean.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+        clean.chop(5);
+    }
+    if (!screenName.trimmed().isEmpty() && !clean.isEmpty()) {
+        updated.insert(screenName.trimmed(), clean);
+        setDisplayLayouts(updated, true);
     }
 }
 
-QJsonObject SlideDeckViewModel::getLayoutsForSlide(int index) const {
+QJsonObject SlideDeckViewModel::getLayoutsForSlide(int /*index*/) const {
     QJsonObject obj;
-    if (index >= 0 && index < m_slides.size()) {
-        auto map = m_slides[index]->layouts();
-        for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
-            QString layout = it.value();
-            if (layout.endsWith(".fohl")) layout.chop(5);
-            obj[it.key()] = layout;
-        }
+    const QMap<QString, QString> map = effectiveDisplayLayouts();
+    for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+        QString layout = it.value();
+        if (layout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) layout.chop(5);
+        obj[it.key()] = layout;
     }
     return obj;
 }
@@ -1175,17 +1195,10 @@ void SlideDeckViewModel::addImagesToDeck(const QVariantList& urls) {
     QDir destDir(destDirStr);
 
     QList<SlideData> newSlides;
-    QMap<QString, QString> defaultLayouts;
-    
     QString compName = "Images";
     auto comps = m_deck->components();
     QList<SlideData> compSlides = comps.value(compName);
-    if (!compSlides.isEmpty()) {
-        defaultLayouts = compSlides.last().layouts;
-    } else {
-        defaultLayouts["Audience"] = Library::ensureDefaultImageLayout();
-        defaultLayouts["Stage"] = "StageDefault.fohl";
-    }
+    Library::ensureDefaultImageLayout();
 
     for (const QVariant& var : urls) {
         QUrl url = var.toUrl();
@@ -1206,7 +1219,6 @@ void SlideDeckViewModel::addImagesToDeck(const QVariantList& urls) {
         if (QFile::copy(srcInfo.absoluteFilePath(), destPath)) {
             SlideData data;
             data.lines = {""};
-            data.layouts = defaultLayouts;
             QDir mediaDir(Library::mediaDir());
             data.foregroundImage = mediaDir.relativeFilePath(destPath);
             newSlides.append(data);

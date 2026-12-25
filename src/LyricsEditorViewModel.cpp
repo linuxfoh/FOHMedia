@@ -195,7 +195,6 @@ LyricsEditorViewModel::LyricsEditorViewModel(QObject* parent)
       m_libraryDeckModel(new LibraryDeckListModel(this)),
       m_filteredLibraryModel(new LibraryDeckFilterProxyModel(this)) {
     m_filteredLibraryModel->setSourceModel(m_libraryDeckModel);
-    refreshAvailableLayoutsCache();
     newDeck();
     refreshLibrary();
 }
@@ -325,79 +324,6 @@ QString LyricsEditorViewModel::rawLyricsText() const {
     return m_rawLyricsText;
 }
 
-QVariantList LyricsEditorViewModel::screenLayoutMappings() const {
-    QVariantList list;
-    for (auto it = m_screenLayouts.constBegin(); it != m_screenLayouts.constEnd(); ++it) {
-        QVariantMap map;
-        map["screenName"] = it.key();
-        map["layoutFile"] = it.value();
-        list.append(map);
-    }
-    return list;
-}
-
-void LyricsEditorViewModel::setScreenLayoutMapping(const QString& screenName, const QString& layoutFile) {
-    QString normalized = layoutFile;
-    if (normalized.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
-        normalized.chop(5);
-    }
-    if (m_screenLayouts.value(screenName) != normalized) {
-        m_screenLayouts[screenName] = normalized;
-        if (m_currentDeck) {
-            auto comps = m_currentDeck->components();
-            for (auto it = comps.begin(); it != comps.end(); ++it) {
-                for (int i = 0; i < it.value().size(); ++i) {
-                    it.value()[i].layouts[screenName] = normalized;
-                }
-            }
-            m_currentDeck->setComponents(comps);
-        }
-        emit screenLayoutMappingsChanged();
-    }
-}
-
-void LyricsEditorViewModel::removeScreenLayoutMapping(const QString& screenName) {
-    if (m_screenLayouts.contains(screenName)) {
-        m_screenLayouts.remove(screenName);
-        if (m_currentDeck) {
-            auto comps = m_currentDeck->components();
-            for (auto it = comps.begin(); it != comps.end(); ++it) {
-                for (int i = 0; i < it.value().size(); ++i) {
-                    it.value()[i].layouts.remove(screenName);
-                }
-            }
-            m_currentDeck->setComponents(comps);
-        }
-        emit screenLayoutMappingsChanged();
-    }
-}
-
-void LyricsEditorViewModel::addScreenLayoutMapping(const QString& screenName, const QString& layoutFile) {
-    if (!m_screenLayouts.contains(screenName)) {
-        setScreenLayoutMapping(screenName, layoutFile);
-    }
-}
-
-void LyricsEditorViewModel::refreshAvailableLayoutsCache() {
-    const QStringList files = Library::listLayoutFiles();
-    QStringList names;
-    names.reserve(files.size() + 1);
-    names.append(QStringLiteral("Disabled"));
-    for (const QString& file : files) {
-        names.append(QFileInfo(file).completeBaseName());
-    }
-    m_availableLayouts = std::move(names);
-}
-
-QStringList LyricsEditorViewModel::availableLayouts() const {
-    return m_availableLayouts;
-}
-
-void LyricsEditorViewModel::notifyAvailableLayoutsChanged() {
-    refreshAvailableLayoutsCache();
-    emit availableLayoutsChanged();
-}
-
 void LyricsEditorViewModel::setRawLyricsText(const QString& text) {
     if (m_rawLyricsText != text) {
         m_rawLyricsText = text;
@@ -471,10 +397,7 @@ void LyricsEditorViewModel::newDeck() {
     
     static_cast<ArrangementViewModel*>(m_arrangementModel)->setDeck(m_currentDeck);
     m_previewDeckModel->setDeck(m_currentDeck);
-    m_screenLayouts.clear();
-    m_screenLayouts["Audience"] = "Default";
-    m_screenLayouts["Stage"] = "StageDefault";
-    
+
     setRawLyricsText("");
     syncImageSlidesModelFromDeck();
     emit currentTitleChanged();
@@ -487,13 +410,11 @@ void LyricsEditorViewModel::newDeck() {
     emit currentDeckChanged();
     emit currentSourceFileChanged();
     emit availableComponentsChanged();
-    emit screenLayoutMappingsChanged();
     emit imageSlidesChanged();
 }
 
 void LyricsEditorViewModel::newImageDeck(const QString& title) {
     Library::ensureDefaultImageLayout();
-    notifyAvailableLayoutsChanged();
 
     if (m_currentDeck) {
         m_currentDeck->deleteLater();
@@ -509,9 +430,6 @@ void LyricsEditorViewModel::newImageDeck(const QString& title) {
 
     static_cast<ArrangementViewModel*>(m_arrangementModel)->setDeck(m_currentDeck);
     m_previewDeckModel->setDeck(m_currentDeck);
-    m_screenLayouts.clear();
-    m_screenLayouts[QStringLiteral("Audience")] = QStringLiteral("ImageDefault");
-    m_screenLayouts[QStringLiteral("Stage")] = QStringLiteral("StageDefault");
 
     updateRawTextFromDeck();
     syncImageSlidesModelFromDeck();
@@ -525,7 +443,6 @@ void LyricsEditorViewModel::newImageDeck(const QString& title) {
     emit currentDeckChanged();
     emit currentSourceFileChanged();
     emit availableComponentsChanged();
-    emit screenLayoutMappingsChanged();
     emit imageSlidesChanged();
 }
 
@@ -545,40 +462,6 @@ void LyricsEditorViewModel::loadFromLibrary(const QString& filename) {
     static_cast<ArrangementViewModel*>(m_arrangementModel)->setDeck(m_currentDeck);
     m_previewDeckModel->setDeck(m_currentDeck);
     
-    // Extract layouts from the first non-empty slide in component order
-    m_screenLayouts.clear();
-    const auto comps = m_currentDeck->components();
-    QStringList searchOrder = m_currentDeck->componentOrder();
-    for (auto it = comps.constBegin(); it != comps.constEnd(); ++it) {
-        if (!searchOrder.contains(it.key())) {
-            searchOrder.append(it.key());
-        }
-    }
-    for (const QString& compName : searchOrder) {
-        const auto& slides = comps.value(compName);
-        if (!slides.isEmpty()) {
-            m_screenLayouts = slides.first().layouts;
-            for (auto it = m_screenLayouts.begin(); it != m_screenLayouts.end(); ++it) {
-                if (it.value().endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
-                    it.value().chop(5);
-                }
-            }
-            break;
-        }
-    }
-    if (!m_screenLayouts.contains("Audience")) {
-        if (isCurrentDeckImageDeck()) {
-            QString imgLayout = Library::ensureDefaultImageLayout();
-            if (imgLayout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
-                imgLayout.chop(5);
-            }
-            m_screenLayouts["Audience"] = imgLayout.isEmpty() ? QStringLiteral("ImageDefault") : imgLayout;
-        } else {
-            m_screenLayouts["Audience"] = QStringLiteral("Default");
-        }
-    }
-    if (!m_screenLayouts.contains("Stage")) m_screenLayouts["Stage"] = QStringLiteral("StageDefault");
-    
     updateRawTextFromDeck();
     syncImageSlidesModelFromDeck();
     
@@ -592,7 +475,6 @@ void LyricsEditorViewModel::loadFromLibrary(const QString& filename) {
     emit currentDeckChanged();
     emit currentSourceFileChanged();
     emit availableComponentsChanged();
-    emit screenLayoutMappingsChanged();
     emit imageSlidesChanged();
 }
 
@@ -740,7 +622,6 @@ void LyricsEditorViewModel::updateDeckFromRawText() {
             if (!parsingDuplicate && !currentComp.isEmpty() && !currentLines.isEmpty()) {
                 SlideData data;
                 data.lines = currentLines;
-                data.layouts = m_screenLayouts;
                 components[currentComp].append(data);
                 currentLines.clear();
             } else if (parsingDuplicate) {
@@ -753,7 +634,6 @@ void LyricsEditorViewModel::updateDeckFromRawText() {
             if (!parsingDuplicate && !currentComp.isEmpty() && !currentLines.isEmpty()) {
                 SlideData data;
                 data.lines = currentLines;
-                data.layouts = m_screenLayouts;
                 components[currentComp].append(data);
                 currentLines.clear();
             } else if (parsingDuplicate) {
@@ -778,7 +658,6 @@ void LyricsEditorViewModel::updateDeckFromRawText() {
     if (!parsingDuplicate && !currentComp.isEmpty() && !currentLines.isEmpty()) {
         SlideData data;
         data.lines = currentLines;
-        data.layouts = m_screenLayouts;
         components[currentComp].append(data);
     }
     
@@ -795,17 +674,12 @@ void LyricsEditorViewModel::updateDeckFromRawText() {
 
         if (hasOldImages) {
             // Keep image components authoritative so blank overlay lines cannot shift or duplicate text
-            // across slide indices during raw-text round-trips. Apply updated screen layouts in-place.
-            QList<SlideData> preserved = oldSlides;
-            for (auto& s : preserved) {
-                s.layouts = m_screenLayouts;
-            }
-            components[compName] = preserved;
+            // across slide indices during raw-text round-trips.
+            components[compName] = oldSlides;
         } else if (components[compName].isEmpty()) {
             // Do not fabricate a phantom blank slide for an empty Images component
             if (compName != QLatin1String("Images")) {
                 SlideData data;
-                data.layouts = m_screenLayouts;
                 components[compName].append(data);
             }
         }
@@ -1052,7 +926,6 @@ void LyricsEditorViewModel::addImageSlidesFromUrls(const QVariantList& fileUrls)
 
         SlideData data;
         data.lines = {QString()};
-        data.layouts = m_screenLayouts;
         data.foregroundImage = relPath;
         compSlides.append(data);
         appended.append(data);

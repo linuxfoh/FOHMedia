@@ -26,6 +26,9 @@ SplitView {
         confirmRemoveDeckDialog.visible ||
         renameDialog.visible ||
         cloneDialog.visible ||
+        displayLayoutsDialog.visible ||
+        deleteServiceMappingDialog.visible ||
+        serviceDeckBgVideoDialog.visible ||
         deleteTimerDialog.visible ||
         serviceFileDialog.visible ||
         window.hasGlobalDialog
@@ -1791,6 +1794,334 @@ SplitView {
             anchors.fill: parent
             anchors.margins: 10
 
+            FohDialog {
+                id: displayLayoutsDialog
+                title: "Display Layouts & Media"
+                subtitle: AppContext.slideDeckModel.deck
+                          ? ("Service deck: " + AppContext.slideDeckModel.deck.name)
+                          : "Assign display layouts for this slide deck in the service"
+                iconName: "monitor"
+                acceptText: "Done"
+                rejectText: ""
+                width: 480
+
+                readonly property var unmappedScreens: {
+                    let mappings = AppContext.showModel.activeScreenLayoutMappings || []
+                    let currentNames = mappings.map(function(m) { return m.screenName })
+                    let allScreens = AppContext.screenModel.getScreenNames() || []
+                    return allScreens.filter(function(s) { return currentNames.indexOf(s) === -1 })
+                }
+                readonly property string bgVideoPath:
+                    (AppContext.slideDeckModel.deck && AppContext.slideDeckModel.deck.globalBackgroundMedia)
+                    ? AppContext.slideDeckModel.deck.globalBackgroundMedia
+                    : ""
+
+                onOpened: {
+                    AppContext.showModel.notifyAvailableLayoutsChanged()
+                }
+
+                contentItem: ColumnLayout {
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Label {
+                            text: "DISPLAY LAYOUTS (THIS SERVICE)"
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.9
+                            color: "#9a9ca8"
+                            Layout.fillWidth: true
+                        }
+
+                        AbstractButton {
+                            id: dlgAddDisplayBtn
+                            enabled: displayLayoutsDialog.unmappedScreens.length > 0
+                            focusPolicy: Qt.NoFocus
+                            padding: 0
+                            implicitHeight: 26
+                            implicitWidth: dlgAddLayRow.implicitWidth + 16
+                            opacity: enabled ? 1.0 : 0.4
+                            onClicked: dlgAddScreenLayoutMenu.open()
+
+                            background: Rectangle {
+                                radius: 5
+                                color: dlgAddDisplayBtn.hovered ? "#2e2e38" : "#18181d"
+                                border.color: dlgAddDisplayBtn.hovered ? palette.highlight : "#32323c"
+                                border.width: 1
+                                Behavior on border.color { ColorAnimation { duration: 100 } }
+                            }
+                            contentItem: Item {
+                                RowLayout {
+                                    id: dlgAddLayRow
+                                    anchors.centerIn: parent
+                                    spacing: 5
+                                    Image {
+                                        source: "qrc:/fohmedia/icons/display-plus.svg"
+                                        sourceSize: Qt.size(13, 13)
+                                        width: 13; height: 13
+                                    }
+                                    Label {
+                                        text: "Add Display"
+                                        font.pixelSize: 11
+                                        color: "#d8dae4"
+                                    }
+                                }
+                            }
+                            FohToolTip {
+                                visible: parent.hovered
+                                text: displayLayoutsDialog.unmappedScreens.length > 0
+                                      ? "Map an additional display layout for this service item"
+                                      : "All configured displays are already mapped"
+                            }
+
+                            Menu {
+                                id: dlgAddScreenLayoutMenu
+                                y: parent.height + 2
+
+                                Instantiator {
+                                    model: displayLayoutsDialog.unmappedScreens
+                                    onObjectAdded: function(index, object) { dlgAddScreenLayoutMenu.insertItem(index, object) }
+                                    onObjectRemoved: function(index, object) { dlgAddScreenLayoutMenu.removeItem(object) }
+                                    delegate: MenuItem {
+                                        text: modelData
+                                        onTriggered: {
+                                            AppContext.showModel.addActiveDeckScreenLayout(modelData, "Default")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Repeater {
+                            model: AppContext.showModel.activeScreenLayoutMappings
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Image {
+                                    source: "qrc:/fohmedia/icons/monitor.svg"
+                                    sourceSize: Qt.size(14, 14)
+                                    width: 14; height: 14
+                                    opacity: 0.7
+                                }
+
+                                Label {
+                                    text: modelData.screenName
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                    color: "#d4d6e0"
+                                    Layout.preferredWidth: 100
+                                    elide: Text.ElideRight
+                                }
+
+                                ComboBox {
+                                    id: svcLayoutCombo
+                                    Layout.fillWidth: true
+                                    model: AppContext.showModel.availableLayouts
+                                    onActivated: function(idx) {
+                                        let chosen = textAt(idx)
+                                        if (chosen !== "") {
+                                            AppContext.showModel.setActiveDeckScreenLayout(modelData.screenName, chosen)
+                                        }
+                                    }
+                                }
+                                Binding {
+                                    target: svcLayoutCombo
+                                    property: "currentIndex"
+                                    value: {
+                                        let list = AppContext.showModel.availableLayouts
+                                        if (!list || list.length === 0) return -1
+                                        let target = (modelData.layoutFile || "").replace(/\.fohl$/i, "")
+                                        let idx = list.indexOf(target)
+                                        if (idx >= 0) return idx
+                                        return list.indexOf(modelData.layoutFile || "")
+                                    }
+                                }
+
+                                FohIconButton {
+                                    iconName: "trash"
+                                    iconSize: 14
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    destructive: true
+                                    visible: modelData.screenName !== "Audience" && modelData.screenName !== "Stage"
+                                    tooltipText: "Remove layout mapping"
+                                    onClicked: {
+                                        deleteServiceMappingDialog.screenName = modelData.screenName
+                                        deleteServiceMappingDialog.open()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: "#2b2b34"
+                        Layout.topMargin: 2
+                    }
+
+                    // Background Video Picker Row (persisted on the library SlideDeck)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Label {
+                            text: "Background"
+                            font.pixelSize: 12
+                            font.bold: true
+                            color: "#b4b6c2"
+                            Layout.preferredWidth: 122
+                        }
+
+                        Rectangle {
+                            id: svcBgVideoChip
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            radius: 6
+                            color: svcBgChipHover.containsMouse ? "#24242d" : "#18181d"
+                            border.color: displayLayoutsDialog.bgVideoPath !== ""
+                                          ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.5)
+                                          : (svcBgChipHover.containsMouse ? "#424452" : "#2d2d36")
+                            border.width: 1
+                            Behavior on color { ColorAnimation { duration: 100 } }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 9
+                                anchors.rightMargin: 4
+                                spacing: 7
+
+                                Image {
+                                    source: "qrc:/fohmedia/icons/video.svg"
+                                    sourceSize: Qt.size(14, 14)
+                                    width: 14; height: 14
+                                    opacity: displayLayoutsDialog.bgVideoPath !== "" ? 1.0 : 0.55
+                                }
+
+                                Label {
+                                    text: displayLayoutsDialog.bgVideoPath !== ""
+                                          ? displayLayoutsDialog.bgVideoPath.split('/').pop()
+                                          : "None — click to choose video..."
+                                    elide: Text.ElideMiddle
+                                    Layout.fillWidth: true
+                                    font.pixelSize: 12
+                                    color: displayLayoutsDialog.bgVideoPath !== "" ? "#eceef4" : "#747684"
+                                    font.italic: displayLayoutsDialog.bgVideoPath === ""
+                                }
+
+                                FohIconButton {
+                                    id: svcClearBgVideoBtn
+                                    iconName: "close"
+                                    iconSize: 12
+                                    implicitWidth: 24
+                                    implicitHeight: 24
+                                    destructive: true
+                                    visible: displayLayoutsDialog.bgVideoPath !== ""
+                                    tooltipText: "Remove Background Video"
+                                    z: 2
+                                    onClicked: {
+                                        if (AppContext.slideDeckModel.deck) {
+                                            AppContext.slideDeckModel.deck.globalBackgroundMedia = ""
+                                            AppContext.showModel.saveActiveDeck()
+                                        }
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                id: svcBgChipHover
+                                anchors.fill: parent
+                                anchors.rightMargin: svcClearBgVideoBtn.visible ? 30 : 0
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: serviceDeckBgVideoDialog.open()
+                            }
+
+                            FohToolTip {
+                                visible: svcBgChipHover.containsMouse && !svcClearBgVideoBtn.hovered
+                                text: displayLayoutsDialog.bgVideoPath !== ""
+                                      ? ("Change Background Video\nCurrent: " + displayLayoutsDialog.bgVideoPath)
+                                      : "Select Background Video"
+                            }
+                        }
+                    }
+                }
+            }
+
+            MediaPickerDialog {
+                id: serviceDeckBgVideoDialog
+                mediaType: "video"
+                onFileSelected: function(filePath, fileUrl) {
+                    if (AppContext.slideDeckModel.deck) {
+                        AppContext.slideDeckModel.deck.globalBackgroundMedia = filePath
+                        AppContext.showModel.saveActiveDeck()
+                    }
+                }
+            }
+
+            FohDialog {
+                id: deleteServiceMappingDialog
+                title: "Remove Screen Layout"
+                subtitle: "This display will revert to its default layout for this service item"
+                iconName: "trash"
+                destructive: true
+                acceptText: "Remove"
+                rejectText: "Cancel"
+                width: 420
+                property string screenName: ""
+
+                contentItem: ColumnLayout {
+                    spacing: 10
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: "Remove the layout mapping for this display?"
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 13
+                        color: "#d8dae4"
+                        lineHeight: 1.4
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: rmSvcMapLbl.implicitHeight + 16
+                        radius: 6
+                        color: "#15151a"
+                        border.width: 1
+                        border.color: Qt.rgba(0.97, 0.44, 0.44, 0.28)
+
+                        Label {
+                            id: rmSvcMapLbl
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            text: deleteServiceMappingDialog.screenName
+                            textFormat: Text.PlainText
+                            font.pixelSize: 13
+                            font.bold: true
+                            color: "#f2f3f8"
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                onAccepted: {
+                    AppContext.showModel.removeActiveDeckScreenLayout(deleteServiceMappingDialog.screenName)
+                }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 Label {
@@ -1837,6 +2168,50 @@ SplitView {
                     tooltipText: "Rename Arrangement"
                     tooltipShortcut: "Ctrl+R"
                     onClicked: servicesView.openRenameArrangementDialog()
+                }
+
+                Item { Layout.fillWidth: true }
+
+                // Operator cue indicator when Arrangement Editor is collapsed and Audience text is suppressed
+                Rectangle {
+                    visible: !servicesView.isEditingArrangement && AppContext.showModel.activeAudienceSuppressesText
+                    radius: 5
+                    implicitHeight: 24
+                    implicitWidth: collapsedAudBadgeRow.implicitWidth + 14
+                    color: Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.14)
+                    border.color: Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.48)
+                    border.width: 1
+
+                    RowLayout {
+                        id: collapsedAudBadgeRow
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        Image {
+                            source: "qrc:/fohmedia/icons/monitor.svg"
+                            sourceSize: Qt.size(11, 11)
+                            width: 11; height: 11
+                            opacity: 0.85
+                        }
+                        Label {
+                            text: "Audience · " + AppContext.showModel.activeAudienceLayout
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: "#fcd34d"
+                        }
+                    }
+
+                    FohToolTip {
+                        visible: collapsedAudHover.containsMouse
+                        text: "Slide cards show lyric content for cueing while Audience uses '" + AppContext.showModel.activeAudienceLayout + "'"
+                    }
+                    MouseArea {
+                        id: collapsedAudHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: displayLayoutsDialog.open()
+                    }
                 }
             }
 
@@ -2085,6 +2460,106 @@ SplitView {
                         }
 
                         Item { Layout.fillWidth: true }
+
+                        // Per-Show Screen -> Layout Indicators + Popup Trigger
+                        RowLayout {
+                            spacing: 6
+                            visible: AppContext.slideDeckModel.deck !== null
+
+                            Repeater {
+                                model: AppContext.showModel.activeScreenLayoutMappings
+
+                                delegate: Rectangle {
+                                    id: screenLayoutPill
+                                    readonly property bool isDisabledLayout: (modelData.layoutFile || "") === "Disabled"
+                                    readonly property bool isBgOnlyLayout: (modelData.layoutFile || "") === "Background Only"
+                                    readonly property bool isStageScreen: (modelData.screenName || "") === "Stage"
+                                    implicitHeight: 24
+                                    implicitWidth: pillInnerRow.implicitWidth + 14
+                                    radius: 5
+                                    color: isDisabledLayout
+                                           ? "#16161b"
+                                           : (isBgOnlyLayout
+                                              ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, pillHover.containsMouse ? 0.22 : 0.14)
+                                              : (isStageScreen
+                                                 ? (pillHover.containsMouse ? "#1e2a3a" : "#182230")
+                                                 : (pillHover.containsMouse ? "#262630" : "#18181d")))
+                                    border.color: isDisabledLayout
+                                                  ? "#2a2a34"
+                                                  : (isBgOnlyLayout
+                                                     ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.55)
+                                                     : (isStageScreen ? "#2e4668" : "#32323c"))
+                                    border.width: 1
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+
+                                    RowLayout {
+                                        id: pillInnerRow
+                                        anchors.centerIn: parent
+                                        spacing: 5
+
+                                        Image {
+                                            source: "qrc:/fohmedia/icons/monitor.svg"
+                                            sourceSize: Qt.size(11, 11)
+                                            width: 11; height: 11
+                                            opacity: screenLayoutPill.isDisabledLayout ? 0.35 : 0.72
+                                        }
+                                        Label {
+                                            text: modelData.screenName
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                            color: screenLayoutPill.isDisabledLayout ? "#666876" : "#9ea1b0"
+                                        }
+                                        Label {
+                                            text: "\u00B7"
+                                            font.pixelSize: 10
+                                            color: "#5c5e6c"
+                                        }
+                                        Label {
+                                            text: modelData.layoutFile
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                            color: screenLayoutPill.isDisabledLayout
+                                                   ? "#6d6f7e"
+                                                   : (screenLayoutPill.isBgOnlyLayout
+                                                      ? "#fcd34d"
+                                                      : (screenLayoutPill.isStageScreen ? "#93c5fd" : "#e8eaf2"))
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: pillHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: displayLayoutsDialog.open()
+                                    }
+
+                                    FohToolTip {
+                                        visible: pillHover.containsMouse
+                                        text: modelData.screenName + " Layout: " + modelData.layoutFile + " (click to configure)"
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 1
+                                height: 16
+                                color: "#343440"
+                                Layout.alignment: Qt.AlignVCenter
+                                Layout.leftMargin: 2
+                                Layout.rightMargin: 2
+                            }
+
+                            FohIconButton {
+                                id: openDisplayLayoutsBtn
+                                iconName: "sliders"
+                                iconSize: 15
+                                implicitWidth: 28
+                                implicitHeight: 28
+                                tooltipText: "Display Layouts & Media"
+                                onClicked: displayLayoutsDialog.open()
+                            }
+                        }
                     }
 
                     Rectangle {

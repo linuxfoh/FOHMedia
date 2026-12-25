@@ -112,7 +112,6 @@ void ensureDirectories() {
     if (!QFile::exists(defaultStage)) {
         SlideLayout l;
         l.name = "StageDefault";
-        l.targetScreen = "Stage";
         l.fontColor = QColor("#FFFF00"); // high contrast yellow
         l.backgroundColor = QColor("#000000"); // black background
         l.textBounds = QRect(100, 100, 1720, 440); // Top half
@@ -203,7 +202,6 @@ QString ensureDefaultImageLayout() {
         ensureDirectories();
         SlideLayout l;
         l.name = QStringLiteral("ImageDefault");
-        l.targetScreen = QStringLiteral("Audience");
         l.width = 1920;
         l.height = 1080;
         l.backgroundColor = Qt::black;
@@ -233,6 +231,21 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
         layoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
         layoutName.compare(QLatin1String("Disabled.fohl"), Qt::CaseInsensitive) == 0) {
         return {};
+    }
+    if (layoutName.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0 ||
+        layoutName.compare(QLatin1String("Background Only.fohl"), Qt::CaseInsensitive) == 0) {
+        QVariantMap bgOnly;
+        bgOnly[QStringLiteral("name")] = QStringLiteral("Background Only");
+        bgOnly[QStringLiteral("width")] = 1920;
+        bgOnly[QStringLiteral("height")] = 1080;
+        bgOnly[QStringLiteral("backgroundColor")] = QStringLiteral("#ff000000");
+        bgOnly[QStringLiteral("backgroundImage")] = QString();
+        bgOnly[QStringLiteral("hasMainText")] = false;
+        bgOnly[QStringLiteral("hasNextText")] = false;
+        bgOnly[QStringLiteral("hasSlideImage")] = false;
+        bgOnly[QStringLiteral("timers")] = QVariantList{};
+        bgOnly[QStringLiteral("customElements")] = QVariantList{};
+        return bgOnly;
     }
     QString filename = layoutName;
     if (!filename.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive) &&
@@ -295,7 +308,6 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
     map["nextIsItalic"] = layout.nextIsItalic;
     map["nextAllCaps"] = layout.nextAllCaps;
     map["nextAlignment"] = static_cast<int>(layout.nextAlignment);
-    map["targetScreen"] = layout.targetScreen;
     map["backgroundImage"] = layout.backgroundImage;
 
     map["hasSlideImage"] = layout.hasSlideImage;

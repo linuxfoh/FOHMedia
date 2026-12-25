@@ -253,7 +253,7 @@ Item {
                 anchors.rightMargin: 12
                 spacing: 8
 
-                // Active Layout Title & Screen Pill
+                // Active Layout Title & Canvas Resolution Pill
                 RowLayout {
                     spacing: 6
                     visible: AppContext.layoutEditorModel.hasActiveLayout
@@ -265,18 +265,18 @@ Item {
                     }
                     Rectangle {
                         radius: 4
-                        color: AppContext.layoutEditorModel.targetScreen === "Stage" ? "#1f3247" : "#3a2815"
-                        border.color: AppContext.layoutEditorModel.targetScreen === "Stage" ? "#3b82f6" : "#ff8c00"
+                        color: "#22232b"
+                        border.color: "#343644"
                         border.width: 1
-                        implicitWidth: screenPillLbl.implicitWidth + 12
+                        implicitWidth: resPillLbl.implicitWidth + 12
                         implicitHeight: 20
                         Label {
-                            id: screenPillLbl
+                            id: resPillLbl
                             anchors.centerIn: parent
-                            text: AppContext.layoutEditorModel.targetScreen
+                            text: AppContext.layoutEditorModel.canvasWidth + "\u00D7" + AppContext.layoutEditorModel.canvasHeight
                             font.pixelSize: 10
                             font.bold: true
-                            color: AppContext.layoutEditorModel.targetScreen === "Stage" ? "#93c5fd" : "#fdba74"
+                            color: "#a8acb8"
                         }
                     }
                 }
@@ -610,16 +610,16 @@ Item {
 
                                     Rectangle {
                                         radius: 3
-                                        color: model.targetScreen === "Stage" ? "#1e2e42" : "#2c251c"
+                                        color: "#22232b"
                                         implicitWidth: tagLbl.implicitWidth + 8
                                         implicitHeight: 16
                                         Label {
                                             id: tagLbl
                                             anchors.centerIn: parent
-                                            text: model.targetScreen === "Stage" ? "STG" : "AUD"
+                                            text: model.resolution || "1920\u00D71080"
                                             font.pixelSize: 9
                                             font.bold: true
-                                            color: model.targetScreen === "Stage" ? "#60a5fa" : "#fb923c"
+                                            color: "#8e909e"
                                         }
                                     }
                                 }
@@ -1609,17 +1609,6 @@ Item {
                                     }
                                 }
 
-                                Label { text: "Target Screen"; color: "#8b8b98"; font.pixelSize: 11 }
-                                ComboBox {
-                                    Layout.fillWidth: true
-                                    model: AppContext.screenModel.getScreenNames()
-                                    currentIndex: {
-                                        let names = AppContext.screenModel.getScreenNames()
-                                        return names.indexOf(AppContext.layoutEditorModel.targetScreen)
-                                    }
-                                    onActivated: AppContext.layoutEditorModel.targetScreen = currentText
-                                }
-
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 6
@@ -1776,12 +1765,40 @@ Item {
     FohDialog {
         id: newLayoutDialog
         title: "New Layout"
-        subtitle: "Create a layout template for a target display"
+        subtitle: "Choose a geometry preset and starting template"
         iconName: "plus"
         acceptText: "Create Layout"
         rejectText: "Cancel"
         acceptEnabled: layoutNameField.text.trim() !== ""
-        width: 420
+        width: 440
+
+        property var geometryPresets: []
+        readonly property var templateOptions: [
+            { label: "Standard (Main Text)", id: "standard" },
+            { label: "Confidence (Main + Next Text)", id: "confidence" },
+            { label: "Image Slide (Slide Image + Main Text)", id: "image" },
+            { label: "Blank Canvas", id: "blank" }
+        ]
+
+        function rebuildGeometryPresets() {
+            let items = []
+            let count = AppContext.screenModel ? AppContext.screenModel.rowCount() : 0
+            for (let i = 0; i < count; ++i) {
+                let s = AppContext.screenModel.screenAt(i)
+                let w = (s && s.width > 0) ? s.width : 1920
+                let h = (s && s.height > 0) ? s.height : 1080
+                let name = (s && s.name) ? s.name : ("Display " + (i + 1))
+                items.push({
+                    label: name + " (" + w + " \u00D7 " + h + ")",
+                    width: w,
+                    height: h
+                })
+            }
+            items.push({ label: "1080p HD (1920 \u00D7 1080)", width: 1920, height: 1080 })
+            items.push({ label: "720p HD (1280 \u00D7 720)", width: 1280, height: 720 })
+            items.push({ label: "4K UHD (3840 \u00D7 2160)", width: 3840, height: 2160 })
+            newLayoutDialog.geometryPresets = items
+        }
 
         contentItem: ColumnLayout {
             spacing: 14
@@ -1811,7 +1828,7 @@ Item {
                 spacing: 6
 
                 Label {
-                    text: "TARGET DISPLAY"
+                    text: "PRESET GEOMETRY FROM"
                     font.pixelSize: 10
                     font.bold: true
                     font.letterSpacing: 0.8
@@ -1819,25 +1836,61 @@ Item {
                 }
 
                 ComboBox {
-                    id: layoutTypeCombo
+                    id: geometryPresetCombo
                     Layout.fillWidth: true
                     implicitHeight: 36
-                    model: {
-                        let names = AppContext.screenModel.getScreenNames()
-                        return (names && names.length > 0) ? names : ["Audience", "Stage"]
-                    }
+                    textRole: "label"
+                    model: newLayoutDialog.geometryPresets
                     background: Rectangle {
                         radius: 6
                         color: "#16161c"
                         border.width: 1
-                        border.color: layoutTypeCombo.activeFocus || layoutTypeCombo.pressed
+                        border.color: geometryPresetCombo.activeFocus || geometryPresetCombo.pressed
                                       ? palette.highlight
-                                      : (layoutTypeCombo.hovered ? "#424252" : "#2f2f3b")
+                                      : (geometryPresetCombo.hovered ? "#424252" : "#2f2f3b")
                     }
                     contentItem: Label {
                         leftPadding: 12
                         rightPadding: 28
-                        text: layoutTypeCombo.displayText
+                        text: geometryPresetCombo.displayText
+                        font.pixelSize: 13
+                        color: "#f0f1f6"
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Label {
+                    text: "STARTING TEMPLATE"
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.letterSpacing: 0.8
+                    color: "#8e909e"
+                }
+
+                ComboBox {
+                    id: startingTemplateCombo
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    textRole: "label"
+                    model: newLayoutDialog.templateOptions
+                    background: Rectangle {
+                        radius: 6
+                        color: "#16161c"
+                        border.width: 1
+                        border.color: startingTemplateCombo.activeFocus || startingTemplateCombo.pressed
+                                      ? palette.highlight
+                                      : (startingTemplateCombo.hovered ? "#424252" : "#2f2f3b")
+                    }
+                    contentItem: Label {
+                        leftPadding: 12
+                        rightPadding: 28
+                        text: startingTemplateCombo.displayText
                         font.pixelSize: 13
                         color: "#f0f1f6"
                         verticalAlignment: Text.AlignVCenter
@@ -1848,6 +1901,9 @@ Item {
         }
 
         onOpened: {
+            newLayoutDialog.rebuildGeometryPresets()
+            geometryPresetCombo.currentIndex = 0
+            startingTemplateCombo.currentIndex = 0
             layoutNameField.text = ""
             Qt.callLater(function() {
                 layoutNameField.forceActiveFocus()
@@ -1855,7 +1911,16 @@ Item {
         }
         onAccepted: {
             if (layoutNameField.text.trim() !== "") {
-                AppContext.layoutEditorModel.createNewLayout(layoutNameField.text.trim(), layoutTypeCombo.currentText)
+                let presets = newLayoutDialog.geometryPresets
+                let pIdx = geometryPresetCombo.currentIndex
+                let chosenW = (pIdx >= 0 && pIdx < presets.length) ? presets[pIdx].width : 1920
+                let chosenH = (pIdx >= 0 && pIdx < presets.length) ? presets[pIdx].height : 1080
+
+                let tmpls = newLayoutDialog.templateOptions
+                let tIdx = startingTemplateCombo.currentIndex
+                let chosenTmpl = (tIdx >= 0 && tIdx < tmpls.length) ? tmpls[tIdx].id : "standard"
+
+                AppContext.layoutEditorModel.createNewLayout(layoutNameField.text.trim(), chosenW, chosenH, chosenTmpl)
                 layoutNameField.text = ""
             }
         }

@@ -2,7 +2,6 @@
 
 SlideLayout::SlideLayout()
     : name("New Layout")
-    , targetScreen("Audience")
     , width(1920)
     , height(1080)
     , backgroundColor(Qt::black)
@@ -142,7 +141,6 @@ SlideLayoutElement SlideLayoutElement::fromJson(const QJsonObject& json) {
 QJsonObject SlideLayout::toJson() const {
     QJsonObject json;
     json["name"] = name;
-    json["targetScreen"] = targetScreen;
     json["width"] = width;
     json["height"] = height;
     json["backgroundColor"] = backgroundColor.name(QColor::HexArgb);
@@ -226,14 +224,6 @@ QJsonObject SlideLayout::toJson() const {
 SlideLayout SlideLayout::fromJson(const QJsonObject& json) {
     SlideLayout layout;
     layout.name = json["name"].toString("New Layout");
-    
-    // Backwards compatibility with old files
-    if (json.contains("type")) {
-        layout.targetScreen = (json["type"].toString("Audience") == "Stage") ? "Stage" : "Audience";
-    } else {
-        layout.targetScreen = json["targetScreen"].toString("Audience");
-    }
-    
     layout.width = json["width"].toInt(1920);
     layout.height = json["height"].toInt(1080);
     layout.backgroundColor = QColor(json["backgroundColor"].toString("#000000"));

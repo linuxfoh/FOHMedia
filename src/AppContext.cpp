@@ -180,7 +180,13 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     QObject::connect(m_lyricsModel, &LyricsEditorViewModel::deckSaved, m_showModel, &ShowViewModel::reloadDeck);
 
     // Show View Model active deck -> SlideDeck/Arrangement Model wiring
-    QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, m_slideDeckModel, &SlideDeckViewModel::setDeck);
+    QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, this, [this](SlideDeck* deck) {
+        m_slideDeckModel->setDisplayLayouts(m_showModel->activeDeckDisplayLayouts(), false);
+        m_slideDeckModel->setDeck(deck);
+    });
+    QObject::connect(m_showModel, &ShowViewModel::activeScreenLayoutMappingsChanged, this, [this]() {
+        m_slideDeckModel->setDisplayLayouts(m_showModel->activeDeckDisplayLayouts(), !m_slideDeckModel->isDeckSwitching());
+    });
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, m_arrangementModel, &ArrangementViewModel::setDeck);
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, [this]() {
         if (m_activeDeckBgConn) {
@@ -248,9 +254,13 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     // Connect layout edits to clear the DisplayEngine cache and live-update Chromecast layouts
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::activeLayoutChanged, m_displayEngine, &DisplayEngine::clearLayoutCache);
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutSaved, m_displayEngine, &DisplayEngine::onLayoutSaved);
-    QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutsListChanged, m_lyricsModel, &LyricsEditorViewModel::notifyAvailableLayoutsChanged);
+    QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutSaved, m_slideDeckModel, [this](const QString&) {
+        m_slideDeckModel->refreshCardLayouts();
+        emit m_showModel->activeScreenLayoutMappingsChanged();
+    });
+    QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutsListChanged, m_showModel, &ShowViewModel::notifyAvailableLayoutsChanged);
     QObject::connect(m_showModel, &ShowViewModel::layoutLibraryChanged, m_layoutEditorModel, &LayoutEditorViewModel::refreshLayouts);
-    QObject::connect(m_showModel, &ShowViewModel::layoutLibraryChanged, m_lyricsModel, &LyricsEditorViewModel::notifyAvailableLayoutsChanged);
+    QObject::connect(m_showModel, &ShowViewModel::layoutLibraryChanged, m_showModel, &ShowViewModel::notifyAvailableLayoutsChanged);
     QObject::connect(m_showModel, &ShowViewModel::deckLibraryChanged, m_lyricsModel, &LyricsEditorViewModel::refreshLibrary);
 
     // Push instant stateless snapshots to Chromecasts on timer transitions, setlist changes, or component color edits

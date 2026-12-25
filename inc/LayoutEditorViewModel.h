@@ -17,7 +17,6 @@ class LayoutEditorViewModel : public QAbstractListModel {
 
     // Active layout metadata
     Q_PROPERTY(QString layoutName READ layoutName NOTIFY layoutNameChanged)
-    Q_PROPERTY(QString targetScreen READ targetScreen WRITE setTargetScreen NOTIFY targetScreenChanged)
     Q_PROPERTY(bool hasActiveLayout READ hasActiveLayout NOTIFY hasActiveLayoutChanged)
 
     // Selection & unified element proxies (split notify signals avoid font-list scans on pixel nudges)
@@ -93,7 +92,7 @@ public:
     enum LayoutRoles {
         NameRole = Qt::UserRole + 1,
         IsActiveRole,
-        TargetScreenRole
+        ResolutionRole
     };
 
     explicit LayoutEditorViewModel(QObject* parent = nullptr);
@@ -108,7 +107,10 @@ public:
     Q_INVOKABLE void setActiveLayoutIndex(int index);
     Q_INVOKABLE void saveActiveLayout();
     Q_INVOKABLE void flushPendingSave();
-    Q_INVOKABLE void createNewLayout(const QString& name, const QString& targetScreen);
+    Q_INVOKABLE void createNewLayout(const QString& name,
+                                     int width = 1920,
+                                     int height = 1080,
+                                     const QString& templateId = QStringLiteral("standard"));
     Q_INVOKABLE void removeActiveLayout();
     Q_INVOKABLE void cloneActiveLayout(const QString& newName);
     Q_INVOKABLE void renameActiveLayout(const QString& newName);
@@ -141,7 +143,6 @@ public:
 
     // Getters
     QString layoutName() const;
-    QString targetScreen() const;
     QString selectedElementId() const { return m_selectedElementId; }
     QString selectedElementType() const;
     QString selectedElementName() const;
@@ -205,7 +206,6 @@ public:
     bool canRedo() const { return !m_redoStack.isEmpty(); }
 
     // Setters
-    void setTargetScreen(const QString& targetScreen);
     void setSelectedElementId(const QString& id);
     void setSelectedLocked(bool locked);
 
@@ -253,7 +253,6 @@ signals:
     void activeLayoutChanged();
     void hasActiveLayoutChanged();
     void layoutNameChanged();
-    void targetScreenChanged();
     void layoutSaved(const QString& layoutName);
     void layoutsListChanged();
     void selectedElementIdChanged();
@@ -286,7 +285,7 @@ private:
     void setSelectedBoundsInternal(const QRect& val, bool coalesce);
 
     QList<QString> m_layoutFiles; // filenames (*.fohl)
-    QHash<QString, QString> m_layoutTargetScreens; // filename -> targetScreen cache for sidebar badges
+    QHash<QString, QString> m_layoutResolutions; // filename -> "WxH" cache for sidebar badges
     int m_activeIndex = -1;
     SlideLayout m_activeLayout;
     QString m_selectedElementId;

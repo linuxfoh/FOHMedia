@@ -114,8 +114,6 @@ class LyricsEditorViewModel : public QObject {
     Q_PROPERTY(SlideDeck* currentDeck READ currentDeck NOTIFY currentDeckChanged)
     Q_PROPERTY(QObject* arrangementModel READ arrangementModel CONSTANT)
     Q_PROPERTY(QStringList availableComponents READ availableComponents NOTIFY availableComponentsChanged)
-    Q_PROPERTY(QVariantList screenLayoutMappings READ screenLayoutMappings NOTIFY screenLayoutMappingsChanged)
-    Q_PROPERTY(QStringList availableLayouts READ availableLayouts NOTIFY availableLayoutsChanged)
     Q_PROPERTY(QObject* previewDeckModel READ previewDeckModel CONSTANT)
     Q_PROPERTY(bool isCurrentDeckImageDeck READ isCurrentDeckImageDeck NOTIFY imageSlidesChanged)
     Q_PROPERTY(QVariantList imageSlides READ imageSlides NOTIFY imageSlidesChanged)
@@ -165,11 +163,6 @@ public:
     QObject* arrangementModel() const;
     QObject* previewDeckModel() const;
     QStringList availableComponents() const;
-    
-    Q_INVOKABLE QVariantList screenLayoutMappings() const;
-    Q_INVOKABLE void setScreenLayoutMapping(const QString& screenName, const QString& layoutFile);
-    Q_INVOKABLE void removeScreenLayoutMapping(const QString& screenName);
-    Q_INVOKABLE void addScreenLayoutMapping(const QString& screenName, const QString& layoutFile);
 
     Q_INVOKABLE void refreshLibrary();
     Q_INVOKABLE void newDeck();
@@ -192,10 +185,7 @@ public:
     Q_INVOKABLE void setImageSlideText(int index, const QString& text);
     Q_INVOKABLE void moveImageSlide(int fromIndex, int toIndex);
     Q_INVOKABLE void removeImageSlide(int index);
-    
-    QStringList availableLayouts() const;
-    Q_INVOKABLE void notifyAvailableLayoutsChanged();
-    
+
     Q_INVOKABLE void updateDeckFromRawText();
     
     Q_INVOKABLE void addArrangement(const QString& name);
@@ -219,15 +209,12 @@ signals:
     void rawLyricsTextChanged();
     void currentDeckChanged();
     void availableComponentsChanged();
-    void screenLayoutMappingsChanged();
-    void availableLayoutsChanged();
     void imageSlidesChanged();
     void currentSourceFileChanged();
     void deckSaved(const QString& sourceFile);
 
 private:
     void updateRawTextFromDeck();
-    void refreshAvailableLayoutsCache();
     void syncImageSlidesModelFromDeck();
     QString activeImageComponentName() const;
     QString importMediaFileForDeck(const QString& filePathOrUrl) const;
@@ -241,9 +228,7 @@ private:
     LibraryDeckFilterProxyModel* m_filteredLibraryModel = nullptr;
     QString m_librarySearchQuery;
     QString m_rawLyricsText;
-    QMap<QString, QString> m_screenLayouts;
     QVariantList m_libraryFiles;
-    QStringList m_availableLayouts;
     LyricsSyntaxHighlighter::ColorResolver m_componentColorResolver;
     QPointer<LyricsSyntaxHighlighter> m_highlighter;
 };
