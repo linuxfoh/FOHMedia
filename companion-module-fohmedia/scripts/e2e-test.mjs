@@ -5,7 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
 
 import { FohMediaClient } from '../dist/client.js'
-import { createEmptyState, computeTimerDisplay } from '../dist/state.js'
+import {
+	createEmptyState,
+	computeSchemaFingerprint,
+	computeTimerDisplay,
+	uniqueSlugs,
+} from '../dist/state.js'
 import { getActions } from '../dist/actions.js'
 import { getFeedbacks } from '../dist/feedbacks.js'
 import { getVariableDefinitions, getVariableValues } from '../dist/variables.js'
@@ -238,12 +243,40 @@ try {
 	const varDefs = getVariableDefinitions(state)
 	const varVals = getVariableValues(state)
 	assert.ok(varDefs.slide_position && varDefs.display_audience_fg_cleared && varDefs.timer_1_time)
+	assert.ok(varDefs.show_progress && varDefs.timer_1_negative, 'show_progress and timer_1_negative variables must exist')
 	assert.equal(varVals.slide_position, '2/4')
 	assert.equal(varVals.show_position, '1/2')
+	assert.equal(varVals.show_progress, 'Amazing Grace')
+	assert.equal(varVals.timer_1_negative, 'NO')
 	assert.equal(varVals.display_audience_fg_cleared, 'CLEARED')
 	assert.match(String(varVals.timer_1_time), /^04:5[0-9]$/)
 	const tDisp = computeTimerDisplay(state.timers.timers[0], state.timers)
 	assert.equal(tDisp.state, 'running')
+
+	// F11: Schema fingerprint must ignore volatile runtime flags (clear/lock/webClients/timer state)
+	// and detect real structural or connection-label changes
+	const fpBase = computeSchemaFingerprint(state, 'fohmedia')
+	state.displays[0].clearBackground = true
+	state.displays[0].locked = true
+	state.displays[0].webClients = 9
+	state.timers.timers[0].state = 'stopped'
+	assert.equal(computeSchemaFingerprint(state, 'fohmedia'), fpBase, 'Runtime state toggles must not trigger IPC schema rebuilds')
+	assert.notEqual(computeSchemaFingerprint(state, 'foh_main'), fpBase, 'Connection label rename must trigger preset refresh')
+
+	// F11: Slug deduplication for colliding display / section names ("Stage 1" vs "Stage-1")
+	assert.deepEqual(uniqueSlugs(['Stage 1', 'Stage-1', '***'], (x) => x, 'display'), ['stage_1', 'stage_1_2', 'display_3'])
+	const collideState = createEmptyState()
+	collideState.displays = [
+		{ id: '1', name: 'Stage 1', outputState: 'live', clearForeground: false, clearBackground: false, locked: false, webClients: 0, castTargetCount: 0 },
+		{ id: '2', name: 'Stage-1', outputState: 'disabled', clearForeground: true, clearBackground: false, locked: false, webClients: 0, castTargetCount: 0 },
+	]
+	const collideDefs = getVariableDefinitions(collideState)
+	const collideVals = getVariableValues(collideState)
+	assert.ok(collideDefs.display_stage_1_state && collideDefs.display_stage_1_2_state)
+	assert.equal(collideVals.display_stage_1_state, 'LIVE')
+	assert.equal(collideVals.display_stage_1_2_state, 'DISABLED')
+	const collidePresets = getPresetBundle(collideState, 'fohmedia').presets
+	assert.ok(collidePresets.disp_stage_1_fg && collidePresets.disp_stage_1_2_fg)
 
 	// Presets structure (Stream Deck Mini 6-key pack + dynamic shows/sections/displays/timers)
 	const { sections, presets } = getPresetBundle(state, 'fohmedia')

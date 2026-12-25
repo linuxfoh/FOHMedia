@@ -93,7 +93,7 @@ ScreenModel::ScreenModel(QObject* parent) : QAbstractListModel(parent) {
 
 int ScreenModel::rowCount(const QModelIndex& parent) const {
     if (parent.isValid()) return 0;
-    return m_screens.size();
+    return static_cast<int>(m_screens.size());
 }
 
 QVariant ScreenModel::data(const QModelIndex& index, int role) const {
@@ -230,7 +230,8 @@ QList<ScreenConfig> ScreenModel::screens() const {
 }
 
 void ScreenModel::addScreen(const QString& name) {
-    beginInsertRows(QModelIndex(), m_screens.size(), m_screens.size());
+    const int insertRow = static_cast<int>(m_screens.size());
+    beginInsertRows(QModelIndex(), insertRow, insertRow);
     ScreenConfig config;
     config.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     config.name = name;
@@ -368,6 +369,57 @@ void ScreenModel::removeChromecastTarget(int screenIndex, int targetIndex) {
     screen.chromecastTargets.removeAt(targetIndex);
     emit dataChanged(this->index(screenIndex, 0), this->index(screenIndex, 0), {ChromecastTargetsRole});
     emit screensChanged();
+}
+
+bool ScreenModel::syncChromecastTargetFromDiscovery(const QString& screenName,
+                                                    const QString& oldHost,
+                                                    quint16 oldPort,
+                                                    const QString& resolvedId,
+                                                    const QString& newHost,
+                                                    quint16 newPort) {
+    const QString trimmedNewHost = newHost.trimmed();
+    if (trimmedNewHost.isEmpty()) return false;
+    const quint16 normOldPort = (oldPort == 0 ? 8009 : oldPort);
+    const quint16 normNewPort = (newPort == 0 ? 8009 : newPort);
+    const QString trimmedId = resolvedId.trimmed();
+    const bool hasRealId = !ChromecastTarget::isSyntheticEndpointId(trimmedId);
+
+    for (int sIdx = 0; sIdx < m_screens.size(); ++sIdx) {
+        ScreenConfig& screen = m_screens[sIdx];
+        if (!screenName.isEmpty() && screen.name.compare(screenName, Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        for (ChromecastTarget& t : screen.chromecastTargets) {
+            if (t.isManual) continue;
+            const bool idMatch = hasRealId && t.hasHardwareId() &&
+                                 t.id.compare(trimmedId, Qt::CaseInsensitive) == 0;
+            const bool endpointMatch = !oldHost.trimmed().isEmpty() &&
+                                       t.host.compare(oldHost.trimmed(), Qt::CaseInsensitive) == 0 &&
+                                       t.effectivePort() == normOldPort &&
+                                       (!t.hasHardwareId() || idMatch);
+            if (!idMatch && !endpointMatch) continue;
+
+            bool changed = false;
+            if (t.host != trimmedNewHost) {
+                t.host = trimmedNewHost;
+                changed = true;
+            }
+            if (t.port != normNewPort) {
+                t.port = normNewPort;
+                changed = true;
+            }
+            if (hasRealId && ChromecastTarget::isSyntheticEndpointId(t.id)) {
+                t.id = trimmedId;
+                changed = true;
+            }
+            if (changed) {
+                emit dataChanged(this->index(sIdx, 0), this->index(sIdx, 0), {ChromecastTargetsRole});
+                emit screensChanged();
+            }
+            return changed;
+        }
+    }
+    return false;
 }
 
 void ScreenModel::applyHardwareDisplayGeometry(int screenIndex, int hardwareDisplayIndex) {

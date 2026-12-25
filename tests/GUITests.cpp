@@ -4336,6 +4336,455 @@ private slots:
         ws.disconnectFromHost();
         server.stop();
     }
+
+    void testReviewHardeningDisplaySecurityChromecastAndTimers() {
+        // ── 1. F1 & F3: LiveOutputWindow per-layer clearForeground outgoing Dissolve preservation & warm video pause/cull ──
+        {
+            QQmlEngine qmlEngine;
+            qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
+            AppContext appCtx(&qmlEngine);
+            qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterType(QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"),
+                            "fohmedia", 0, 5, "SlidePreview");
+            qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+            qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+            const QUrl liveUrl = QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LiveOutputWindow.qml");
+            QQmlComponent comp(&qmlEngine, liveUrl);
+            QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+
+            std::unique_ptr<QQuickItem> rootItem(qobject_cast<QQuickItem*>(comp.create(qmlEngine.rootContext())));
+            QVERIFY(rootItem != nullptr);
+            rootItem->setWidth(640);
+            rootItem->setHeight(360);
+            rootItem->setProperty("isStage", false);
+            rootItem->setProperty("transitionType", QStringLiteral("Dissolve"));
+            rootItem->setProperty("transitionDurationMs", 300);
+
+            QQuickItem* layerA = rootItem->findChild<QQuickItem*>(QStringLiteral("slideLayerA"));
+            QQuickItem* layerB = rootItem->findChild<QQuickItem*>(QStringLiteral("slideLayerB"));
+            QVERIFY(layerA && layerB);
+
+            rootItem->setProperty("layoutName", QStringLiteral("Default"));
+            rootItem->setProperty("slideText", QStringLiteral("Outgoing Dissolve Text"));
+            rootItem->setProperty("slideCountText", QStringLiteral("1 / 4"));
+            rootItem->setProperty("componentGroupName", QStringLiteral("Verse 1"));
+            rootItem->setProperty("currentSlideIndex", 0);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            QCOMPARE(layerA->property("slideText").toString(), QStringLiteral("Outgoing Dissolve Text"));
+            QCOMPARE(layerA->property("clearForeground").toBool(), false);
+            QCOMPARE(layerA->property("renderText").toBool(), true);
+
+            // Toggle clearForeground -> true during Dissolve: outgoing layerA MUST preserve its text & renderText=true!
+            rootItem->setProperty("clearForeground", true);
+            QMetaObject::invokeMethod(rootItem.get(), "checkTransition", Qt::DirectConnection);
+            QCOMPARE(rootItem->property("dissolving").toBool(), true);
+            QCOMPARE(layerA->property("slideText").toString(), QStringLiteral("Outgoing Dissolve Text"));
+            QCOMPARE(layerA->property("clearForeground").toBool(), false);
+            QCOMPARE(layerA->property("renderText").toBool(), true);
+            QCOMPARE(layerB->property("clearForeground").toBool(), true);
+            QCOMPARE(layerB->property("slideText").toString(), QString());
+
+            // Verify F3 warm video pause/cull & render-thread OpacityAnimator structure
+            QFile liveFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LiveOutputWindow.qml");
+            QVERIFY(liveFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString liveSrc = QString::fromUtf8(liveFile.readAll());
+            QVERIFY(liveSrc.contains(QStringLiteral("id: bgOpacityAnim")));
+            QVERIFY(liveSrc.contains(QStringLiteral("backgroundPlayer.pause()")));
+            QVERIFY(liveSrc.contains(QStringLiteral("active: root.hasGlobalVideo")));
+        }
+
+        // ── 2. F4 & F9: Locked display custom-element isolation across timer pushes + batched setAllScreensClear ──
+        {
+            ScreenModel screenModel;
+            ScreenConfig aud;
+            aud.name = QStringLiteral("Audience");
+            aud.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+            ScreenConfig stg;
+            stg.name = QStringLiteral("Stage");
+            stg.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+            screenModel.setScreens({aud, stg});
+
+            WebStageServer webServer;
+            webServer.setEnabledScreenNames({QStringLiteral("Audience"), QStringLiteral("Stage")});
+            QVERIFY(webServer.start(0));
+            const quint16 webPort = static_cast<quint16>(webServer.port());
+
+            TimerManager timerMgr;
+            timerMgr.addTimer(QStringLiteral("Sermon"), TimerManager::CountdownDuration, 120000, QDateTime());
+
+            DisplayOptions opts;
+            opts.audienceDelayMs = 0;
+            DisplayEngine engine(opts);
+            engine.setScreenModel(&screenModel);
+            engine.setWebStageServer(&webServer);
+            engine.setTimerManager(&timerMgr);
+
+            SlideData s1;
+            s1.lines = {QStringLiteral("Verse Lyric")};
+            s1.componentName = QStringLiteral("Verse 1");
+            s1.groupSlideIndex = 0;
+            s1.groupSlideCount = 1;
+            SlideData s2;
+            s2.lines = {QStringLiteral("Chorus Lyric")};
+            s2.componentName = QStringLiteral("Chorus");
+            s2.groupSlideIndex = 0;
+            s2.groupSlideCount = 1;
+            SlideData s3;
+            s3.lines = {QStringLiteral("Bridge Lyric")};
+            s3.componentName = QStringLiteral("Bridge");
+            s3.groupSlideIndex = 0;
+            s3.groupSlideCount = 1;
+            engine.setSlidesContent({s1, s2, s3});
+            engine.start();
+            QCOMPARE(engine.activeWebScreenCount(), 2);
+
+            // Connect a Web viewer to Stage
+            QTcpSocket stageViewer;
+            stageViewer.connectToHost(QHostAddress::LocalHost, webPort);
+            QVERIFY(stageViewer.waitForConnected(2000));
+            stageViewer.write("GET /ws?screen=Stage HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+            stageViewer.flush();
+            QTest::qWait(60);
+            stageViewer.readAll();
+
+            // Lock Stage on Slide 1 ("Verse 1", "1 / 3"), then advance engine to Slide 3 ("Bridge", "3 / 3")
+            engine.setScreenLocked(QStringLiteral("Stage"), true);
+            engine.jumpToSlide(2);
+
+            const QVariantMap lockedStagePrev = engine.screenEffectivePreviewState(QStringLiteral("Stage"));
+            QCOMPARE(lockedStagePrev[QStringLiteral("componentName")].toString(), QStringLiteral("Verse 1"));
+            QCOMPARE(lockedStagePrev[QStringLiteral("slideCountText")].toString(), QStringLiteral("1 / 3"));
+            QCOMPARE(lockedStagePrev[QStringLiteral("minimapActiveIndex")].toInt(), 0);
+
+            // Trigger pushChromecastState() via timer transition -> locked Stage viewer MUST retain frozen custom elements!
+            stageViewer.readAll();
+            engine.pushChromecastState();
+            QByteArray rx;
+            QElapsedTimer wt;
+            wt.start();
+            while (wt.elapsed() < 150 && rx.isEmpty()) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                if (stageViewer.bytesAvailable() > 0) rx.append(stageViewer.readAll());
+                QTest::qWait(5);
+            }
+            QVERIFY(rx.contains("Verse Lyric"));
+            QVERIFY(rx.contains("Verse 1"));
+            QVERIFY(rx.contains("1 / 3"));
+            QVERIFY(!rx.contains("Bridge Lyric"));
+            QVERIFY(!rx.contains("3 / 3"));
+
+            // Unlock Stage and verify setAllScreensClear batches into a single screenControlsRevision increment (F9)
+            engine.setScreenLocked(QStringLiteral("Stage"), false);
+            QSignalSpy revSpy(&engine, &DisplayEngine::screenControlsRevisionChanged);
+            const int revBefore = engine.screenControlsRevision();
+            engine.setAllScreensClear(true, true);
+            QCOMPARE(revSpy.count(), 1);
+            QCOMPARE(engine.screenControlsRevision(), revBefore + 1);
+            QVERIFY(engine.isScreenForegroundCleared(QStringLiteral("Audience")));
+            QVERIFY(engine.isScreenBackgroundCleared(QStringLiteral("Audience")));
+            QVERIFY(engine.isScreenForegroundCleared(QStringLiteral("Stage")));
+            QVERIFY(engine.isScreenBackgroundCleared(QStringLiteral("Stage")));
+
+            // F8.2: Live display.setOutputState reconciles active outputs while DisplayEngine is running!
+            screenModel.setScreenOutputState(1, false, true); // Stage -> monitor_only
+            QCOMPARE(engine.activeWebScreenCount(), 1);
+            screenModel.setScreenOutputState(1, false, false); // Stage -> live
+            QCOMPARE(engine.activeWebScreenCount(), 2);
+
+            stageViewer.disconnectFromHost();
+            engine.stop();
+            webServer.stop();
+        }
+
+        // ── 3. F8.1: TimerManager::adjustTimerDuration on an Expired countdown extends by delta (not full reset) ──
+        {
+            TimerManager tm;
+            tm.addTimer(QStringLiteral("ShortTimer"), TimerManager::CountdownDuration, 60, QDateTime());
+            const QString tid = tm.data(tm.index(0, 0), TimerManager::IdRole).toString();
+            tm.startTimer(tid);
+            QTRY_COMPARE_WITH_TIMEOUT(tm.data(tm.index(0, 0), TimerManager::StateRole).toInt(),
+                                      static_cast<int>(TimerManager::Expired), 2500);
+
+            // Adding +60s to an expired 60ms timer must yield 01:00 remaining (not full duration reset!)
+            QVERIFY(tm.adjustTimerDuration(tid, 60 * 1000));
+            QCOMPARE(tm.data(tm.index(0, 0), TimerManager::StateRole).toInt(),
+                     static_cast<int>(TimerManager::Stopped));
+            QCOMPARE(tm.getTimerString(tid), QStringLiteral("01:00"));
+        }
+
+        // ── 4. F2 & F7: ControlServer CSRF Origin blocking, path confinement, live token eviction & event coalescing ──
+        {
+            DisplayOptions opts;
+            opts.audienceDelayMs = 0;
+            DisplayEngine engine(opts);
+            ShowViewModel showModel(nullptr);
+            showModel.newShow(QStringLiteral("SecReviewShow"));
+            Show* sh = showModel.activeShow();
+            SlideDeck* d1 = new SlideDeck(QStringLiteral("Song A"));
+            SlideData sA; sA.lines = {QStringLiteral("A")}; sA.componentName = QStringLiteral("Verse");
+            d1->addComponent(QStringLiteral("Verse"), {sA});
+            d1->appendArrangement(QStringLiteral("Default"))->setSequence({QStringLiteral("Verse")});
+            d1->setActiveArrangement(QStringLiteral("Default"));
+            SlideDeck* d2 = new SlideDeck(QStringLiteral("Song B"));
+            SlideData sB; sB.lines = {QStringLiteral("B")}; sB.componentName = QStringLiteral("Chorus");
+            d2->addComponent(QStringLiteral("Chorus"), {sB});
+            d2->appendArrangement(QStringLiteral("Default"))->setSequence({QStringLiteral("Chorus")});
+            d2->setActiveArrangement(QStringLiteral("Default"));
+            sh->addDeck(d1);
+            sh->addDeck(d2);
+
+            SlideDeckViewModel deckModel;
+            QObject::connect(&showModel, &ShowViewModel::activeDeckChanged, &deckModel, &SlideDeckViewModel::setDeck);
+            QObject::connect(&deckModel, &SlideDeckViewModel::slidesRebuilt, [&]() {
+                engine.setSlidesContent(deckModel.toSlideDataList());
+            });
+            showModel.setActiveIndex(0);
+            deckModel.setDeck(showModel.activeDeck());
+
+            ControlServer server;
+            server.setDisplayEngine(&engine);
+            server.setShowViewModel(&showModel);
+            server.setSlideDeckViewModel(&deckModel);
+            // Start with EMPTY auth token (default localhost configuration)
+            QVERIFY(server.start(0, false, QString()));
+            const quint16 port = static_cast<quint16>(server.port());
+
+            auto rawHttp = [&](const QByteArray& req) -> QByteArray {
+                QTcpSocket s;
+                s.connectToHost(QHostAddress::LocalHost, port);
+                if (!s.waitForConnected(2000)) return {};
+                s.write(req);
+                s.flush();
+                QByteArray out;
+                QElapsedTimer t;
+                t.start();
+                while (t.elapsed() < 1500) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                    if (s.bytesAvailable() > 0) out.append(s.readAll());
+                    if (s.state() == QAbstractSocket::UnconnectedState && s.bytesAvailable() == 0) break;
+                    QTest::qWait(5);
+                }
+                out.append(s.readAll());
+                return out;
+            };
+
+            // Cross-origin HTTP request from browser tab without auth token -> 403 Forbidden (no wildcard CORS!)
+            const QByteArray csrfHttp = rawHttp(
+                "POST /api/v1/command HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://attacker.example\r\n"
+                "Content-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n"
+                "{\"cmd\":\"presentation.start\"}   ");
+            QVERIFY(csrfHttp.startsWith("HTTP/1.1 403 "));
+            QVERIFY(!csrfHttp.contains("Access-Control-Allow-Origin: *"));
+
+            // Cross-origin WebSocket Upgrade from browser tab without auth token -> 403 Forbidden
+            const QByteArray csrfWs = rawHttp(
+                "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://attacker.example\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            QVERIFY(csrfWs.startsWith("HTTP/1.1 403 "));
+
+            // Arbitrary path outside Library::showsDir() rejected by show.load
+            QTemporaryDir outsideDir;
+            QVERIFY(outsideDir.isValid());
+            const QString outsideShow = outsideDir.filePath(QStringLiteral("outside.fohs"));
+            {
+                QFile f(outsideShow);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write("{\"show_title\":\"Outside\"}");
+            }
+            bool cmdOk = true;
+            server.executeCommand(QStringLiteral("show.load"), QJsonObject{{QStringLiteral("name"), outsideShow}}, &cmdOk);
+            QVERIFY(!cmdOk);
+
+            // Connect legitimate native WS client (no Origin header)
+            QTcpSocket ws;
+            ws.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(ws.waitForConnected(2000));
+            ws.write("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            ws.flush();
+            QTRY_COMPARE_WITH_TIMEOUT(server.connectedClientCount(), 1, 1500);
+            QTest::qWait(40);
+            ws.readAll();
+
+            // F2: Switching decks coalesces multiple signals into a SINGLE state.show frame
+            showModel.setActiveIndex(1);
+            QByteArray coalescedBuf;
+            QElapsedTimer ct;
+            ct.start();
+            while (ct.elapsed() < 80) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                if (ws.bytesAvailable() > 0) coalescedBuf.append(ws.readAll());
+                QTest::qWait(5);
+            }
+            QCOMPARE(coalescedBuf.count(QByteArray("\"event\":\"state.show\"")), 1);
+
+            // F7: Enabling an Auth Token live immediately evicts existing open WS clients with 4001!
+            server.setAuthToken(QStringLiteral("newly-generated-token"));
+            QCOMPARE(server.connectedClientCount(), 0);
+            QTRY_COMPARE_WITH_TIMEOUT(ws.state(), QAbstractSocket::UnconnectedState, 1500);
+
+            if (!sh->sourceFile().isEmpty()) {
+                QFile::remove(sh->sourceFile());
+            }
+            server.stop();
+        }
+
+        // ── 5. F5, F6, F10: Chromecast synthetic ID upgrade, DHCP swap block, and hardware-UUID auto-follow ──
+        {
+            auto buildCastMdnsPackets = [](const QString& instanceLabel,
+                                           const QString& hostLabel,
+                                           const QString& uuid,
+                                           const QString& friendlyName,
+                                           quint8 ipA, quint8 ipB, quint8 ipC, quint8 ipD,
+                                           quint16 port = 8009) -> QList<QByteArray> {
+                auto appendLabels = [](QByteArray& pkt, const QStringList& labels) {
+                    for (const QString& l : labels) {
+                        const QByteArray u = l.toUtf8();
+                        pkt.append(static_cast<char>(u.size()));
+                        pkt.append(u);
+                    }
+                    pkt.append('\0');
+                };
+                auto appendU16 = [](QByteArray& pkt, quint16 v) {
+                    char b[2];
+                    qToBigEndian<quint16>(v, reinterpret_cast<uchar*>(b));
+                    pkt.append(b, 2);
+                };
+                auto appendU32 = [](QByteArray& pkt, quint32 v) {
+                    char b[4];
+                    qToBigEndian<quint32>(v, reinterpret_cast<uchar*>(b));
+                    pkt.append(b, 4);
+                };
+
+                QByteArray pkt1;
+                appendU16(pkt1, 0);
+                appendU16(pkt1, 0x8400);
+                appendU16(pkt1, 0);
+                appendU16(pkt1, 3);
+                appendU16(pkt1, 0);
+                appendU16(pkt1, 0);
+
+                const quint16 svcOff = static_cast<quint16>(pkt1.size());
+                appendLabels(pkt1, {QStringLiteral("_googlecast"), QStringLiteral("_tcp"), QStringLiteral("local")});
+                appendU16(pkt1, 12);
+                appendU16(pkt1, 1);
+                appendU32(pkt1, 120);
+                QByteArray ptrRdata;
+                const QByteArray instUtf8 = instanceLabel.toUtf8();
+                ptrRdata.append(static_cast<char>(instUtf8.size()));
+                ptrRdata.append(instUtf8);
+                appendU16(ptrRdata, static_cast<quint16>(0xC000 | svcOff));
+                appendU16(pkt1, static_cast<quint16>(ptrRdata.size()));
+                const quint16 instOff = static_cast<quint16>(pkt1.size());
+                pkt1.append(ptrRdata);
+
+                appendU16(pkt1, static_cast<quint16>(0xC000 | instOff));
+                appendU16(pkt1, 33);
+                appendU16(pkt1, 1);
+                appendU32(pkt1, 120);
+                QByteArray srvRdata;
+                appendU16(srvRdata, 0);
+                appendU16(srvRdata, 0);
+                appendU16(srvRdata, port);
+                appendLabels(srvRdata, {hostLabel, QStringLiteral("local")});
+                appendU16(pkt1, static_cast<quint16>(srvRdata.size()));
+                pkt1.append(srvRdata);
+
+                appendU16(pkt1, static_cast<quint16>(0xC000 | instOff));
+                appendU16(pkt1, 16);
+                appendU16(pkt1, 1);
+                appendU32(pkt1, 120);
+                QByteArray txtRdata;
+                for (const QByteArray& kv : {QByteArray("id=") + uuid.toUtf8(),
+                                             QByteArray("fn=") + friendlyName.toUtf8(),
+                                             QByteArray("md=Chromecast")}) {
+                    txtRdata.append(static_cast<char>(kv.size()));
+                    txtRdata.append(kv);
+                }
+                appendU16(pkt1, static_cast<quint16>(txtRdata.size()));
+                pkt1.append(txtRdata);
+
+                QByteArray pkt2;
+                appendU16(pkt2, 0);
+                appendU16(pkt2, 0x8400);
+                appendU16(pkt2, 0);
+                appendU16(pkt2, 1);
+                appendU16(pkt2, 0);
+                appendU16(pkt2, 0);
+                appendLabels(pkt2, {hostLabel, QStringLiteral("local")});
+                appendU16(pkt2, 1);
+                appendU16(pkt2, 1);
+                appendU32(pkt2, 120);
+                appendU16(pkt2, 4);
+                pkt2.append(static_cast<char>(ipA));
+                pkt2.append(static_cast<char>(ipB));
+                pkt2.append(static_cast<char>(ipC));
+                pkt2.append(static_cast<char>(ipD));
+                return {pkt1, pkt2};
+            };
+
+            ScreenModel sm;
+            ChromecastManager mgr;
+            mgr.setScreenModel(&sm);
+
+            // (a) F6: Synthetic fallback ID "127.0.0.1:1" must NOT false-positive mismatch when TXT UUID arrives,
+            // and must auto-upgrade ScreenModel's target.id to the real UUID!
+            for (const QByteArray& p : buildCastMdnsPackets(
+                     QStringLiteral("StageTV"), QStringLiteral("stage-tv"),
+                     QStringLiteral("uuid_stage_tv_real_001"), QStringLiteral("Stage TV"),
+                     127, 0, 0, 1, 1)) {
+                mgr.discoveryModel()->processDatagram(p);
+            }
+
+            ScreenConfig ccCfg;
+            ccCfg.name = QStringLiteral("Stage");
+            ccCfg.hardwareDisplayIndex = ScreenConfig::ChromecastDisplay;
+            sm.setScreens({ccCfg});
+            QVERIFY(sm.addChromecastTarget(0, QString(), QStringLiteral("Stage TV"), QStringLiteral("127.0.0.1"), 1, false));
+            QCOMPARE(sm.screens().first().chromecastTargets.first().id, QStringLiteral("127.0.0.1:1"));
+
+            {
+                ChromecastDisplayOutput out(sm.screens().first(), QStringLiteral("ABCD1234"), &mgr);
+                QSignalSpy warnSpy(&out, &ChromecastDisplayOutput::warningOccurred);
+                QVERIFY(out.start());
+                QCOMPARE(warnSpy.count(), 0);
+                QCOMPARE(out.clientCount(), 1);
+                QCOMPARE(sm.screens().first().chromecastTargets.first().id, QStringLiteral("uuid_stage_tv_real_001"));
+                out.stop(false);
+            }
+
+            // (b) F5 & F10: DHCP swap! Lobby TV now sits at 127.0.0.1:1 while Stage TV is offline -> MUST block & warn!
+            for (const QByteArray& p : buildCastMdnsPackets(
+                     QStringLiteral("LobbyTV"), QStringLiteral("lobby-tv"),
+                     QStringLiteral("uuid_lobby_tv_other_999"), QStringLiteral("Lobby TV"),
+                     127, 0, 0, 1, 1)) {
+                mgr.discoveryModel()->processDatagram(p);
+            }
+
+            {
+                ChromecastDisplayOutput out(sm.screens().first(), QStringLiteral("ABCD1234"), &mgr);
+                QSignalSpy warnSpy(&out, &ChromecastDisplayOutput::warningOccurred);
+                QVERIFY(out.start());
+                QCOMPARE(out.clientCount(), 0);
+                QCOMPARE(warnSpy.count(), 1);
+                QCOMPARE(mgr.getDeviceStatus(QStringLiteral("127.0.0.1"), 1)[QStringLiteral("label")].toString(),
+                         QStringLiteral("Device ID Mismatch"));
+
+                // (c) F10: Stage TV powers on and announces its real UUID at new DHCP IP 127.0.0.2:1 -> auto-follows live!
+                for (const QByteArray& p : buildCastMdnsPackets(
+                         QStringLiteral("StageTV"), QStringLiteral("stage-tv"),
+                         QStringLiteral("uuid_stage_tv_real_001"), QStringLiteral("Stage TV"),
+                         127, 0, 0, 2, 1)) {
+                    mgr.discoveryModel()->processDatagram(p);
+                }
+                QCOMPARE(out.clientCount(), 1);
+                QCOMPARE(sm.screens().first().chromecastTargets.first().host, QStringLiteral("127.0.0.2"));
+                out.stop(false);
+            }
+            mgr.setPassiveDiscoveryRequired(false);
+            mgr.stopDiscovery();
+        }
+    }
 };
 
 QTEST_MAIN(GUITests)

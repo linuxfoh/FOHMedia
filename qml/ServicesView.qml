@@ -3243,7 +3243,7 @@ SplitView {
             anchors.margins: 12
             spacing: 10
 
-            property var previewData: ({})
+            property int previewRevision: 0
 
             function hasAnyActiveMonitor() {
                 for (let i = 0; i < monitorPreviewsRepeater.count; ++i) {
@@ -3255,17 +3255,15 @@ SplitView {
 
             function refreshPreviewData(force) {
                 if (!force && !hasAnyActiveMonitor()) return
-                if (AppContext.displayEngine) {
-                    let liveIndex = AppContext.displayEngine.currentSlideNumber - 1
-                    if (liveIndex >= 0) {
-                        monitorsLayout.previewData = AppContext.slideDeckModel.getSlideDataForPreview(liveIndex)
-                    }
-                }
+                monitorsLayout.previewRevision++
             }
 
             Connections {
                 target: AppContext.displayEngine
                 function onCurrentSlideChanged() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+                function onDeckChanged() {
                     monitorsLayout.refreshPreviewData(false)
                 }
             }
@@ -3276,6 +3274,20 @@ SplitView {
                     monitorsLayout.refreshPreviewData(false)
                 }
                 function onSlidesRebuilt() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+            }
+
+            Connections {
+                target: AppContext.showModel
+                function onShowProgressTextChanged() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+            }
+
+            Connections {
+                target: AppContext.layoutEditorModel
+                function onLayoutSaved() {
                     monitorsLayout.refreshPreviewData(false)
                 }
             }
@@ -3399,7 +3411,7 @@ SplitView {
                         readonly property int ctrlRev: AppContext.displayEngine ? AppContext.displayEngine.screenControlsRevision : 0
                         readonly property var effState: {
                             void ctrlRev
-                            void monitorsLayout.previewData
+                            void monitorsLayout.previewRevision
                             void (AppContext.displayEngine ? AppContext.displayEngine.globalBackgroundMedia : "")
                             if (AppContext.displayEngine) {
                                 return AppContext.displayEngine.screenEffectivePreviewState(monitorPreviewLoader.screenName)
@@ -3412,7 +3424,8 @@ SplitView {
                                 globalBackgroundMedia: "",
                                 clearForeground: false,
                                 clearBackground: false,
-                                locked: false
+                                locked: false,
+                                useExplicitMetadata: false
                             })
                         }
                         readonly property bool fgCleared: Boolean(effState.clearForeground)
@@ -3531,6 +3544,14 @@ SplitView {
                                             foregroundMedia: effState.foregroundMedia || ""
                                             clearForeground: fgCleared
                                             clearBackground: bgCleared
+                                            useExplicitMetadata: Boolean(effState.useExplicitMetadata)
+                                            slideCountText: effState.slideCountText || ""
+                                            groupSlideCountText: effState.groupSlideCountText || ""
+                                            componentGroupName: effState.componentName || ""
+                                            nextComponentGroupName: effState.nextComponentName || ""
+                                            showProgressHtml: effState.showProgressHtml || ""
+                                            explicitMinimapTypes: effState.minimapTypes || []
+                                            explicitMinimapActiveIndex: (effState.minimapActiveIndex !== undefined) ? effState.minimapActiveIndex : -1
                                             quickEditEnabled: false
                                         }
                                     }

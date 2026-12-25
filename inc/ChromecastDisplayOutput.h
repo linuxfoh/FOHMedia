@@ -53,6 +53,12 @@ public:
     /// Send an identify overlay banner to a specific target device (if connected).
     bool identifyDevice(const QString& host, quint16 port);
 
+signals:
+    void warningOccurred(const QString& message);
+
+private slots:
+    void onDiscoveryUpdated();
+
 private:
     struct PendingChunk {
         bool isSlideImage = false;
@@ -69,6 +75,7 @@ private:
     };
 
     void syncClientFontsAndPush(CastV2Client* client);
+    void launchClientForTarget(const ChromecastTarget& target);
     void enqueueMissingFonts(ClientEntry& entry);
     void ensureMediaEnqueued(const QString& mediaId, bool isSlideImage, CastV2Client* onlyClient = nullptr, bool isPrefetch = false);
     void enqueueMediaChunksForClient(ClientEntry& entry, const QString& mediaId, const QList<QByteArray>& chunks, bool isSlideImage, bool isPrefetch = false);
@@ -81,6 +88,8 @@ private:
     bool m_running = false;
 
     QList<ClientEntry> m_clients;
+    QList<ChromecastTarget> m_blockedTargets; // Targets blocked by DHCP swap awaiting real UUID appearance on mDNS
+    QMetaObject::Connection m_discoveryConn;
     QTimer* m_fontPaceTimer = nullptr;
     StageProtocol::LayoutPayload m_lastLayout;
     QByteArray m_lastStateUtf8;

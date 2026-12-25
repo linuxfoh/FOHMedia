@@ -11,6 +11,7 @@
 #include "FontFileResolver.h"
 
 class ChromecastDisplayOutput;
+class ScreenModel;
 class SettingsManager;
 
 class ChromecastManager : public QObject {
@@ -34,6 +35,12 @@ public:
     int statusRevision() const { return m_statusRevision; }
 
     void setSettingsManager(SettingsManager* settings);
+    void setScreenModel(ScreenModel* screenModel);
+    ScreenModel* screenModel() const { return m_screenModel; }
+
+    /// Keeps lightweight background mDNS discovery active whenever non-manual Chromecast targets are configured.
+    void setPassiveDiscoveryRequired(bool required);
+    bool isPassiveDiscoveryRequired() const { return m_passiveDiscoveryRequired; }
 
     Q_INVOKABLE void startDiscovery();
     Q_INVOKABLE void stopDiscovery();
@@ -64,6 +71,9 @@ private:
     ChromecastDiscovery* m_discovery = nullptr;
     FontFileResolver m_fontResolver;
     QPointer<SettingsManager> m_settingsManager;
+    QPointer<ScreenModel> m_screenModel;
+    bool m_uiDiscoveryActive = false;
+    bool m_passiveDiscoveryRequired = false;
 
     QHash<QString, DeviceStatus> m_statuses;
     QList<QPointer<ChromecastDisplayOutput>> m_activeOutputs;

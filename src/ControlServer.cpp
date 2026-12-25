@@ -13,7 +13,9 @@
 #include "../inc/WebStageServer.h"
 
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHostAddress>
@@ -22,11 +24,14 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtEndian>
+#include "../inc/Library.h"
 #include <algorithm>
 #include <cstring>
 
 namespace {
 constexpr int kWsPingIntervalMs = 20000;
+constexpr int kUnauthSocketTimeoutMs = 5000;
+constexpr int kMaxControlClients = 32;
 constexpr qsizetype kMaxHttpHeaderBytes = 16384;
 constexpr qsizetype kMaxHttpBodyBytes = 128 * 1024;
 constexpr quint64 kMaxWsPayloadBytes = 256 * 1024;
@@ -62,27 +67,25 @@ void ControlServer::setDisplayEngine(DisplayEngine* engine) {
         if (!m_displayEngine->isRunning()) {
             disarmStop(false);
         }
-        broadcastEvent(QStringLiteral("state.presentation"), buildPresentationStateJson());
-        broadcastEvent(QStringLiteral("state.displays"), buildDisplaysStateJson());
+        scheduleBroadcast(DirtyPresentation | DirtyDisplays);
     });
     connect(m_displayEngine, &DisplayEngine::currentSlideChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.slide"), buildSlideStateJson());
+        scheduleBroadcast(DirtySlide);
     });
     connect(m_displayEngine, &DisplayEngine::deckChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.show"), buildShowStateJson());
-        broadcastEvent(QStringLiteral("state.slide"), buildSlideStateJson());
+        scheduleBroadcast(DirtyShow | DirtySlide);
     });
     connect(m_displayEngine, &DisplayEngine::globalBackgroundMediaChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.show"), buildShowStateJson());
+        scheduleBroadcast(DirtyShow);
     });
     connect(m_displayEngine, &DisplayEngine::screenControlsRevisionChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.displays"), buildDisplaysStateJson());
+        scheduleBroadcast(DirtyDisplays);
     });
     connect(m_displayEngine, &DisplayEngine::transitionTypeChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.transition"), buildTransitionStateJson());
+        scheduleBroadcast(DirtyTransition);
     });
     connect(m_displayEngine, &DisplayEngine::transitionDurationMsChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.transition"), buildTransitionStateJson());
+        scheduleBroadcast(DirtyTransition);
     });
 }
 
@@ -91,7 +94,7 @@ void ControlServer::setShowViewModel(ShowViewModel* showModel) {
     if (!m_showModel) return;
 
     auto pushShow = [this]() {
-        broadcastEvent(QStringLiteral("state.show"), buildShowStateJson());
+        scheduleBroadcast(DirtyShow);
     };
     connect(m_showModel, &ShowViewModel::activeIndexChanged, this, pushShow);
     connect(m_showModel, &ShowViewModel::showsChanged, this, pushShow);
@@ -105,13 +108,12 @@ void ControlServer::setSlideDeckViewModel(SlideDeckViewModel* deckModel) {
     if (!m_deckModel) return;
 
     auto pushShowAndSlide = [this]() {
-        broadcastEvent(QStringLiteral("state.show"), buildShowStateJson());
-        broadcastEvent(QStringLiteral("state.slide"), buildSlideStateJson());
+        scheduleBroadcast(DirtyShow | DirtySlide);
     };
     connect(m_deckModel, &SlideDeckViewModel::deckChanged, this, pushShowAndSlide);
     connect(m_deckModel, &SlideDeckViewModel::slidesRebuilt, this, pushShowAndSlide);
     connect(m_deckModel, &SlideDeckViewModel::slidesUpdated, this, [this]() {
-        broadcastEvent(QStringLiteral("state.slide"), buildSlideStateJson());
+        scheduleBroadcast(DirtySlide);
     });
 }
 
@@ -120,7 +122,7 @@ void ControlServer::setTimerManager(TimerManager* timerManager) {
     if (!m_timerManager) return;
 
     auto pushTimers = [this]() {
-        broadcastEvent(QStringLiteral("state.timers"), buildTimersStateJson());
+        scheduleBroadcast(DirtyTimers);
     };
     connect(m_timerManager, &TimerManager::timerStateChanged, this, pushTimers);
     connect(m_timerManager, &TimerManager::timersChanged, this, pushTimers);
@@ -131,7 +133,7 @@ void ControlServer::setScreenModel(ScreenModel* screenModel) {
     if (!m_screenModel) return;
 
     connect(m_screenModel, &ScreenModel::screensChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.displays"), buildDisplaysStateJson());
+        scheduleBroadcast(DirtyDisplays);
     });
 }
 
@@ -140,8 +142,7 @@ void ControlServer::setSettingsManager(SettingsManager* settingsManager) {
     if (!m_settingsManager) return;
 
     connect(m_settingsManager, &SettingsManager::lyricsColorChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.show"), buildShowStateJson());
-        broadcastEvent(QStringLiteral("state.slide"), buildSlideStateJson());
+        scheduleBroadcast(DirtyShow | DirtySlide);
     });
 }
 
@@ -150,7 +151,7 @@ void ControlServer::setWebStageServer(WebStageServer* webServer) {
     if (!m_webStageServer) return;
 
     connect(m_webStageServer, &WebStageServer::clientsChanged, this, [this]() {
-        broadcastEvent(QStringLiteral("state.displays"), buildDisplaysStateJson());
+        scheduleBroadcast(DirtyDisplays);
     });
 }
 
@@ -164,7 +165,7 @@ void ControlServer::setMediaModels(MediaViewModel* imageModel, MediaViewModel* v
     auto wireModel = [this](MediaViewModel* model) {
         if (!model) return;
         auto pushMedia = [this]() {
-            broadcastEvent(QStringLiteral("state.media"), buildMediaStateJson());
+            scheduleBroadcast(DirtyMedia);
         };
         connect(model, &QAbstractItemModel::modelReset, this, pushMedia);
         connect(model, &QAbstractItemModel::rowsInserted, this, pushMedia);
@@ -202,14 +203,14 @@ void ControlServer::copyAuthTokenToClipboard() const {
 
 bool ControlServer::start(int port, bool lanAccess, const QString& authToken) {
     const int targetPort = (port == 0) ? 0 : qBound(1024, port, 65535);
-    m_authToken = authToken.trimmed();
-
     if (m_server && m_server->isListening() &&
         m_lanAccess == lanAccess &&
         (targetPort != 0 && static_cast<int>(m_server->serverPort()) == targetPort)) {
+        setAuthToken(authToken);
         return true;
     }
 
+    m_authToken = authToken.trimmed();
     stop();
 
     m_port = targetPort;
@@ -235,12 +236,18 @@ bool ControlServer::start(int port, bool lanAccess, const QString& authToken) {
 
 void ControlServer::stop() {
     m_wsPingTimer->stop();
+    m_pendingBroadcastFlags = DirtyNone;
+    m_broadcastFlushScheduled = false;
     disarmStop(false);
 
     const bool hadClients = !m_clients.isEmpty();
     const auto clientsCopy = m_clients;
     m_clients.clear();
     for (ClientConn* conn : clientsCopy) {
+        if (conn->authTimeoutTimer) {
+            conn->authTimeoutTimer->stop();
+            conn->authTimeoutTimer->deleteLater();
+        }
         if (conn->socket) {
             conn->socket->disconnect(this);
             conn->socket->abort();
@@ -265,7 +272,32 @@ void ControlServer::stop() {
 }
 
 void ControlServer::setAuthToken(const QString& authToken) {
-    m_authToken = authToken.trimmed();
+    const QString trimmed = authToken.trimmed();
+    if (m_authToken == trimmed) {
+        return;
+    }
+    m_authToken = trimmed;
+    // Evict existing sessions whenever a non-empty token is set or rotated so previously
+    // open/unauthenticated connections cannot retain control without presenting the new token.
+    if (!m_authToken.isEmpty() && !m_clients.isEmpty()) {
+        const auto clientsCopy = m_clients;
+        bool revokedAnyAuth = false;
+        for (ClientConn* conn : clientsCopy) {
+            if (!conn || !conn->socket) continue;
+            if (conn->isWebSocket) {
+                if (conn->authenticated) {
+                    conn->authenticated = false;
+                    revokedAnyAuth = true;
+                }
+                sendWebSocketClose(conn, 4001, "Auth token updated");
+            } else {
+                conn->socket->disconnectFromHost();
+            }
+        }
+        if (revokedAnyAuth) {
+            emit clientsChanged();
+        }
+    }
 }
 
 bool ControlServer::constantTimeEquals(const QByteArray& a, const QByteArray& b) {
@@ -283,17 +315,60 @@ bool ControlServer::verifyToken(const QString& provided) const {
     if (m_authToken.isEmpty()) {
         return true;
     }
-    return constantTimeEquals(provided.trimmed().toUtf8(), m_authToken.toUtf8());
+    // Compare 32-byte SHA-256 digests in constant time so neither content nor token length leaks
+    const QByteArray d1 = QCryptographicHash::hash(provided.trimmed().toUtf8(), QCryptographicHash::Sha256);
+    const QByteArray d2 = QCryptographicHash::hash(m_authToken.toUtf8(), QCryptographicHash::Sha256);
+    return constantTimeEquals(d1, d2);
+}
+
+bool ControlServer::isAllowedOrigin(const QByteArray& originHeader, bool hasValidNonEmptyToken) const {
+    const QByteArray trimmed = originHeader.trimmed();
+    if (trimmed.isEmpty()) {
+        // Native non-browser clients (Bitfocus Companion Node.js, CLI scripts, C++ sockets) do not send Origin
+        return true;
+    }
+    if (hasValidNonEmptyToken) {
+        return true;
+    }
+    // When no Auth Token is configured, block cross-origin browser requests (CSRF / WS hijacking protection)
+    const QUrl originUrl(QString::fromUtf8(trimmed));
+    if (!originUrl.isValid()) return false;
+    const QString scheme = originUrl.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return false;
+    const QString host = originUrl.host().toLower();
+    const bool isLoopbackHost = (host == QLatin1String("127.0.0.1") ||
+                                 host == QLatin1String("localhost") ||
+                                 host == QLatin1String("::1"));
+    return isLoopbackHost && originUrl.port() == port();
 }
 
 void ControlServer::onNewConnection() {
     while (m_server && m_server->hasPendingConnections()) {
         QTcpSocket* sock = m_server->nextPendingConnection();
         if (!sock) continue;
+        if (m_clients.size() >= kMaxControlClients) {
+            sock->abort();
+            sock->deleteLater();
+            continue;
+        }
         sock->setSocketOption(QAbstractSocket::LowDelayOption, 1);
 
         auto* conn = new ClientConn();
         conn->socket = sock;
+        conn->authTimeoutTimer = new QTimer(this);
+        conn->authTimeoutTimer->setSingleShot(true);
+        conn->authTimeoutTimer->setInterval(kUnauthSocketTimeoutMs);
+        connect(conn->authTimeoutTimer, &QTimer::timeout, this, [this, conn]() {
+            if (!m_clients.contains(conn) || !conn->socket) return;
+            if (!conn->isWebSocket || !conn->authenticated) {
+                if (conn->isWebSocket) {
+                    sendWebSocketClose(conn, 4001, "Authentication timeout");
+                } else {
+                    conn->socket->disconnectFromHost();
+                }
+            }
+        });
+        conn->authTimeoutTimer->start();
         m_clients.append(conn);
 
         connect(sock, &QTcpSocket::readyRead, this, [this, conn]() {
@@ -309,6 +384,10 @@ void ControlServer::handleClientDisconnected(ClientConn* conn) {
     const bool wasAuthWs = conn && conn->isWebSocket && conn->authenticated;
     m_clients.removeOne(conn);
     if (conn) {
+        if (conn->authTimeoutTimer) {
+            conn->authTimeoutTimer->stop();
+            conn->authTimeoutTimer->deleteLater();
+        }
         if (conn->socket) {
             conn->socket->deleteLater();
         }
@@ -407,6 +486,17 @@ void ControlServer::handleHttpRequest(ClientConn* conn, const QByteArray& header
         providedToken = query.queryItemValue(QStringLiteral("token"));
     }
 
+    const QByteArray originHdr = headers.value("origin").trimmed();
+    const bool hasValidExplicitToken = !m_authToken.isEmpty() && !providedToken.isEmpty() && verifyToken(providedToken);
+    if (!isAllowedOrigin(originHdr, hasValidExplicitToken)) {
+        sendHttpJson(conn->socket, 403, "Forbidden", {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QStringLiteral("Cross-origin browser requests are blocked without an auth token")}
+        });
+        return;
+    }
+    const QByteArray echoedOrigin = originHdr;
+
     // 1. WebSocket Upgrade on /ws or /
     const bool isWsUpgrade = headers.value("upgrade").toLower() == "websocket" &&
                              headers.contains("sec-websocket-key") &&
@@ -430,6 +520,7 @@ void ControlServer::handleHttpRequest(ClientConn* conn, const QByteArray& header
 
         if (m_authToken.isEmpty() || verifyToken(providedToken)) {
             conn->authenticated = true;
+            if (conn->authTimeoutTimer) conn->authTimeoutTimer->stop();
             emit clientsChanged();
             sendWebSocketJson(conn, {
                 {QStringLiteral("type"), QStringLiteral("hello")},
@@ -466,9 +557,9 @@ void ControlServer::handleHttpRequest(ClientConn* conn, const QByteArray& header
         return;
     }
 
-    // 2. CORS preflight
+    // 2. CORS preflight (only reached when Origin passed isAllowedOrigin)
     if (method == "OPTIONS") {
-        sendHttpOptions(conn->socket);
+        sendHttpOptions(conn->socket, echoedOrigin);
         return;
     }
 
@@ -477,7 +568,7 @@ void ControlServer::handleHttpRequest(ClientConn* conn, const QByteArray& header
         sendHttpJson(conn->socket, 401, "Unauthorized", {
             {QStringLiteral("ok"), false},
             {QStringLiteral("error"), QStringLiteral("Unauthorized: valid auth token required")}
-        });
+        }, echoedOrigin);
         return;
     }
 
@@ -486,7 +577,7 @@ void ControlServer::handleHttpRequest(ClientConn* conn, const QByteArray& header
         sendHttpJson(conn->socket, 200, "OK", {
             {QStringLiteral("ok"), true},
             {QStringLiteral("data"), buildFullStateJson()}
-        });
+        }, echoedOrigin);
         return;
     }
 
@@ -498,7 +589,7 @@ void ControlServer::handleHttpRequest(ClientConn* conn, const QByteArray& header
             sendHttpJson(conn->socket, 400, "Bad Request", {
                 {QStringLiteral("ok"), false},
                 {QStringLiteral("error"), QStringLiteral("Invalid JSON body")}
-            });
+            }, echoedOrigin);
             return;
         }
         const QJsonObject reqObj = doc.object();
@@ -506,14 +597,14 @@ void ControlServer::handleHttpRequest(ClientConn* conn, const QByteArray& header
         const QJsonObject params = reqObj.value(QStringLiteral("params")).toObject();
         bool ok = false;
         const QJsonObject result = executeCommand(cmd, params, &ok);
-        sendHttpJson(conn->socket, ok ? 200 : 400, ok ? "OK" : "Bad Request", result);
+        sendHttpJson(conn->socket, ok ? 200 : 400, ok ? "OK" : "Bad Request", result, echoedOrigin);
         return;
     }
 
     sendHttpJson(conn->socket, 404, "Not Found", {
         {QStringLiteral("ok"), false},
         {QStringLiteral("error"), QStringLiteral("Not Found")}
-    });
+    }, echoedOrigin);
 }
 
 void ControlServer::handleWebSocketFrames(ClientConn* conn) {
@@ -577,8 +668,14 @@ void ControlServer::handleWebSocketFrames(ClientConn* conn) {
             conn->fragOpcode = opcode;
             conn->fragBuffer = payload;
         } else if (opcode == 0x00) {
+            if (conn->fragOpcode == 0) {
+                sendWebSocketClose(conn, 1002, "Unexpected continuation frame");
+                return;
+            }
             conn->fragBuffer.append(payload);
             if (static_cast<quint64>(conn->fragBuffer.size()) > kMaxWsPayloadBytes) {
+                conn->fragBuffer.clear();
+                conn->fragOpcode = 0;
                 sendWebSocketClose(conn, 1009, "Message too big");
                 return;
             }
@@ -586,22 +683,26 @@ void ControlServer::handleWebSocketFrames(ClientConn* conn) {
             continue;
         }
 
-        if (fin && conn->fragOpcode == 0x01) {
-            QJsonParseError err;
-            const QJsonDocument doc = QJsonDocument::fromJson(conn->fragBuffer, &err);
-            conn->fragBuffer.clear();
+        if (fin) {
+            const quint8 completedOpcode = conn->fragOpcode;
+            QByteArray completedPayload;
+            completedPayload.swap(conn->fragBuffer);
             conn->fragOpcode = 0;
-            if (err.error == QJsonParseError::NoError && doc.isObject()) {
-                handleWebSocketMessage(conn, doc.object());
-            } else {
-                sendWebSocketJson(conn, {
-                    {QStringLiteral("type"), QStringLiteral("response")},
-                    {QStringLiteral("ok"), false},
-                    {QStringLiteral("error"), QStringLiteral("Invalid JSON message")}
-                });
-            }
-            if (!m_clients.contains(conn)) {
-                return;
+            if (completedOpcode == 0x01) {
+                QJsonParseError err;
+                const QJsonDocument doc = QJsonDocument::fromJson(completedPayload, &err);
+                if (err.error == QJsonParseError::NoError && doc.isObject()) {
+                    handleWebSocketMessage(conn, doc.object());
+                } else {
+                    sendWebSocketJson(conn, {
+                        {QStringLiteral("type"), QStringLiteral("response")},
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("Invalid JSON message")}
+                    });
+                }
+                if (!m_clients.contains(conn)) {
+                    return;
+                }
             }
         }
     }
@@ -615,6 +716,7 @@ void ControlServer::handleWebSocketMessage(ClientConn* conn, const QJsonObject& 
             const QString token = obj.value(QStringLiteral("token")).toString();
             if (verifyToken(token)) {
                 conn->authenticated = true;
+                if (conn->authTimeoutTimer) conn->authTimeoutTimer->stop();
                 emit clientsChanged();
                 sendWebSocketJson(conn, {
                     {QStringLiteral("type"), QStringLiteral("auth_result")},
@@ -665,7 +767,11 @@ void ControlServer::handleWebSocketMessage(ClientConn* conn, const QJsonObject& 
     sendWebSocketJson(conn, result);
 }
 
-void ControlServer::sendHttpJson(QTcpSocket* sock, int statusCode, const QByteArray& statusText, const QJsonObject& obj) {
+void ControlServer::sendHttpJson(QTcpSocket* sock,
+                                 int statusCode,
+                                 const QByteArray& statusText,
+                                 const QJsonObject& obj,
+                                 const QByteArray& allowedOrigin) {
     if (!sock) return;
     const QByteArray body = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     QByteArray resp;
@@ -677,21 +783,31 @@ void ControlServer::sendHttpJson(QTcpSocket* sock, int statusCode, const QByteAr
     resp.append("\r\nContent-Type: application/json; charset=utf-8\r\n");
     resp.append("Content-Length: ");
     resp.append(QByteArray::number(body.size()));
-    resp.append("\r\nAccess-Control-Allow-Origin: *\r\n");
+    resp.append("\r\n");
+    if (!allowedOrigin.isEmpty()) {
+        resp.append("Access-Control-Allow-Origin: ");
+        resp.append(allowedOrigin);
+        resp.append("\r\nVary: Origin\r\n");
+    }
     resp.append("Cache-Control: no-store\r\nConnection: close\r\n\r\n");
     resp.append(body);
     sock->write(resp);
     sock->disconnectFromHost();
 }
 
-void ControlServer::sendHttpOptions(QTcpSocket* sock) {
+void ControlServer::sendHttpOptions(QTcpSocket* sock, const QByteArray& allowedOrigin) {
     if (!sock) return;
-    const QByteArray resp =
-        "HTTP/1.1 204 No Content\r\n"
-        "Access-Control-Allow-Origin: *\r\n"
-        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-        "Access-Control-Allow-Headers: Content-Type, Authorization, X-Auth-Token\r\n"
-        "Content-Length: 0\r\nConnection: close\r\n\r\n";
+    QByteArray resp;
+    resp.reserve(256);
+    resp.append("HTTP/1.1 204 No Content\r\n");
+    if (!allowedOrigin.isEmpty()) {
+        resp.append("Access-Control-Allow-Origin: ");
+        resp.append(allowedOrigin);
+        resp.append("\r\nVary: Origin\r\n");
+    }
+    resp.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                "Access-Control-Allow-Headers: Content-Type, Authorization, X-Auth-Token\r\n"
+                "Content-Length: 0\r\nConnection: close\r\n\r\n");
     sock->write(resp);
     sock->disconnectFromHost();
 }
@@ -715,8 +831,46 @@ void ControlServer::sendWebSocketClose(ClientConn* conn, quint16 code, const QBy
     conn->socket->disconnectFromHost();
 }
 
+bool ControlServer::hasAuthenticatedWsClients() const {
+    if (!isListening() || m_clients.isEmpty()) return false;
+    for (const ClientConn* conn : std::as_const(m_clients)) {
+        if (conn && conn->isWebSocket && conn->authenticated &&
+            conn->socket && conn->socket->state() == QAbstractSocket::ConnectedState) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ControlServer::scheduleBroadcast(quint32 flags) {
+    if (flags == DirtyNone || !hasAuthenticatedWsClients()) {
+        return;
+    }
+    m_pendingBroadcastFlags |= flags;
+    if (!m_broadcastFlushScheduled) {
+        m_broadcastFlushScheduled = true;
+        QMetaObject::invokeMethod(this, &ControlServer::flushPendingBroadcasts, Qt::QueuedConnection);
+    }
+}
+
+void ControlServer::flushPendingBroadcasts() {
+    m_broadcastFlushScheduled = false;
+    const quint32 flags = m_pendingBroadcastFlags;
+    m_pendingBroadcastFlags = DirtyNone;
+    if (flags == DirtyNone || !hasAuthenticatedWsClients()) {
+        return;
+    }
+    if (flags & DirtyPresentation) broadcastEvent(QStringLiteral("state.presentation"), buildPresentationStateJson());
+    if (flags & DirtyShow)         broadcastEvent(QStringLiteral("state.show"), buildShowStateJson());
+    if (flags & DirtySlide)        broadcastEvent(QStringLiteral("state.slide"), buildSlideStateJson());
+    if (flags & DirtyDisplays)     broadcastEvent(QStringLiteral("state.displays"), buildDisplaysStateJson());
+    if (flags & DirtyTimers)       broadcastEvent(QStringLiteral("state.timers"), buildTimersStateJson());
+    if (flags & DirtyTransition)   broadcastEvent(QStringLiteral("state.transition"), buildTransitionStateJson());
+    if (flags & DirtyMedia)        broadcastEvent(QStringLiteral("state.media"), buildMediaStateJson());
+}
+
 void ControlServer::broadcastEvent(const QString& eventName, const QJsonObject& data) {
-    if (m_clients.isEmpty()) return;
+    if (!hasAuthenticatedWsClients()) return;
     QJsonObject envelope;
     envelope[QStringLiteral("type")] = QStringLiteral("event");
     envelope[QStringLiteral("event")] = eventName;
@@ -735,7 +889,8 @@ void ControlServer::broadcastEvent(const QString& eventName, const QJsonObject& 
 void ControlServer::onWsPingTick() {
     const QByteArray pingFrame = WebStageServer::encodeWebSocketFrame(0x09, QByteArrayLiteral("foh"));
     for (ClientConn* conn : std::as_const(m_clients)) {
-        if (conn && conn->socket && conn->isWebSocket && conn->socket->state() == QAbstractSocket::ConnectedState) {
+        if (conn && conn->socket && conn->isWebSocket && conn->authenticated &&
+            conn->socket->state() == QAbstractSocket::ConnectedState) {
             conn->socket->write(pingFrame);
         }
     }
@@ -750,7 +905,7 @@ void ControlServer::disarmStop(bool broadcast) {
     m_stopArmed = false;
     m_stopArmedExpiresAt = 0;
     m_stopArmTimer->stop();
-    if (broadcast) {
+    if (broadcast && hasAuthenticatedWsClients()) {
         broadcastEvent(QStringLiteral("state.presentation"), buildPresentationStateJson());
     }
 }
@@ -1365,8 +1520,20 @@ QJsonObject ControlServer::executeCommand(const QString& cmd, const QJsonObject&
             }
         }
 
-        if (matchedPath.isEmpty() && QFileInfo::exists(requested)) {
-            matchedPath = requested;
+        if (matchedPath.isEmpty()) {
+            // Strictly confine relative filename lookups to Library::showsDir() (no arbitrary filesystem probing)
+            const QDir showsBase(Library::showsDir());
+            const QString canonicalBase = showsBase.canonicalPath();
+            if (!canonicalBase.isEmpty() && !requested.contains(QLatin1Char('/')) && !requested.contains(QLatin1Char('\\'))) {
+                const QFileInfo candidateFi(showsBase.filePath(requested));
+                const QString canonicalFile = candidateFi.canonicalFilePath();
+                const QString suffix = candidateFi.suffix().toLower();
+                if (!canonicalFile.isEmpty() && candidateFi.isFile() &&
+                    canonicalFile.startsWith(canonicalBase + QLatin1Char('/')) &&
+                    (suffix == QLatin1String("fohs") || suffix == QLatin1String("yaml"))) {
+                    matchedPath = canonicalFile;
+                }
+            }
         }
         if (matchedPath.isEmpty()) {
             return errResp(QStringLiteral("Show/Service '%1' not found").arg(requested));
@@ -1446,7 +1613,9 @@ QJsonObject ControlServer::executeCommand(const QString& cmd, const QJsonObject&
         m_stopArmed = true;
         m_stopArmedExpiresAt = QDateTime::currentMSecsSinceEpoch() + kStopArmWindowMs;
         m_stopArmTimer->start(kStopArmWindowMs);
-        broadcastEvent(QStringLiteral("state.presentation"), buildPresentationStateJson());
+        if (hasAuthenticatedWsClients()) {
+            broadcastEvent(QStringLiteral("state.presentation"), buildPresentationStateJson());
+        }
         QJsonObject data = buildPresentationStateJson();
         data[QStringLiteral("armed")] = true;
         data[QStringLiteral("expiresInMs")] = kStopArmWindowMs;
@@ -1735,11 +1904,9 @@ QJsonObject ControlServer::executeCommand(const QString& cmd, const QJsonObject&
             m_displayEngine->setAllScreensClear(clear, clear);
             return okResp(buildDisplaysStateJson());
         }
-        if (m_displayEngine->isScreenLocked(screen)) {
+        if (!m_displayEngine->setScreenClearBoth(screen, clear, clear)) {
             return errResp(QStringLiteral("Display '%1' is locked").arg(screen));
         }
-        m_displayEngine->setScreenClearForeground(screen, clear);
-        m_displayEngine->setScreenClearBackground(screen, clear);
         return okResp(buildDisplaysStateJson());
     }
 

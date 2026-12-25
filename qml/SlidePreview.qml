@@ -20,6 +20,14 @@ Rectangle {
     property bool renderCustomElements: true
     property bool clearForeground: false
     property bool clearBackground: false
+    property bool useExplicitMetadata: false
+    property string slideCountText: ""
+    property string groupSlideCountText: ""
+    property string componentGroupName: ""
+    property string nextComponentGroupName: ""
+    property string showProgressHtml: ""
+    property var explicitMinimapTypes: []
+    property int explicitMinimapActiveIndex: -1
     property int textRenderQuality: Text.DefaultRenderTypeQuality
     property var sharedLayoutProps: null
 
@@ -568,9 +576,17 @@ Rectangle {
             readonly property var elData: parent ? parent.elementData : null
             readonly property string elType: parent ? parent.elementType : ""
             text: {
+                let type = elType
+                if (root.useExplicitMetadata) {
+                    if (type === "SlideCount") return root.slideCountText
+                    if (type === "GroupSlideCount") return root.groupSlideCountText
+                    if (type === "ComponentName") return root.componentGroupName
+                    if (type === "NextComponentName") return root.nextComponentGroupName
+                    if (type === "ShowProgress") return root.showProgressHtml
+                    return ""
+                }
                 let de = AppContext.displayEngine
                 if (!de) return ""
-                let type = elType
                 if (type === "SlideCount") return de.totalSlideCount === 0 ? "" : (de.currentSlideNumber + " / " + de.totalSlideCount)
                 if (type === "GroupSlideCount") return de.totalGroupSlideCount === 0 ? "" : (de.currentGroupSlideIndex + " / " + de.totalGroupSlideCount)
                 if (type === "ComponentName") return de.currentComponentGroupName
@@ -605,9 +621,13 @@ Rectangle {
 
             Repeater {
                 id: minimapRepeater
-                model: AppContext.displayEngine ? AppContext.displayEngine.minimapTypes : []
+                model: root.useExplicitMetadata
+                       ? (root.explicitMinimapTypes || [])
+                       : (AppContext.displayEngine ? AppContext.displayEngine.minimapTypes : [])
                 delegate: Rectangle {
-                    readonly property bool isActive: Boolean(AppContext.displayEngine) && (index === AppContext.displayEngine.currentSlideNumber - 1)
+                    readonly property bool isActive: root.useExplicitMetadata
+                        ? (index === root.explicitMinimapActiveIndex)
+                        : (Boolean(AppContext.displayEngine) && (index === AppContext.displayEngine.currentSlideNumber - 1))
                     width: (parent.width - ((minimapRepeater.count - 1) * parent.spacing)) / Math.max(1, minimapRepeater.count)
                     height: parent.height
 

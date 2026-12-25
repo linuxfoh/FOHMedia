@@ -16,6 +16,17 @@ struct ChromecastTarget {
     quint16 port = 8009;
     bool isManual = false;
 
+    static bool isSyntheticEndpointId(const QString& candidateId) {
+        const QString trimmed = candidateId.trimmed();
+        return trimmed.isEmpty() || trimmed.contains(QLatin1Char(':'));
+    }
+    bool hasHardwareId() const {
+        return !isManual && !isSyntheticEndpointId(id);
+    }
+    quint16 effectivePort() const {
+        return port == 0 ? 8009 : port;
+    }
+
     QJsonObject toJson() const;
     static ChromecastTarget fromJson(const QJsonObject& json);
 };
@@ -99,6 +110,12 @@ public:
                                          int port = 8009,
                                          bool isManual = false);
     Q_INVOKABLE void removeChromecastTarget(int screenIndex, int targetIndex);
+    bool syncChromecastTargetFromDiscovery(const QString& screenName,
+                                           const QString& oldHost,
+                                           quint16 oldPort,
+                                           const QString& resolvedId,
+                                           const QString& newHost,
+                                           quint16 newPort);
     
     // Updates the width and height of the screen to match the hardware display's native resolution
     Q_INVOKABLE void applyHardwareDisplayGeometry(int screenIndex, int hardwareDisplayIndex);

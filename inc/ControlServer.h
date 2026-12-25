@@ -78,10 +78,23 @@ private slots:
     void onNewConnection();
     void onWsPingTick();
     void onStopArmTimeout();
+    void flushPendingBroadcasts();
 
 private:
+    enum DirtyEventFlag : quint32 {
+        DirtyNone         = 0u,
+        DirtyPresentation = 1u << 0,
+        DirtySlide        = 1u << 1,
+        DirtyShow         = 1u << 2,
+        DirtyDisplays     = 1u << 3,
+        DirtyTimers       = 1u << 4,
+        DirtyTransition   = 1u << 5,
+        DirtyMedia        = 1u << 6
+    };
+
     struct ClientConn {
         QTcpSocket* socket = nullptr;
+        QTimer* authTimeoutTimer = nullptr;
         bool isWebSocket = false;
         bool authenticated = false;
         QByteArray rxBuffer;
@@ -95,11 +108,14 @@ private:
     void handleWebSocketFrames(ClientConn* conn);
     void handleWebSocketMessage(ClientConn* conn, const QJsonObject& obj);
 
+    bool hasAuthenticatedWsClients() const;
+    void scheduleBroadcast(quint32 flags);
+    bool isAllowedOrigin(const QByteArray& originHeader, bool hasValidNonEmptyToken) const;
     bool verifyToken(const QString& provided) const;
     static bool constantTimeEquals(const QByteArray& a, const QByteArray& b);
 
-    void sendHttpJson(QTcpSocket* sock, int statusCode, const QByteArray& statusText, const QJsonObject& obj);
-    void sendHttpOptions(QTcpSocket* sock);
+    void sendHttpJson(QTcpSocket* sock, int statusCode, const QByteArray& statusText, const QJsonObject& obj, const QByteArray& allowedOrigin = QByteArray());
+    void sendHttpOptions(QTcpSocket* sock, const QByteArray& allowedOrigin);
     void sendWebSocketJson(ClientConn* conn, const QJsonObject& obj);
     void sendWebSocketClose(ClientConn* conn, quint16 code, const QByteArray& reason = QByteArray());
     void broadcastEvent(const QString& eventName, const QJsonObject& data);
@@ -128,6 +144,9 @@ private:
     bool m_stopArmed = false;
     qint64 m_stopArmedExpiresAt = 0;
     QTimer* m_stopArmTimer = nullptr;
+
+    quint32 m_pendingBroadcastFlags = DirtyNone;
+    bool m_broadcastFlushScheduled = false;
 
     QPointer<DisplayEngine> m_displayEngine;
     QPointer<ShowViewModel> m_showModel;

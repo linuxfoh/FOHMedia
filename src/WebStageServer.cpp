@@ -275,6 +275,29 @@ void WebStageServer::updateScreenState(const QString& screenName, const QByteArr
     }
 }
 
+void WebStageServer::clearLiveScreen(const QString& screenName) {
+    const QString key = normalizeScreenKey(screenName);
+    auto it = m_screenCaches.find(key);
+    if (it != m_screenCaches.end()) {
+        it->hasLiveContent = false;
+        it->layout = StageProtocol::LayoutPayload{};
+        it->layoutWsFrame.clear();
+        it->stateWsFrame.clear();
+    }
+
+    QJsonObject waitingMsg;
+    waitingMsg[QStringLiteral("type")] = QStringLiteral("waiting");
+    waitingMsg[QStringLiteral("message")] = QStringLiteral("Waiting for presentation to start...");
+    const QByteArray waitingFrame = encodeWebSocketFrame(0x01, StageProtocol::serializeCompactJson(waitingMsg));
+
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket && conn->screenKey == key) {
+            conn->pendingFontWsFrames.clear();
+            sendWebSocketFrame(conn, waitingFrame);
+        }
+    }
+}
+
 void WebStageServer::clearLiveScreens() {
     for (auto it = m_screenCaches.begin(); it != m_screenCaches.end(); ++it) {
         it->hasLiveContent = false;

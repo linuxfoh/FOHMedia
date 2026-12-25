@@ -92,6 +92,100 @@ bool DisplayEngine::isScreenLocked(const QString& screenName) const {
     return it != m_screenControls.constEnd() && it->locked;
 }
 
+void DisplayEngine::setQmlEngine(QQmlEngine* engine) {
+    m_qmlEngine = engine;
+}
+
+void DisplayEngine::setScreenModel(ScreenModel* model) {
+    if (m_screenModel == model) return;
+    if (m_screenModelConn) {
+        disconnect(m_screenModelConn);
+        m_screenModelConn = QMetaObject::Connection();
+    }
+    m_screenModel = model;
+    if (m_screenModel) {
+        m_screenModelConn = connect(m_screenModel.data(), &ScreenModel::screensChanged,
+                                    this, &DisplayEngine::reconcileActiveOutputs);
+    }
+}
+
+void DisplayEngine::setChromecastManager(ChromecastManager* manager) {
+    m_chromecastManager = manager;
+}
+
+void DisplayEngine::setWebStageServer(WebStageServer* server) {
+    m_webStageServer = server;
+}
+
+void DisplayEngine::setTimerManager(TimerManager* timerManager) {
+    m_timerManager = timerManager;
+}
+
+void DisplayEngine::setShowViewModel(ShowViewModel* showViewModel) {
+    m_showViewModel = showViewModel;
+}
+
+void DisplayEngine::setSettingsManager(SettingsManager* settingsManager) {
+    m_settingsManager = settingsManager;
+}
+
+QJsonObject DisplayEngine::buildShowProgressJson() const {
+    QJsonObject showProgressObj;
+    QJsonArray progressItems;
+    if (m_showViewModel) {
+        if (Show* activeShow = m_showViewModel->activeShow()) {
+            const int showStartFlat = m_showViewModel->flatIndexForShowDeck(activeShow, 0);
+            const int activeFlat = m_showViewModel->activeIndex();
+            for (int i = 0; i < activeShow->deckCount(); ++i) {
+                if (SlideDeck* deck = activeShow->deckAt(i)) {
+                    QJsonObject item;
+                    item[QStringLiteral("name")] = deck->name();
+                    item[QStringLiteral("isActive")] = (showStartFlat + i == activeFlat);
+                    progressItems.append(item);
+                }
+            }
+        }
+    }
+    showProgressObj[QStringLiteral("items")] = progressItems;
+    return showProgressObj;
+}
+
+QJsonArray DisplayEngine::buildMinimapJsonForTypes(const QStringList& types, int activeIdx) const {
+    QJsonArray minimapArr;
+    for (int i = 0; i < types.size(); ++i) {
+        const QString& compName = types[i];
+        QColor segColor(QStringLiteral("#2d2d2d"));
+        if (m_componentColorResolver) {
+            segColor = m_componentColorResolver(compName, segColor);
+        }
+        QJsonObject seg;
+        seg[QStringLiteral("color")] = StageProtocol::toCssColor(segColor);
+        seg[QStringLiteral("isActive")] = (i == activeIdx);
+        minimapArr.append(seg);
+    }
+    return minimapArr;
+}
+
+void DisplayEngine::applyLiveRootMetadata(QQuickItem* root) const {
+    if (!root) return;
+    const int totalSlides = totalSlideCount();
+    const QString slideCountStr = (totalSlides == 0)
+        ? QString()
+        : QStringLiteral("%1 / %2").arg(currentSlideNumber()).arg(totalSlides);
+    const int totalGroup = totalGroupSlideCount();
+    const QString groupCountStr = (totalGroup == 0)
+        ? QString()
+        : QStringLiteral("%1 / %2").arg(currentGroupSlideIndex()).arg(totalGroup);
+
+    root->setProperty("slideCountText", slideCountStr);
+    root->setProperty("groupSlideCountText", groupCountStr);
+    root->setProperty("componentGroupName", currentComponentGroupName());
+    root->setProperty("nextComponentGroupName", nextComponentGroupName());
+    root->setProperty("showProgressHtml", m_showViewModel ? m_showViewModel->showProgressText() : QString());
+    root->setProperty("minimapTypes", m_minimapTypes);
+    root->setProperty("minimapActiveIndex", m_currentSlideIndex);
+}
+
 QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName) const {
     QVariantMap out;
     const QString key = normalizeScreenKey(screenName);
@@ -106,6 +200,14 @@ QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName
         out[QStringLiteral("clearForeground")] = it->frozenClearForeground;
         out[QStringLiteral("clearBackground")] = it->frozenClearBackground;
         out[QStringLiteral("locked")] = true;
+        out[QStringLiteral("useExplicitMetadata")] = true;
+        out[QStringLiteral("slideCountText")] = it->frozenSlideCountText;
+        out[QStringLiteral("groupSlideCountText")] = it->frozenGroupSlideCountText;
+        out[QStringLiteral("componentName")] = it->frozenComponentName;
+        out[QStringLiteral("nextComponentName")] = it->frozenNextComponentName;
+        out[QStringLiteral("showProgressHtml")] = it->frozenShowProgressHtml;
+        out[QStringLiteral("minimapTypes")] = it->frozenMinimapTypes;
+        out[QStringLiteral("minimapActiveIndex")] = it->frozenSlideIndex;
         return out;
     }
 
@@ -113,6 +215,9 @@ QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName
     if (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size()) {
         currentSlide = m_deck[m_currentSlideIndex];
     }
+
+    const int totalSlides = totalSlideCount();
+    const int totalGroup = totalGroupSlideCount();
 
     out[QStringLiteral("layoutName")] = resolveLayoutForScreen(screenName, currentSlide);
     out[QStringLiteral("slideText")] = currentSlideText();
@@ -122,10 +227,27 @@ QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName
     out[QStringLiteral("clearForeground")] = (it != m_screenControls.constEnd()) ? it->clearForeground : false;
     out[QStringLiteral("clearBackground")] = (it != m_screenControls.constEnd()) ? it->clearBackground : false;
     out[QStringLiteral("locked")] = false;
+    out[QStringLiteral("useExplicitMetadata")] = true;
+    out[QStringLiteral("slideCountText")] = (totalSlides == 0)
+        ? QString()
+        : QStringLiteral("%1 / %2").arg(currentSlideNumber()).arg(totalSlides);
+    out[QStringLiteral("groupSlideCountText")] = (totalGroup == 0)
+        ? QString()
+        : QStringLiteral("%1 / %2").arg(currentGroupSlideIndex()).arg(totalGroup);
+    out[QStringLiteral("componentName")] = currentComponentGroupName();
+    out[QStringLiteral("nextComponentName")] = nextComponentGroupName();
+    out[QStringLiteral("showProgressHtml")] = m_showViewModel ? m_showViewModel->showProgressText() : QString();
+    out[QStringLiteral("minimapTypes")] = m_minimapTypes;
+    out[QStringLiteral("minimapActiveIndex")] = m_currentSlideIndex;
     return out;
 }
 
-bool DisplayEngine::setScreenClearForeground(const QString& screenName, bool cleared) {
+bool DisplayEngine::setScreenClearFlags(const QString& screenName,
+                                        bool setFg,
+                                        bool clearFg,
+                                        bool setBg,
+                                        bool clearBg,
+                                        bool emitSignals) {
     const QString key = normalizeScreenKey(screenName);
     if (key.isEmpty()) return false;
 
@@ -133,37 +255,42 @@ bool DisplayEngine::setScreenClearForeground(const QString& screenName, bool cle
     if (st.locked) {
         return false; // Blocked while locked
     }
-    if (st.clearForeground == cleared) {
+
+    bool changed = false;
+    if (setFg && st.clearForeground != clearFg) {
+        st.clearForeground = clearFg;
+        changed = true;
+    }
+    if (setBg && st.clearBackground != clearBg) {
+        st.clearBackground = clearBg;
+        changed = true;
+    }
+    if (!changed) {
         return true;
     }
-    st.clearForeground = cleared;
-    m_screenControlsRevision++;
+
     applySingleScreenUpdate(screenName);
-    emit screenControlStateChanged(screenName);
-    emit screenControlsRevisionChanged();
+    if (emitSignals) {
+        m_screenControlsRevision++;
+        emit screenControlStateChanged(screenName);
+        emit screenControlsRevisionChanged();
+    }
     return true;
+}
+
+bool DisplayEngine::setScreenClearForeground(const QString& screenName, bool cleared) {
+    return setScreenClearFlags(screenName, true, cleared, false, false, true);
 }
 
 bool DisplayEngine::setScreenClearBackground(const QString& screenName, bool cleared) {
-    const QString key = normalizeScreenKey(screenName);
-    if (key.isEmpty()) return false;
-
-    ScreenControlState& st = m_screenControls[key];
-    if (st.locked) {
-        return false; // Blocked while locked
-    }
-    if (st.clearBackground == cleared) {
-        return true;
-    }
-    st.clearBackground = cleared;
-    m_screenControlsRevision++;
-    applySingleScreenUpdate(screenName);
-    emit screenControlStateChanged(screenName);
-    emit screenControlsRevisionChanged();
-    return true;
+    return setScreenClearFlags(screenName, false, false, true, cleared, true);
 }
 
-void DisplayEngine::setScreenLocked(const QString& screenName, bool locked) {
+bool DisplayEngine::setScreenClearBoth(const QString& screenName, bool clearForeground, bool clearBackground) {
+    return setScreenClearFlags(screenName, true, clearForeground, true, clearBackground, true);
+}
+
+void DisplayEngine::setScreenLockedInternal(const QString& screenName, bool locked, bool emitSignals) {
     const QString key = normalizeScreenKey(screenName);
     if (key.isEmpty()) return;
 
@@ -172,21 +299,69 @@ void DisplayEngine::setScreenLocked(const QString& screenName, bool locked) {
         return;
     }
 
-    if (locked) {
-        // Capture exact visual state at the moment of locking
-        SlideData currentSlide;
-        if (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size()) {
-            currentSlide = m_deck[m_currentSlideIndex];
+    QQuickItem* matchingRoot = nullptr;
+    for (const auto& item : m_screenViews) {
+        if (normalizeScreenKey(item.screenName) == key) {
+            matchingRoot = item.rootObject();
+            if (matchingRoot) break;
         }
-        st.frozenLayoutName = resolveLayoutForScreen(screenName, currentSlide);
-        st.frozenSlideText = currentSlideText();
-        st.frozenNextSlideText = currentNextSlideText();
-        st.frozenForegroundMedia = currentSlide.foregroundImage;
-        st.frozenGlobalBackgroundMedia = m_globalBackgroundMedia;
-        st.frozenSlideIndex = m_currentSlideIndex;
-        st.frozenClearForeground = st.clearForeground;
-        st.frozenClearBackground = st.clearBackground;
+    }
+
+    if (locked) {
+        const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
+        const bool delayedAudienceInFlight = m_running && !isStage && m_audienceTimer && m_audienceTimer->isActive();
+
+        if (delayedAudienceInFlight && matchingRoot) {
+            // Snapshot exact currently-displayed frame on the delayed Audience view so monitor preview & view never diverge
+            st.frozenLayoutName = matchingRoot->property("layoutName").toString();
+            st.frozenSlideText = matchingRoot->property("slideText").toString();
+            st.frozenNextSlideText = matchingRoot->property("nextSlideText").toString();
+            st.frozenForegroundMedia = matchingRoot->property("foregroundMedia").toString();
+            st.frozenGlobalBackgroundMedia = matchingRoot->property("globalBackgroundMedia").toString();
+            st.frozenSlideIndex = matchingRoot->property("currentSlideIndex").toInt();
+            st.frozenClearForeground = matchingRoot->property("clearForeground").toBool();
+            st.frozenClearBackground = matchingRoot->property("clearBackground").toBool();
+            st.frozenSlideCountText = matchingRoot->property("slideCountText").toString();
+            st.frozenGroupSlideCountText = matchingRoot->property("groupSlideCountText").toString();
+            st.frozenComponentName = matchingRoot->property("componentGroupName").toString();
+            st.frozenNextComponentName = matchingRoot->property("nextComponentGroupName").toString();
+            st.frozenShowProgressHtml = matchingRoot->property("showProgressHtml").toString();
+            st.frozenShowProgressJson = buildShowProgressJson();
+            st.frozenMinimapTypes = matchingRoot->property("minimapTypes").toStringList();
+            st.frozenMinimapJson = buildMinimapJsonForTypes(st.frozenMinimapTypes, st.frozenSlideIndex);
+        } else {
+            SlideData currentSlide;
+            if (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size()) {
+                currentSlide = m_deck[m_currentSlideIndex];
+            }
+            const int totalSlides = totalSlideCount();
+            const int totalGroup = totalGroupSlideCount();
+
+            st.frozenLayoutName = resolveLayoutForScreen(screenName, currentSlide);
+            st.frozenSlideText = currentSlideText();
+            st.frozenNextSlideText = currentNextSlideText();
+            st.frozenForegroundMedia = currentSlide.foregroundImage;
+            st.frozenGlobalBackgroundMedia = m_globalBackgroundMedia;
+            st.frozenSlideIndex = m_currentSlideIndex;
+            st.frozenClearForeground = st.clearForeground;
+            st.frozenClearBackground = st.clearBackground;
+            st.frozenSlideCountText = (totalSlides == 0)
+                ? QString()
+                : QStringLiteral("%1 / %2").arg(currentSlideNumber()).arg(totalSlides);
+            st.frozenGroupSlideCountText = (totalGroup == 0)
+                ? QString()
+                : QStringLiteral("%1 / %2").arg(currentGroupSlideIndex()).arg(totalGroup);
+            st.frozenComponentName = currentComponentGroupName();
+            st.frozenNextComponentName = nextComponentGroupName();
+            st.frozenShowProgressHtml = m_showViewModel ? m_showViewModel->showProgressText() : QString();
+            st.frozenShowProgressJson = buildShowProgressJson();
+            st.frozenMinimapTypes = m_minimapTypes;
+            st.frozenMinimapJson = buildMinimapJsonForTypes(m_minimapTypes, m_currentSlideIndex);
+        }
         st.locked = true;
+        if (matchingRoot) {
+            matchingRoot->setProperty("screenLocked", true);
+        }
     } else {
         // Unlocking resets pre-lock clear flags and immediately catches up to the live slide
         st.locked = false;
@@ -194,12 +369,21 @@ void DisplayEngine::setScreenLocked(const QString& screenName, bool locked) {
         st.clearBackground = false;
         st.frozenClearForeground = false;
         st.frozenClearBackground = false;
+        if (matchingRoot) {
+            matchingRoot->setProperty("screenLocked", false);
+        }
         applySingleScreenUpdate(screenName);
     }
 
-    m_screenControlsRevision++;
-    emit screenControlStateChanged(screenName);
-    emit screenControlsRevisionChanged();
+    if (emitSignals) {
+        m_screenControlsRevision++;
+        emit screenControlStateChanged(screenName);
+        emit screenControlsRevisionChanged();
+    }
+}
+
+void DisplayEngine::setScreenLocked(const QString& screenName, bool locked) {
+    setScreenLockedInternal(screenName, locked, true);
 }
 
 bool DisplayEngine::toggleScreenClearForeground(const QString& screenName) {
@@ -221,10 +405,25 @@ void DisplayEngine::setAllScreensClear(bool clearForeground, bool clearBackgroun
     } else {
         names << QStringLiteral("Audience") << QStringLiteral("Stage");
     }
+    QStringList changedNames;
     for (const QString& name : names) {
-        if (isScreenLocked(name)) continue;
-        setScreenClearForeground(name, clearForeground);
-        setScreenClearBackground(name, clearBackground);
+        const QString key = normalizeScreenKey(name);
+        const auto it = m_screenControls.constFind(key);
+        if (it != m_screenControls.constEnd() && it->locked) continue;
+        const bool prevFg = (it != m_screenControls.constEnd()) ? it->clearForeground : false;
+        const bool prevBg = (it != m_screenControls.constEnd()) ? it->clearBackground : false;
+        if (prevFg != clearForeground || prevBg != clearBackground) {
+            if (setScreenClearFlags(name, true, clearForeground, true, clearBackground, false)) {
+                changedNames.append(name);
+            }
+        }
+    }
+    if (!changedNames.isEmpty()) {
+        m_screenControlsRevision++;
+        for (const QString& name : changedNames) {
+            emit screenControlStateChanged(name);
+        }
+        emit screenControlsRevisionChanged();
     }
 }
 
@@ -239,8 +438,19 @@ void DisplayEngine::setAllScreensLocked(bool locked) {
     } else {
         names << QStringLiteral("Audience") << QStringLiteral("Stage");
     }
+    QStringList changedNames;
     for (const QString& name : names) {
-        setScreenLocked(name, locked);
+        if (isScreenLocked(name) != locked) {
+            setScreenLockedInternal(name, locked, false);
+            changedNames.append(name);
+        }
+    }
+    if (!changedNames.isEmpty()) {
+        m_screenControlsRevision++;
+        for (const QString& name : changedNames) {
+            emit screenControlStateChanged(name);
+        }
+        emit screenControlsRevisionChanged();
     }
 }
 
@@ -738,6 +948,7 @@ void DisplayEngine::onLayoutSaved(const QString& layoutName) {
 
     for (const auto& item : m_screenViews) {
         if (!item.chromecastOutput) continue;
+        if (isScreenLocked(item.screenName)) continue;
         if (item.chromecastOutput->currentLayoutName().compare(normalized, Qt::CaseInsensitive) == 0) {
             item.chromecastOutput->updateLayout(ensureBuilt());
         }
@@ -745,6 +956,7 @@ void DisplayEngine::onLayoutSaved(const QString& layoutName) {
 
     if (m_webStageServer && !m_activeWebScreens.isEmpty()) {
         for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
+            if (isScreenLocked(it.key())) continue;
             if (it.value().compare(normalized, Qt::CaseInsensitive) == 0) {
                 m_webStageServer->updateScreenLayout(it.key(), ensureBuilt());
             }
@@ -766,6 +978,12 @@ QJsonObject DisplayEngine::buildChromecastStateJsonForScreen(const QString& scre
         state[QStringLiteral("slideText")] = effClearFg ? QString() : it->frozenSlideText;
         state[QStringLiteral("nextSlideText")] = effClearFg ? QString() : it->frozenNextSlideText;
         state[QStringLiteral("foregroundImage")] = effClearFg ? QString() : it->frozenForegroundMedia;
+        state[QStringLiteral("slideCount")] = effClearFg ? QString() : it->frozenSlideCountText;
+        state[QStringLiteral("groupSlideCount")] = effClearFg ? QString() : it->frozenGroupSlideCountText;
+        state[QStringLiteral("componentName")] = effClearFg ? QString() : it->frozenComponentName;
+        state[QStringLiteral("nextComponentName")] = effClearFg ? QString() : it->frozenNextComponentName;
+        state[QStringLiteral("showProgress")] = it->frozenShowProgressJson;
+        state[QStringLiteral("minimap")] = it->frozenMinimapJson;
     } else if (effClearFg) {
         state[QStringLiteral("slideText")] = QString();
         state[QStringLiteral("nextSlideText")] = QString();
@@ -878,39 +1096,10 @@ QJsonObject DisplayEngine::buildChromecastStateJson() const {
             : QString();
 
     // ShowProgress (structured setlist matching ShowViewModel::showProgressText)
-    QJsonObject showProgressObj;
-    QJsonArray progressItems;
-    if (m_showViewModel) {
-        if (Show* activeShow = m_showViewModel->activeShow()) {
-            const int showStartFlat = m_showViewModel->flatIndexForShowDeck(activeShow, 0);
-            const int activeFlat = m_showViewModel->activeIndex();
-            for (int i = 0; i < activeShow->deckCount(); ++i) {
-                if (SlideDeck* deck = activeShow->deckAt(i)) {
-                    QJsonObject item;
-                    item[QStringLiteral("name")] = deck->name();
-                    item[QStringLiteral("isActive")] = (showStartFlat + i == activeFlat);
-                    progressItems.append(item);
-                }
-            }
-        }
-    }
-    showProgressObj[QStringLiteral("items")] = progressItems;
-    state[QStringLiteral("showProgress")] = showProgressObj;
+    state[QStringLiteral("showProgress")] = buildShowProgressJson();
 
     // Minimap with resolved component colors
-    QJsonArray minimapArr;
-    for (int i = 0; i < m_deck.size(); ++i) {
-        const QString& compName = m_deck[i].componentName;
-        QColor segColor(QStringLiteral("#2d2d2d"));
-        if (m_componentColorResolver) {
-            segColor = m_componentColorResolver(compName, segColor);
-        }
-        QJsonObject seg;
-        seg[QStringLiteral("color")] = StageProtocol::toCssColor(segColor);
-        seg[QStringLiteral("isActive")] = (i == m_currentSlideIndex);
-        minimapArr.append(seg);
-    }
-    state[QStringLiteral("minimap")] = minimapArr;
+    state[QStringLiteral("minimap")] = buildMinimapJsonForTypes(m_minimapTypes, m_currentSlideIndex);
 
     // Timers & Clocks
     if (m_timerManager) {
@@ -1219,7 +1408,7 @@ void DisplayEngine::start() {
                 auto vOut = std::make_shared<VirtualDisplayOutput>(
                     m_qmlEngine, cfg.name, cfg.width, cfg.height, isStage, this);
                 if (vOut->start()) {
-                    m_screenViews.append({cfg.name, nullptr, vOut, nullptr});
+                    m_screenViews.append({cfg.name, cfg.hardwareDisplayIndex, nullptr, vOut, nullptr});
                 } else {
                     std::cerr << "DisplayEngine: Failed to start virtual display output for "
                               << cfg.name.toStdString() << std::endl;
@@ -1231,14 +1420,16 @@ void DisplayEngine::start() {
                                            .arg(cfg.name));
                 } else {
                     auto ccOut = std::make_shared<ChromecastDisplayOutput>(cfg, appId, m_chromecastManager, this);
+                    connect(ccOut.get(), &ChromecastDisplayOutput::warningOccurred,
+                            this, &DisplayEngine::errorOccurred);
                     if (ccOut->start()) {
-                        m_screenViews.append({cfg.name, nullptr, nullptr, ccOut});
+                        m_screenViews.append({cfg.name, cfg.hardwareDisplayIndex, nullptr, nullptr, ccOut});
                     }
                 }
             } else {
                 QQuickView* view = new QQuickView(m_qmlEngine, nullptr);
                 setupView(view, cfg, isStage, i);
-                m_screenViews.append({cfg.name, view, nullptr, nullptr});
+                m_screenViews.append({cfg.name, cfg.hardwareDisplayIndex, view, nullptr, nullptr});
             }
         }
 
@@ -1297,6 +1488,193 @@ void DisplayEngine::stop() {
     }
 }
 
+void DisplayEngine::reconcileActiveOutputs() {
+    if (!m_running || !m_screenModel) return;
+
+    const QList<ScreenConfig> configs = m_screenModel->screens();
+    const bool stopChromecastApp = m_settingsManager ? m_settingsManager->chromecastStopOnEnd() : true;
+
+    QHash<QString, ScreenConfig> activeByKey;
+    for (const ScreenConfig& cfg : configs) {
+        if (cfg.hardwareDisplayIndex == ScreenConfig::DisabledDisplay || cfg.disabled || cfg.presentationDisabled) {
+            continue;
+        }
+        activeByKey.insert(normalizeScreenKey(cfg.name), cfg);
+    }
+
+    // 1. Reconcile Web screens
+    QStringList webToRemove;
+    for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
+        const QString key = normalizeScreenKey(it.key());
+        const auto cfgIt = activeByKey.constFind(key);
+        if (cfgIt == activeByKey.constEnd() || !cfgIt->servesWebViewers()) {
+            webToRemove.append(it.key());
+        }
+    }
+    for (const QString& removedName : webToRemove) {
+        m_activeWebScreens.remove(removedName);
+        if (m_webStageServer) {
+            m_webStageServer->clearLiveScreen(removedName);
+        }
+    }
+
+    QStringList newlyAddedScreens;
+    for (const ScreenConfig& cfg : configs) {
+        if (cfg.hardwareDisplayIndex == ScreenConfig::DisabledDisplay || cfg.disabled || cfg.presentationDisabled) {
+            continue;
+        }
+        if (cfg.servesWebViewers()) {
+            bool exists = false;
+            for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
+                if (normalizeScreenKey(it.key()) == normalizeScreenKey(cfg.name)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                m_activeWebScreens.insert(cfg.name, QString());
+                if (m_webStageServer && !m_webStageServer->isListening()) {
+                    const int webPort = m_settingsManager ? m_settingsManager->webDisplayPort() : WebStageServer::kDefaultPort;
+                    m_webStageServer->start(webPort);
+                }
+                newlyAddedScreens.append(cfg.name);
+            }
+        }
+    }
+
+    // 2. Reconcile local & Chromecast outputs without disturbing unchanged active displays
+    for (qsizetype i = m_screenViews.size() - 1; i >= 0; --i) {
+        ScreenViewInfo& item = m_screenViews[i];
+        const QString key = normalizeScreenKey(item.screenName);
+        const auto cfgIt = activeByKey.constFind(key);
+        const bool shouldExist = (cfgIt != activeByKey.constEnd()) &&
+                                 !cfgIt->isWebDisplay() &&
+                                 (cfgIt->hardwareDisplayIndex == item.hardwareDisplayIndex);
+        if (!shouldExist) {
+            if (item.view) {
+                if (m_hoveredDisplayView == item.view) {
+                    m_hoveredDisplayView.clear();
+                }
+                item.view->close();
+                item.view->deleteLater();
+            }
+            if (item.virtualOutput) {
+                item.virtualOutput->stop();
+                item.virtualOutput.reset();
+            }
+            if (item.chromecastOutput) {
+                item.chromecastOutput->stop(stopChromecastApp);
+                item.chromecastOutput.reset();
+            }
+            m_screenViews.removeAt(i);
+        }
+    }
+
+    const QList<QScreen*> hwScreens = QGuiApplication::screens();
+    for (int i = 0; i < configs.size(); ++i) {
+        const ScreenConfig& cfg = configs[i];
+        if (cfg.hardwareDisplayIndex == ScreenConfig::DisabledDisplay || cfg.disabled || cfg.presentationDisabled) {
+            continue;
+        }
+        if (cfg.isWebDisplay()) {
+            continue;
+        }
+        const QString key = normalizeScreenKey(cfg.name);
+        bool alreadyActive = false;
+        for (const auto& item : m_screenViews) {
+            if (normalizeScreenKey(item.screenName) == key) {
+                alreadyActive = true;
+                break;
+            }
+        }
+        if (alreadyActive) continue;
+
+        const bool isStage = (cfg.name.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
+        if (cfg.isVirtualObsDisplay()) {
+            auto vOut = std::make_shared<VirtualDisplayOutput>(
+                m_qmlEngine, cfg.name, cfg.width, cfg.height, isStage, this);
+            if (vOut->start()) {
+                m_screenViews.append({cfg.name, cfg.hardwareDisplayIndex, nullptr, vOut, nullptr});
+                newlyAddedScreens.append(cfg.name);
+            }
+        } else if (cfg.isChromecastDisplay()) {
+            const QString appId = m_settingsManager ? m_settingsManager->chromecastAppId().trimmed() : QString();
+            if (appId.isEmpty()) {
+                emit errorOccurred(QStringLiteral("Chromecast screen '%1' requires a Custom Web Receiver App ID in Settings.")
+                                       .arg(cfg.name));
+            } else {
+                auto ccOut = std::make_shared<ChromecastDisplayOutput>(cfg, appId, m_chromecastManager, this);
+                connect(ccOut.get(), &ChromecastDisplayOutput::warningOccurred,
+                        this, &DisplayEngine::errorOccurred);
+                if (ccOut->start()) {
+                    m_screenViews.append({cfg.name, cfg.hardwareDisplayIndex, nullptr, nullptr, ccOut});
+                    newlyAddedScreens.append(cfg.name);
+                }
+            }
+        } else if (!hwScreens.isEmpty()) {
+            QQuickView* view = new QQuickView(m_qmlEngine, nullptr);
+            setupView(view, cfg, isStage, i);
+            m_screenViews.append({cfg.name, cfg.hardwareDisplayIndex, view, nullptr, nullptr});
+            newlyAddedScreens.append(cfg.name);
+        }
+    }
+
+    updateCursorWatchTimerState();
+    updateCursorVisibility();
+
+    for (const QString& addedName : newlyAddedScreens) {
+        if (isScreenLocked(addedName)) {
+            const auto ctrlIt = m_screenControls.constFind(normalizeScreenKey(addedName));
+            if (ctrlIt == m_screenControls.constEnd()) continue;
+            for (const auto& item : m_screenViews) {
+                if (normalizeScreenKey(item.screenName) != normalizeScreenKey(addedName)) continue;
+                if (QQuickItem* root = item.rootObject()) {
+                    root->setProperty("layoutName", ctrlIt->frozenLayoutName);
+                    root->setProperty("slideText", ctrlIt->frozenSlideText);
+                    root->setProperty("nextSlideText", ctrlIt->frozenNextSlideText);
+                    root->setProperty("transitionType", QStringLiteral("Cut"));
+                    root->setProperty("transitionDurationMs", 0);
+                    root->setProperty("globalBackgroundMedia", ctrlIt->frozenGlobalBackgroundMedia);
+                    root->setProperty("foregroundMedia", ctrlIt->frozenForegroundMedia);
+                    root->setProperty("clearForeground", ctrlIt->frozenClearForeground);
+                    root->setProperty("clearBackground", ctrlIt->frozenClearBackground);
+                    root->setProperty("slideCountText", ctrlIt->frozenSlideCountText);
+                    root->setProperty("groupSlideCountText", ctrlIt->frozenGroupSlideCountText);
+                    root->setProperty("componentGroupName", ctrlIt->frozenComponentName);
+                    root->setProperty("nextComponentGroupName", ctrlIt->frozenNextComponentName);
+                    root->setProperty("showProgressHtml", ctrlIt->frozenShowProgressHtml);
+                    root->setProperty("minimapTypes", ctrlIt->frozenMinimapTypes);
+                    root->setProperty("minimapActiveIndex", ctrlIt->frozenSlideIndex);
+                    root->setProperty("currentSlideIndex", ctrlIt->frozenSlideIndex);
+                    root->setProperty("screenLocked", true);
+                    QMetaObject::invokeMethod(root, "checkTransition", Qt::DirectConnection);
+                    root->setProperty("transitionType", m_transitionType);
+                    root->setProperty("transitionDurationMs", m_transitionDurationMs);
+                    if (item.virtualOutput) item.virtualOutput->renderNextFrame();
+                }
+                if (item.chromecastOutput) {
+                    const bool isDis = (ctrlIt->frozenLayoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+                    item.chromecastOutput->updateLayout(StageProtocol::buildLayoutPayload(loadSlideLayout(ctrlIt->frozenLayoutName), ctrlIt->frozenLayoutName, isDis));
+                    const QJsonObject screenObj = buildChromecastStateJsonForScreen(item.screenName, buildChromecastStateJson());
+                    item.chromecastOutput->updateState(StageProtocol::serializeCompactJson(screenObj), screenObj.value(QStringLiteral("foregroundImage")).toString());
+                }
+            }
+            if (m_webStageServer) {
+                for (auto it = m_activeWebScreens.begin(); it != m_activeWebScreens.end(); ++it) {
+                    if (normalizeScreenKey(it.key()) != normalizeScreenKey(addedName)) continue;
+                    const bool isDis = (ctrlIt->frozenLayoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+                    m_webStageServer->updateScreenLayout(it.key(), StageProtocol::buildLayoutPayload(loadSlideLayout(ctrlIt->frozenLayoutName), ctrlIt->frozenLayoutName, isDis));
+                    it.value() = ctrlIt->frozenLayoutName;
+                    const QJsonObject screenObj = buildChromecastStateJsonForScreen(it.key(), buildChromecastStateJson());
+                    m_webStageServer->updateScreenState(it.key(), StageProtocol::serializeCompactJson(screenObj));
+                }
+            }
+        } else {
+            applySingleScreenUpdate(addedName);
+        }
+    }
+}
+
 void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
     if (!m_running) return;
     const QString targetKey = normalizeScreenKey(screenName);
@@ -1330,6 +1708,7 @@ void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
             root->setProperty("foregroundMedia", currentSlide.foregroundImage);
             root->setProperty("clearForeground", clearFg);
             root->setProperty("clearBackground", clearBg);
+            applyLiveRootMetadata(root);
             root->setProperty("currentSlideIndex", slideIdx);
             QMetaObject::invokeMethod(root, "checkTransition", Qt::DirectConnection);
             if (item.virtualOutput) {
@@ -1412,6 +1791,7 @@ void DisplayEngine::applyAudienceUpdate() {
         root->setProperty("foregroundMedia", currentSlide.foregroundImage);
         root->setProperty("clearForeground", isScreenForegroundCleared(sName));
         root->setProperty("clearBackground", isScreenBackgroundCleared(sName));
+        applyLiveRootMetadata(root);
         root->setProperty("currentSlideIndex", slideIdx);
         QMetaObject::invokeMethod(root, "checkTransition", Qt::DirectConnection);
 
@@ -1471,6 +1851,7 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             root->setProperty("foregroundMedia", currentSlide.foregroundImage);
             root->setProperty("clearForeground", isScreenForegroundCleared(sName));
             root->setProperty("clearBackground", isScreenBackgroundCleared(sName));
+            applyLiveRootMetadata(root);
             root->setProperty("currentSlideIndex", slideIdx);
             QMetaObject::invokeMethod(root, "checkTransition", Qt::DirectConnection);
 
@@ -1501,7 +1882,7 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             QString newText = wantClearFg ? QString() : currentSlide.lines.join("\n");
             QString newFgMedia = wantClearFg ? QString() : currentSlide.foregroundImage;
             QString layoutFile = currentSlide.layouts.value(item.screenName);
-            if (layoutFile.isEmpty()) layoutFile = "Default.fohl";
+            if (layoutFile.isEmpty()) layoutFile = resolveDefaultLayoutFile(item.screenName, false);
             if (layoutFile.endsWith(".fohl")) layoutFile.chop(5);
             if (curText != newText || curLayout != layoutFile ||
                 curBgMedia != bgMedia || curFgMedia != newFgMedia ||

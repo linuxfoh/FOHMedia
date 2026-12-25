@@ -5,7 +5,7 @@ import {
 	type CompanionSimplePresetDefinition,
 } from '@companion-module/base'
 import { TRANSITION_CHOICES } from './actions.js'
-import { contrastTextColor, parseHexColor, slugify, type FullState } from './state.js'
+import { contrastTextColor, parseHexColor, slugify, uniqueSlugs, type FullState } from './state.js'
 
 export interface PresetBundle {
 	sections: CompanionPresetSection[]
@@ -175,11 +175,13 @@ export function getPresetBundle(state: FullState, connectionLabel: string): Pres
 		}),
 	]
 
-	for (const sec of state.show.sections) {
+	const sectionSlugs = uniqueSlugs(state.show.sections, (s) => s.name, 'section')
+	for (let i = 0; i < state.show.sections.length; i++) {
+		const sec = state.show.sections[i]
 		const bg = parseHexColor(sec.color, 0x2d2d2d)
 		const fg = contrastTextColor(bg)
 		navIds.push(
-			add(`sec_${slugify(sec.name)}`, {
+			add(`sec_${sectionSlugs[i]}`, {
 				type: 'simple',
 				name: `Jump to ${sec.name}`,
 				style: { text: sec.name, size: 'auto', color: fg, bgcolor: bg },
@@ -325,8 +327,10 @@ export function getPresetBundle(state: FullState, connectionLabel: string): Pres
 			? state.displays.map((d) => d.name)
 			: ['Audience', 'Stage']
 
-	for (const screenName of displayList) {
-		const slug = slugify(screenName)
+	const displaySlugs = uniqueSlugs(displayList, (n) => n, 'display')
+	for (let i = 0; i < displayList.length; i++) {
+		const screenName = displayList[i]
+		const slug = displaySlugs[i]
 		displayIds.push(
 			add(`disp_${slug}_fg`, {
 				type: 'simple',

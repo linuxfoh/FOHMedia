@@ -80,6 +80,14 @@ public:
         int frozenSlideIndex = -1;
         bool frozenClearForeground = false;
         bool frozenClearBackground = false;
+        QString frozenSlideCountText;
+        QString frozenGroupSlideCountText;
+        QString frozenComponentName;
+        QString frozenNextComponentName;
+        QString frozenShowProgressHtml;
+        QJsonObject frozenShowProgressJson;
+        QStringList frozenMinimapTypes;
+        QJsonArray frozenMinimapJson;
     };
 
     explicit DisplayEngine(const DisplayOptions& opts, QObject* parent = nullptr);
@@ -129,6 +137,7 @@ public:
     Q_INVOKABLE QVariantMap screenEffectivePreviewState(const QString& screenName) const;
     Q_INVOKABLE bool setScreenClearForeground(const QString& screenName, bool cleared);
     Q_INVOKABLE bool setScreenClearBackground(const QString& screenName, bool cleared);
+    Q_INVOKABLE bool setScreenClearBoth(const QString& screenName, bool clearForeground, bool clearBackground);
     Q_INVOKABLE void setScreenLocked(const QString& screenName, bool locked);
     Q_INVOKABLE bool toggleScreenClearForeground(const QString& screenName);
     Q_INVOKABLE bool toggleScreenClearBackground(const QString& screenName);
@@ -138,13 +147,13 @@ public:
     Q_INVOKABLE void setAllScreensLocked(bool locked);
     QString currentForegroundImage() const;
 
-    void setQmlEngine(QQmlEngine* engine) { m_qmlEngine = engine; }
-    void setScreenModel(ScreenModel* model) { m_screenModel = model; }
-    void setChromecastManager(ChromecastManager* manager) { m_chromecastManager = manager; }
-    void setWebStageServer(WebStageServer* server) { m_webStageServer = server; }
-    void setTimerManager(TimerManager* timerManager) { m_timerManager = timerManager; }
-    void setShowViewModel(ShowViewModel* showViewModel) { m_showViewModel = showViewModel; }
-    void setSettingsManager(SettingsManager* settingsManager) { m_settingsManager = settingsManager; }
+    void setQmlEngine(QQmlEngine* engine);
+    void setScreenModel(ScreenModel* model);
+    void setChromecastManager(ChromecastManager* manager);
+    void setWebStageServer(WebStageServer* server);
+    void setTimerManager(TimerManager* timerManager);
+    void setShowViewModel(ShowViewModel* showViewModel);
+    void setSettingsManager(SettingsManager* settingsManager);
     void setComponentColorResolver(std::function<QColor(const QString&, const QColor&)> resolver) {
         m_componentColorResolver = std::move(resolver);
     }
@@ -216,6 +225,7 @@ public slots:
 private:
     struct ScreenViewInfo {
         QString screenName;
+        int hardwareDisplayIndex = -1;
         QPointer<QQuickView> view;
         std::shared_ptr<VirtualDisplayOutput> virtualOutput;
         std::shared_ptr<ChromecastDisplayOutput> chromecastOutput;
@@ -230,6 +240,12 @@ private:
     void updateQmlContext(bool immediate = false);
     void applyAudienceUpdate();
     void applySingleScreenUpdate(const QString& screenName);
+    void reconcileActiveOutputs();
+    bool setScreenClearFlags(const QString& screenName, bool setFg, bool clearFg, bool setBg, bool clearBg, bool emitSignals = true);
+    void setScreenLockedInternal(const QString& screenName, bool locked, bool emitSignals = true);
+    QJsonObject buildShowProgressJson() const;
+    QJsonArray buildMinimapJsonForTypes(const QStringList& types, int activeIdx) const;
+    void applyLiveRootMetadata(QQuickItem* root) const;
     void resetUnlockedScreenClears();
     void resetAllScreenControls();
     QString resolveLayoutForScreen(const QString& screenName, const SlideData& slide) const;
@@ -270,12 +286,13 @@ private:
     QHash<QString, QString> m_activeWebScreens; // screenName -> current layoutName
     QHash<QString, ScreenControlState> m_screenControls; // normalized screenName -> per-screen override
     int m_screenControlsRevision = 0;
-    QQmlEngine* m_qmlEngine = nullptr;
-    ScreenModel* m_screenModel = nullptr;
-    ChromecastManager* m_chromecastManager = nullptr;
-    WebStageServer* m_webStageServer = nullptr;
-    TimerManager* m_timerManager = nullptr;
-    ShowViewModel* m_showViewModel = nullptr;
-    SettingsManager* m_settingsManager = nullptr;
+    QPointer<QQmlEngine> m_qmlEngine;
+    QPointer<ScreenModel> m_screenModel;
+    QMetaObject::Connection m_screenModelConn;
+    QPointer<ChromecastManager> m_chromecastManager;
+    QPointer<WebStageServer> m_webStageServer;
+    QPointer<TimerManager> m_timerManager;
+    QPointer<ShowViewModel> m_showViewModel;
+    QPointer<SettingsManager> m_settingsManager;
     std::function<QColor(const QString&, const QColor&)> m_componentColorResolver;
 };

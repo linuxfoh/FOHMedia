@@ -47,7 +47,9 @@ QString rootDir() {
 
 QString showsDir() {
     QString path = rootDir() + "/shows";
-    QDir().mkpath(path);
+    if (!QFileInfo::exists(path)) {
+        QDir().mkpath(path);
+    }
     return path;
 }
 
@@ -331,11 +333,48 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
 }
 
 QList<QPair<QString, QString>> listShowsWithTitles() {
+    struct CachedShowMeta {
+        qint64 mtimeMs = -1;
+        qint64 size = -1;
+        QString title;
+    };
+    static QHash<QString, CachedShowMeta> showMetaCache;
+
+    const QString dir = showsDir();
+    const QStringList files = listShowFiles();
+    QSet<QString> presentKeys;
+    presentKeys.reserve(files.size());
+
     QList<QPair<QString, QString>> result;
-    QString dir = showsDir();
-    for (const QString& f : listShowFiles()) {
-        result.append({getShowTitle(f), dir + "/" + f});
+    result.reserve(files.size());
+
+    for (const QString& f : files) {
+        const QString fullPath = dir + QLatin1Char('/') + f;
+        presentKeys.insert(fullPath);
+
+        const QFileInfo fi(fullPath);
+        const qint64 mtimeMs = fi.lastModified().toMSecsSinceEpoch();
+        const qint64 fileSize = fi.size();
+
+        const auto it = showMetaCache.constFind(fullPath);
+        if (it != showMetaCache.constEnd() && it->mtimeMs == mtimeMs && it->size == fileSize) {
+            result.append({it->title, fullPath});
+            continue;
+        }
+
+        const QString title = getShowTitle(f);
+        showMetaCache.insert(fullPath, CachedShowMeta{mtimeMs, fileSize, title});
+        result.append({title, fullPath});
     }
+
+    for (auto it = showMetaCache.begin(); it != showMetaCache.end();) {
+        if (!presentKeys.contains(it.key())) {
+            it = showMetaCache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
         return a.first.compare(b.first, Qt::CaseInsensitive) < 0;
     });

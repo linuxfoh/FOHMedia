@@ -39,43 +39,284 @@ int ChromecastDisplayOutput::readyClientCount() const {
     return count;
 }
 
+void ChromecastDisplayOutput::launchClientForTarget(const ChromecastTarget& target) {
+    const quint16 normPort = target.effectivePort();
+    auto* client = new CastV2Client(target.host.trimmed(), normPort, m_appId, this);
+    ChromecastTarget normalizedTarget = target;
+    normalizedTarget.host = target.host.trimmed();
+    normalizedTarget.port = normPort;
+    ClientEntry entry{normalizedTarget, client, {}, {}, {}};
+    m_clients.append(entry);
+
+    connect(client, &CastV2Client::stateChanged, this,
+            [this, host = normalizedTarget.host, normPort](CastV2Client::State state, const QString& label, double rttMs, const QString& err) {
+                if (m_manager) {
+                    m_manager->updateDeviceStatus(host, normPort,
+                                                  static_cast<int>(state), label, rttMs, err);
+                }
+            });
+
+    connect(client, &CastV2Client::readyForContent, this, [this, client]() {
+        syncClientFontsAndPush(client);
+    });
+
+    client->connectToDevice();
+}
+
 bool ChromecastDisplayOutput::start() {
     if (m_running) return true;
     if (m_appId.isEmpty()) return false;
 
     m_running = true;
+    m_blockedTargets.clear();
     if (m_manager) {
         m_manager->registerActiveOutput(this);
+        if (m_manager->discoveryModel()) {
+            // Ensure passive mDNS scan is active when casting non-manual targets
+            bool hasNonManual = false;
+            for (const auto& t : m_config.chromecastTargets) {
+                if (!t.isManual && !t.host.trimmed().isEmpty()) {
+                    hasNonManual = true;
+                    break;
+                }
+            }
+            if (hasNonManual && !m_manager->discoveryModel()->isScanning()) {
+                m_manager->setPassiveDiscoveryRequired(true);
+            }
+            m_discoveryConn = connect(m_manager->discoveryModel(), &ChromecastDiscovery::devicesChanged,
+                                      this, &ChromecastDisplayOutput::onDiscoveryUpdated);
+        }
     }
 
-    for (const auto& target : m_config.chromecastTargets) {
-        if (target.host.trimmed().isEmpty()) continue;
+    const QList<DiscoveredChromecast> discovered =
+        (m_manager && m_manager->discoveryModel()) ? m_manager->discoveryModel()->devices()
+                                                   : QList<DiscoveredChromecast>{};
 
-        auto* client = new CastV2Client(target.host, target.port, m_appId, this);
-        ClientEntry entry{target, client, {}, {}, {}};
-        m_clients.append(entry);
+    for (const auto& rawTarget : m_config.chromecastTargets) {
+        if (rawTarget.host.trimmed().isEmpty()) continue;
 
-        connect(client, &CastV2Client::stateChanged, this,
-                [this, target](CastV2Client::State state, const QString& label, double rttMs, const QString& err) {
-                    if (m_manager) {
-                        m_manager->updateDeviceStatus(target.host, target.port,
-                                                      static_cast<int>(state), label, rttMs, err);
+        ChromecastTarget target = rawTarget;
+        target.host = rawTarget.host.trimmed();
+        target.port = rawTarget.effectivePort();
+
+        if (!target.isManual && m_manager && m_manager->discoveryModel()) {
+            // Case 1: Target was saved with a synthetic "host:port" fallback ID before mDNS TXT arrived.
+            // Do NOT trigger a false-positive mismatch; upgrade its saved ID if mDNS now knows the real UUID.
+            if (!target.hasHardwareId()) {
+                for (const auto& dev : discovered) {
+                    const quint16 devPort = (dev.port == 0 ? 8009 : dev.port);
+                    if (dev.host.compare(target.host, Qt::CaseInsensitive) == 0 &&
+                        devPort == target.port &&
+                        !ChromecastTarget::isSyntheticEndpointId(dev.id)) {
+                        target.id = dev.id.trimmed();
+                        if (m_manager->screenModel()) {
+                            m_manager->screenModel()->syncChromecastTargetFromDiscovery(
+                                m_config.name, target.host, target.port, target.id, target.host, target.port);
+                        }
+                        break;
                     }
-                });
+                }
+            } else {
+                // Case 2: Target has a real hardware UUID. First check if mDNS sees that exact UUID (even at a new DHCP IP!).
+                bool foundTargetUuid = false;
+                for (const auto& dev : discovered) {
+                    if (!ChromecastTarget::isSyntheticEndpointId(dev.id) &&
+                        dev.id.compare(target.id.trimmed(), Qt::CaseInsensitive) == 0) {
+                        foundTargetUuid = true;
+                        const quint16 devPort = (dev.port == 0 ? 8009 : dev.port);
+                        if (dev.host.compare(target.host, Qt::CaseInsensitive) != 0 || devPort != target.port) {
+                            qInfo() << "ChromecastDisplayOutput: Auto-following Chromecast" << target.name
+                                    << "(" << target.id << ") from" << target.host << "to new DHCP IP" << dev.host;
+                            if (m_manager->screenModel()) {
+                                m_manager->screenModel()->syncChromecastTargetFromDiscovery(
+                                    m_config.name, target.host, target.port, dev.id, dev.host, devPort);
+                            }
+                            target.host = dev.host.trimmed();
+                            target.port = devPort;
+                        }
+                        break;
+                    }
+                }
 
-        connect(client, &CastV2Client::readyForContent, this, [this, client]() {
-            syncClientFontsAndPush(client);
-        });
+                // Case 3: Target UUID is not currently seen on mDNS — guard against DHCP IP swap if ANOTHER device UUID is at target.host:port!
+                if (!foundTargetUuid) {
+                    bool ipMismatch = false;
+                    QString conflictingDeviceName;
+                    for (const auto& dev : discovered) {
+                        const quint16 devPort = (dev.port == 0 ? 8009 : dev.port);
+                        if (dev.host.compare(target.host, Qt::CaseInsensitive) == 0 &&
+                            devPort == target.port &&
+                            !ChromecastTarget::isSyntheticEndpointId(dev.id) &&
+                            dev.id.compare(target.id.trimmed(), Qt::CaseInsensitive) != 0) {
+                            ipMismatch = true;
+                            conflictingDeviceName = dev.friendlyName.isEmpty() ? dev.id : dev.friendlyName;
+                            break;
+                        }
+                    }
+                    if (ipMismatch) {
+                        const QString err = QStringLiteral("IP reassigned to '%1' — re-select device in Displays")
+                                                .arg(conflictingDeviceName);
+                        qWarning() << "ChromecastDisplayOutput: Refusing to cast" << m_config.name
+                                   << "to" << target.host << ":" << target.port
+                                   << "expected id" << target.id << "but mDNS reports" << conflictingDeviceName;
+                        m_manager->updateDeviceStatus(target.host, target.port,
+                                                      static_cast<int>(CastV2Client::State::Error),
+                                                      QStringLiteral("Device ID Mismatch"), -1.0, err);
+                        m_blockedTargets.append(target);
+                        emit warningOccurred(QStringLiteral("Chromecast '%1' (%2): %3")
+                                                 .arg(m_config.name,
+                                                      target.name.isEmpty() ? target.host : target.name,
+                                                      err));
+                        continue;
+                    }
+                }
+            }
+        }
 
-        client->connectToDevice();
+        launchClientForTarget(target);
     }
 
     return true;
 }
 
+void ChromecastDisplayOutput::onDiscoveryUpdated() {
+    if (!m_running || !m_manager || !m_manager->discoveryModel()) return;
+    const QList<DiscoveredChromecast> discovered = m_manager->discoveryModel()->devices();
+    if (discovered.isEmpty()) return;
+
+    // 1. Check active/connecting clients for late-arriving mDNS ID mismatches or DHCP IP changes
+    QList<ChromecastTarget> targetsToRelaunch;
+    for (qsizetype i = m_clients.size() - 1; i >= 0; --i) {
+        ClientEntry& entry = m_clients[i];
+        if (entry.target.isManual) continue;
+        const quint16 curPort = entry.target.effectivePort();
+
+        if (!entry.target.hasHardwareId()) {
+            // Upgrade synthetic "host:port" ID once TXT arrives for this endpoint
+            for (const auto& dev : discovered) {
+                const quint16 devPort = (dev.port == 0 ? 8009 : dev.port);
+                if (dev.host.compare(entry.target.host, Qt::CaseInsensitive) == 0 &&
+                    devPort == curPort &&
+                    !ChromecastTarget::isSyntheticEndpointId(dev.id)) {
+                    entry.target.id = dev.id.trimmed();
+                    if (m_manager->screenModel()) {
+                        m_manager->screenModel()->syncChromecastTargetFromDiscovery(
+                            m_config.name, entry.target.host, curPort, entry.target.id, entry.target.host, curPort);
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+
+        // Check if mDNS sees our exact hardware UUID at a DIFFERENT IP
+        const DiscoveredChromecast* movedDev = nullptr;
+        const DiscoveredChromecast* conflictAtOldEndpoint = nullptr;
+        for (const auto& dev : discovered) {
+            if (ChromecastTarget::isSyntheticEndpointId(dev.id)) continue;
+            const quint16 devPort = (dev.port == 0 ? 8009 : dev.port);
+            if (dev.id.compare(entry.target.id.trimmed(), Qt::CaseInsensitive) == 0) {
+                if (dev.host.compare(entry.target.host, Qt::CaseInsensitive) != 0 || devPort != curPort) {
+                    movedDev = &dev;
+                }
+            } else if (dev.host.compare(entry.target.host, Qt::CaseInsensitive) == 0 && devPort == curPort) {
+                conflictAtOldEndpoint = &dev;
+            }
+        }
+
+        if (conflictAtOldEndpoint) {
+            // Late mDNS response proved another Chromecast owns this IP: abort connection immediately!
+            if (entry.client) {
+                entry.client->disconnect(this);
+                entry.client->disconnectFromDevice(false);
+                entry.client->deleteLater();
+                entry.client = nullptr;
+            }
+            ChromecastTarget savedTarget = entry.target;
+            m_clients.removeAt(i);
+
+            if (movedDev) {
+                const quint16 newPort = (movedDev->port == 0 ? 8009 : movedDev->port);
+                if (m_manager->screenModel()) {
+                    m_manager->screenModel()->syncChromecastTargetFromDiscovery(
+                        m_config.name, savedTarget.host, curPort, movedDev->id, movedDev->host, newPort);
+                }
+                savedTarget.host = movedDev->host.trimmed();
+                savedTarget.port = newPort;
+                targetsToRelaunch.append(savedTarget);
+            } else {
+                const QString conflictName = conflictAtOldEndpoint->friendlyName.isEmpty()
+                    ? conflictAtOldEndpoint->id
+                    : conflictAtOldEndpoint->friendlyName;
+                const QString err = QStringLiteral("IP reassigned to '%1' — re-select device in Displays").arg(conflictName);
+                m_manager->updateDeviceStatus(savedTarget.host, curPort,
+                                              static_cast<int>(CastV2Client::State::Error),
+                                              QStringLiteral("Device ID Mismatch"), -1.0, err);
+                m_blockedTargets.append(savedTarget);
+                emit warningOccurred(QStringLiteral("Chromecast '%1' (%2): %3")
+                                         .arg(m_config.name,
+                                              savedTarget.name.isEmpty() ? savedTarget.host : savedTarget.name,
+                                              err));
+            }
+        } else if (movedDev && (!entry.client || !entry.client->isReady())) {
+            // Old IP is dead/unconnected and mDNS found our exact hardware UUID at a new DHCP IP
+            if (entry.client) {
+                entry.client->disconnect(this);
+                entry.client->disconnectFromDevice(false);
+                m_manager->updateDeviceStatus(entry.target.host, curPort,
+                                              static_cast<int>(CastV2Client::State::Disconnected),
+                                              QStringLiteral("Disconnected"), -1.0, QString());
+                entry.client->deleteLater();
+                entry.client = nullptr;
+            }
+            ChromecastTarget movedTarget = entry.target;
+            const quint16 newPort = (movedDev->port == 0 ? 8009 : movedDev->port);
+            if (m_manager->screenModel()) {
+                m_manager->screenModel()->syncChromecastTargetFromDiscovery(
+                    m_config.name, movedTarget.host, curPort, movedDev->id, movedDev->host, newPort);
+            }
+            movedTarget.host = movedDev->host.trimmed();
+            movedTarget.port = newPort;
+            m_clients.removeAt(i);
+            targetsToRelaunch.append(movedTarget);
+        }
+    }
+
+    // 2. Auto-recover any previously blocked target if its real hardware UUID appears on mDNS
+    for (qsizetype i = m_blockedTargets.size() - 1; i >= 0; --i) {
+        const ChromecastTarget& blocked = m_blockedTargets[i];
+        if (!blocked.hasHardwareId()) continue;
+        for (const auto& dev : discovered) {
+            if (!ChromecastTarget::isSyntheticEndpointId(dev.id) &&
+                dev.id.compare(blocked.id.trimmed(), Qt::CaseInsensitive) == 0) {
+                ChromecastTarget healed = blocked;
+                const quint16 newPort = (dev.port == 0 ? 8009 : dev.port);
+                if (m_manager->screenModel()) {
+                    m_manager->screenModel()->syncChromecastTargetFromDiscovery(
+                        m_config.name, blocked.host, blocked.effectivePort(), dev.id, dev.host, newPort);
+                }
+                healed.host = dev.host.trimmed();
+                healed.port = newPort;
+                m_blockedTargets.removeAt(i);
+                targetsToRelaunch.append(healed);
+                break;
+            }
+        }
+    }
+
+    for (const ChromecastTarget& t : targetsToRelaunch) {
+        launchClientForTarget(t);
+    }
+}
+
 void ChromecastDisplayOutput::stop(bool sendStopToReceiver) {
-    if (!m_running && m_clients.isEmpty()) return;
+    if (!m_running && m_clients.isEmpty() && m_blockedTargets.isEmpty()) return;
     m_running = false;
+    if (m_discoveryConn) {
+        disconnect(m_discoveryConn);
+        m_discoveryConn = QMetaObject::Connection();
+    }
+    m_blockedTargets.clear();
     if (m_fontPaceTimer) {
         m_fontPaceTimer->stop();
     }

@@ -13,6 +13,7 @@ import { getConfigFields, type FohMediaConfig, type FohMediaSecrets } from './co
 import { getFeedbacks } from './feedbacks.js'
 import { getPresetBundle } from './presets.js'
 import {
+	computeSchemaFingerprint,
 	createEmptyState,
 	type DisplayState,
 	type FullState,
@@ -45,6 +46,7 @@ export default class FohMediaInstance extends InstanceBase<FohMediaTypes> {
 	private state: FullState = createEmptyState()
 	private client: FohMediaClient
 	private timerTickInterval: NodeJS.Timeout | null = null
+	private lastSchemaFingerprint = ''
 
 	constructor(internal: unknown) {
 		super(internal)
@@ -63,7 +65,7 @@ export default class FohMediaInstance extends InstanceBase<FohMediaTypes> {
 		}
 		this.secrets = { authToken: String(secrets?.authToken ?? '') }
 
-		this.refreshAllDefinitions()
+		this.refreshDefinitionsIfNeeded(true)
 		this.updateStatus(InstanceStatus.Connecting)
 		this.connectClient()
 	}
@@ -80,6 +82,8 @@ export default class FohMediaInstance extends InstanceBase<FohMediaTypes> {
 			reconnectIntervalMs: Number(config.reconnectIntervalMs) || 3000,
 		}
 		this.secrets = { authToken: String(secrets?.authToken ?? '') }
+		// Refresh definitions if the user renamed the Companion connection label
+		this.refreshDefinitionsIfNeeded(false)
 		this.connectClient()
 	}
 
@@ -124,7 +128,7 @@ export default class FohMediaInstance extends InstanceBase<FohMediaTypes> {
 	}
 
 	private handleServerEvent(eventName: string, data: Record<string, unknown>): void {
-		let structuralChange = false
+		let maybeSchemaChanged = false
 
 		if (eventName === 'state.full') {
 			if (data.presentation) this.state.presentation = data.presentation as PresentationState
@@ -141,18 +145,18 @@ export default class FohMediaInstance extends InstanceBase<FohMediaTypes> {
 			}
 			if (data.transition) this.state.transition = data.transition as TransitionState
 			if (data.media) this.state.media = data.media as MediaState
-			structuralChange = true
+			maybeSchemaChanged = true
 		} else if (eventName === 'state.presentation') {
 			this.state.presentation = data as unknown as PresentationState
 		} else if (eventName === 'state.slide') {
 			this.state.slide = data as unknown as SlideState
 		} else if (eventName === 'state.show') {
 			this.state.show = data as unknown as ShowState
-			structuralChange = true
+			maybeSchemaChanged = true
 		} else if (eventName === 'state.displays') {
 			if (Array.isArray(data.displays)) {
 				this.state.displays = data.displays as DisplayState[]
-				structuralChange = true
+				maybeSchemaChanged = true
 			}
 		} else if (eventName === 'state.timers') {
 			this.state.timers = {
@@ -160,20 +164,29 @@ export default class FohMediaInstance extends InstanceBase<FohMediaTypes> {
 				receivedAtMs: Date.now(),
 				timers: Array.isArray(data.timers) ? (data.timers as TimerEntry[]) : [],
 			}
-			structuralChange = true
+			maybeSchemaChanged = true
 		} else if (eventName === 'state.transition') {
 			this.state.transition = data as unknown as TransitionState
 		} else if (eventName === 'state.media') {
 			this.state.media = data as unknown as MediaState
-			structuralChange = true
+			maybeSchemaChanged = true
 		}
 
-		if (structuralChange) {
-			this.refreshAllDefinitions()
+		if (maybeSchemaChanged) {
+			this.refreshDefinitionsIfNeeded(false)
 		}
 		this.setVariableValues(getVariableValues(this.state))
 		this.checkAllFeedbacks()
 		this.syncLocalTimerTicker()
+	}
+
+	private refreshDefinitionsIfNeeded(force: boolean): void {
+		const nextFingerprint = computeSchemaFingerprint(this.state, this.label || 'fohmedia')
+		if (!force && nextFingerprint === this.lastSchemaFingerprint) {
+			return
+		}
+		this.lastSchemaFingerprint = nextFingerprint
+		this.refreshAllDefinitions()
 	}
 
 	private refreshAllDefinitions(): void {

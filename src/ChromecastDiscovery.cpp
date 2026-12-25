@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QHostAddress>
 #include <QNetworkInterface>
+#include <QSet>
 #include <QtEndian>
 #include <QVariantMap>
 
@@ -457,6 +458,14 @@ void ChromecastDiscovery::processDatagram(const QByteArray& datagram) {
             if (!relevant) {
                 continue;
             }
+            // Evict any stale hostname previously cached at this unicast IPv4 address (DHCP reassignment)
+            for (auto hIt = m_hostAddresses.begin(); hIt != m_hostAddresses.end();) {
+                if (hIt.key() != it.key() && hIt.value().ip == it.value()) {
+                    hIt = m_hostAddresses.erase(hIt);
+                } else {
+                    ++hIt;
+                }
+            }
             if (m_hostAddresses.contains(it.key()) || m_hostAddresses.size() < kMaxHostAddresses) {
                 m_hostAddresses.insert(it.key(), HostAddressEntry{it.value(), nowMs});
                 aRecordUpdated = true;
@@ -464,15 +473,17 @@ void ChromecastDiscovery::processDatagram(const QByteArray& datagram) {
         }
     }
 
+    QSet<QString> keysToResolve(touchedInstances.constBegin(), touchedInstances.constEnd());
     if (aRecordUpdated) {
-        for (const auto& inst : m_instances) {
-            resolveAndUpsert(inst);
-        }
-    } else {
-        for (const QString& key : touchedInstances) {
-            if (m_instances.contains(key)) {
-                resolveAndUpsert(m_instances.value(key));
+        for (auto it = m_instances.constBegin(); it != m_instances.constEnd(); ++it) {
+            if (packetARecords.contains(it.value().targetHost.toLower())) {
+                keysToResolve.insert(it.key());
             }
+        }
+    }
+    for (const QString& key : keysToResolve) {
+        if (m_instances.contains(key)) {
+            resolveAndUpsert(m_instances.value(key));
         }
     }
 }
@@ -500,21 +511,43 @@ void ChromecastDiscovery::resolveAndUpsert(const PendingInstance& inst) {
 }
 
 void ChromecastDiscovery::upsertDevice(const DiscoveredChromecast& dev) {
+    int idIdx = -1;
+    int epIdx = -1;
     for (int i = 0; i < m_devices.size(); ++i) {
-        const bool sameId = (!dev.id.isEmpty() && m_devices[i].id == dev.id);
-        const bool sameEndpoint = (m_devices[i].host == dev.host && m_devices[i].port == dev.port);
-        if (sameId || sameEndpoint) {
-            const bool changed = (m_devices[i].friendlyName != dev.friendlyName ||
-                                  m_devices[i].modelName != dev.modelName ||
-                                  m_devices[i].host != dev.host ||
-                                  m_devices[i].port != dev.port);
-            m_devices[i] = dev;
-            if (changed) {
-                emit dataChanged(index(i, 0), index(i, 0));
-                emit devicesChanged();
-            }
-            return;
+        if (idIdx < 0 && !dev.id.isEmpty() && m_devices[i].id == dev.id) {
+            idIdx = i;
         }
+        if (epIdx < 0 && m_devices[i].host == dev.host && m_devices[i].port == dev.port) {
+            epIdx = i;
+        }
+    }
+
+    if (idIdx >= 0 && epIdx >= 0 && idIdx != epIdx) {
+        beginRemoveRows(QModelIndex(), epIdx, epIdx);
+        m_devices.removeAt(epIdx);
+        endRemoveRows();
+        if (epIdx < idIdx) {
+            --idIdx;
+        }
+        m_devices[idIdx] = dev;
+        emit dataChanged(index(idIdx, 0), index(idIdx, 0));
+        emit devicesChanged();
+        return;
+    }
+
+    const int matchIdx = (idIdx >= 0) ? idIdx : epIdx;
+    if (matchIdx >= 0) {
+        const bool changed = (m_devices[matchIdx].id != dev.id ||
+                              m_devices[matchIdx].friendlyName != dev.friendlyName ||
+                              m_devices[matchIdx].modelName != dev.modelName ||
+                              m_devices[matchIdx].host != dev.host ||
+                              m_devices[matchIdx].port != dev.port);
+        m_devices[matchIdx] = dev;
+        if (changed) {
+            emit dataChanged(index(matchIdx, 0), index(matchIdx, 0));
+            emit devicesChanged();
+        }
+        return;
     }
 
     const int row = static_cast<int>(m_devices.size());

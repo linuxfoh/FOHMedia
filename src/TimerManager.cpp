@@ -274,11 +274,20 @@ bool TimerManager::adjustTimerDuration(const QString& id, qint64 deltaMs) {
             if (m_timers[i].type != CountdownDuration) {
                 return false;
             }
-            m_timers[i].durationMs = std::max<qint64>(0, m_timers[i].durationMs + deltaMs);
-            if (m_timers[i].state == Expired && m_timers[i].durationMs > m_timers[i].accumulatedMs) {
-                m_timers[i].state = Stopped;
+            TimerData& t = m_timers[i];
+            t.durationMs = std::max<qint64>(0, t.durationMs + deltaMs);
+            if (t.state == Stopped) {
+                t.accumulatedMs = std::min(t.accumulatedMs, t.durationMs);
+            } else if (t.state == Expired) {
+                if (t.durationMs > t.accumulatedMs) {
+                    t.state = Stopped;
+                    // Force calculateCurrentString to format the newly added remaining extension (e.g. 01:00)
+                    t.currentString = QStringLiteral("dirty");
+                } else {
+                    t.accumulatedMs = t.durationMs;
+                }
             }
-            calculateCurrentString(m_timers[i]);
+            calculateCurrentString(t);
             updateTickTimerState();
             emit dataChanged(index(i), index(i), {DurationMsRole, StateRole, CurrentStringRole, IsNegativeRole});
             emit timersChanged();
@@ -410,6 +419,8 @@ void TimerManager::calculateCurrentString(TimerData& t) {
         timeMs = t.durationMs - totalElapsedMs;
         if (timeMs <= 0) {
             t.state = Expired;
+            t.accumulatedMs = t.durationMs;
+            t.lastStartTimeEpoch = 0;
             t.currentString = ""; // Hide when expired
             return;
         }

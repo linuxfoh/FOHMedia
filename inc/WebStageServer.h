@@ -54,6 +54,7 @@ public:
 
     /// Clear active presentation state (tells connected browsers to return to waiting screen).
     void clearLiveScreens();
+    void clearLiveScreen(const QString& screenName);
 
     /// QML helpers
     Q_INVOKABLE QString screenUrl(const QString& screenName) const;

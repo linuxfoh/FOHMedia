@@ -96,6 +96,26 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
 
     m_chromecastManager = new ChromecastManager(this);
     m_chromecastManager->setSettingsManager(m_settingsManager);
+    m_chromecastManager->setScreenModel(m_screenModel);
+
+    auto syncChromecastPassiveDiscovery = [this]() {
+        if (!m_chromecastManager || !m_screenModel) return;
+        bool needPassiveMdns = false;
+        for (const auto& s : m_screenModel->screens()) {
+            if (!s.disabled && s.isChromecastDisplay()) {
+                for (const auto& t : s.chromecastTargets) {
+                    if (!t.isManual && !t.host.trimmed().isEmpty()) {
+                        needPassiveMdns = true;
+                        break;
+                    }
+                }
+            }
+            if (needPassiveMdns) break;
+        }
+        m_chromecastManager->setPassiveDiscoveryRequired(needPassiveMdns);
+    };
+    QObject::connect(m_screenModel, &ScreenModel::screensChanged, this, syncChromecastPassiveDiscovery);
+    syncChromecastPassiveDiscovery();
 
     m_webStageServer = new WebStageServer(this);
     m_webStageServer->setFontResolver(&m_chromecastManager->fontResolver());

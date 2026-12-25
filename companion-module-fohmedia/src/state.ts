@@ -191,6 +191,44 @@ export function slugify(input: string): string {
 		.replace(/^_+|_+$/g, '')
 }
 
+export function uniqueSlugs<T>(items: readonly T[], getName: (item: T) => string, fallbackPrefix: string): string[] {
+	const used = new Set<string>()
+	return items.map((item, idx) => {
+		const base = slugify(getName(item)) || `${fallbackPrefix}_${idx + 1}`
+		let candidate = base
+		let suffix = 2
+		while (used.has(candidate)) {
+			candidate = `${base}_${suffix++}`
+		}
+		used.add(candidate)
+		return candidate
+	})
+}
+
+export function stripHtmlToPlainText(html: string): string {
+	if (!html) return ''
+	return html
+		.replace(/<br\s*\/?>/gi, ' · ')
+		.replace(/<[^>]+>/g, '')
+		.replace(/\s+/g, ' ')
+		.trim()
+}
+
+export function computeSchemaFingerprint(state: FullState, connectionLabel: string): string {
+	return JSON.stringify({
+		label: connectionLabel,
+		displays: state.displays.map((d) => d.name),
+		timers: state.timers.timers.map((t) => `${t.index}:${t.id}:${t.name}:${t.type}`),
+		loadedShows: (state.show.loadedShows ?? []).map((s) => `${s.index}:${s.name}:${s.deckCount}`),
+		availableShows: (state.show.availableShows ?? []).map((s) => s.title),
+		decks: state.show.decks.map((d) => `${d.index}:${d.name}`),
+		sections: state.show.sections.map((s) => `${s.name}:${s.firstSlideIndex}:${s.color}`),
+		arrangements: state.show.arrangements,
+		images: state.media.images,
+		videos: state.media.videos,
+	})
+}
+
 export function parseHexColor(hex: string, fallback = 0x2d2d2d): number {
 	if (!hex) return fallback
 	const clean = hex.trim().replace(/^#/, '')
