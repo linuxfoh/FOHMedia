@@ -1127,7 +1127,7 @@ QString SlideDeckViewModel::getCardLayout(int index) const {
 
     // 3. Fallback to clean content layout ("ImageDefault" for pure image slides if available, otherwise "Default")
     if (slide && !slide->foregroundImage().isEmpty() &&
-        QFile::exists(QDir(Library::layoutsDir()).filePath(QStringLiteral("ImageDefault.fohl")))) {
+        !Library::getLayoutProperties(QStringLiteral("ImageDefault")).isEmpty()) {
         return QStringLiteral("ImageDefault");
     }
     return QStringLiteral("Default");

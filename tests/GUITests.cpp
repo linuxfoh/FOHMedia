@@ -4972,6 +4972,7 @@ private slots:
             const QString svSrc = QString::fromUtf8(svFile.readAll());
             QVERIFY(svSrc.contains(QStringLiteral("text: \"ARRANGEMENT EDITOR\"")));
             QVERIFY(svSrc.contains(QStringLiteral("tooltipText: \"Edit Arrangement\"")));
+            QVERIFY(svSrc.contains(QStringLiteral("id: displayLayoutsDialogLoader")));
             QVERIFY(svSrc.contains(QStringLiteral("id: displayLayoutsDialog")));
             QVERIFY(svSrc.contains(QStringLiteral("id: openDisplayLayoutsBtn")));
             QVERIFY(svSrc.contains(QStringLiteral("AppContext.showModel.activeScreenLayoutMappings")));
