@@ -1006,7 +1006,9 @@ bool ShowViewModel::isFirstDeckOfShow(int flatIndex) const {
 void ShowViewModel::refreshAvailableLayoutsCache() {
     const QStringList files = Library::listLayoutFiles();
     QStringList names;
+    QStringList cardNames;
     names.reserve(files.size() + 2);
+    cardNames.reserve(files.size());
     names.append(QStringLiteral("Disabled"));
     names.append(QStringLiteral("Background Only"));
     for (const QString& file : files) {
@@ -1014,12 +1016,23 @@ void ShowViewModel::refreshAvailableLayoutsCache() {
         if (!base.isEmpty() && !names.contains(base)) {
             names.append(base);
         }
+        if (!base.isEmpty() &&
+            base.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) != 0 &&
+            base.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) != 0 &&
+            !cardNames.contains(base)) {
+            cardNames.append(base);
+        }
     }
     m_availableLayouts = std::move(names);
+    m_availableSlideCardLayouts = std::move(cardNames);
 }
 
 QStringList ShowViewModel::availableLayouts() const {
     return m_availableLayouts;
+}
+
+QStringList ShowViewModel::availableSlideCardLayouts() const {
+    return m_availableSlideCardLayouts;
 }
 
 void ShowViewModel::notifyAvailableLayoutsChanged() {
@@ -1077,6 +1090,15 @@ QString ShowViewModel::activeAudienceLayout() const {
     return aud.isEmpty() ? QStringLiteral("Default") : aud;
 }
 
+QString ShowViewModel::activeSlideCardLayout() const {
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) {
+        return {};
+    }
+    return s->deckSlideCardLayout(deckIdx);
+}
+
 bool ShowViewModel::activeAudienceSuppressesText() const {
     SlideDeck* deck = activeDeck();
     if (!deck) return false;
@@ -1117,6 +1139,13 @@ void ShowViewModel::removeActiveDeckScreenLayout(const QString& screenName) {
     Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
     if (!s || deckIdx < 0) return;
     s->removeDeckLayoutForScreen(deckIdx, screenName);
+}
+
+void ShowViewModel::setActiveDeckSlideCardLayout(const QString& layoutFile) {
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) return;
+    s->setDeckSlideCardLayout(deckIdx, layoutFile);
 }
 
 void ShowViewModel::saveActiveDeck() {

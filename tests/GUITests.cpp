@@ -4976,6 +4976,12 @@ private slots:
             QVERIFY(svSrc.contains(QStringLiteral("id: displayLayoutsDialog")));
             QVERIFY(svSrc.contains(QStringLiteral("id: openDisplayLayoutsBtn")));
             QVERIFY(svSrc.contains(QStringLiteral("AppContext.showModel.activeScreenLayoutMappings")));
+            QVERIFY(svSrc.contains(QStringLiteral("id: svcSlideCardLayoutCombo")));
+            QVERIFY(svSrc.contains(QStringLiteral("id: slideCardLayoutPill")));
+            QVERIFY(svSrc.contains(QStringLiteral("component DeckLayoutPills : RowLayout")));
+            QVERIFY(svSrc.contains(QStringLiteral("id: collapsedLayoutPillsBar")));
+            QVERIFY(svSrc.contains(QStringLiteral("id: editorLayoutPillsBar")));
+            QVERIFY(svSrc.contains(QStringLiteral("AppContext.showModel.setActiveDeckSlideCardLayout")));
 
             QFile lyrFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LyricsEditorView.qml");
             QVERIFY(lyrFile.open(QIODevice::ReadOnly | QIODevice::Text));
@@ -4989,7 +4995,136 @@ private slots:
             const QString leSrc = QString::fromUtf8(leFile.readAll());
             QVERIFY(leSrc.contains(QStringLiteral("text: \"PRESET GEOMETRY FROM\"")));
             QVERIFY(leSrc.contains(QStringLiteral("text: \"STARTING TEMPLATE\"")));
+            QVERIFY(leSrc.contains(QStringLiteral("Slide Cards (1920 \\u00D7 1080)")));
             QVERIFY(!leSrc.contains(QStringLiteral("targetScreen")));
+        }
+
+        // ── 4. Show-scoped Slide Card layout override (per deck slot / arrangement in Show, Audience fallback when unset) ──
+        {
+            LayoutEditorViewModel layoutVm;
+            const QString audCustomReq = QStringLiteral("__TestAudPine_%1").arg(QDateTime::currentMSecsSinceEpoch());
+            layoutVm.createNewLayout(audCustomReq, 1920, 1080, QStringLiteral("standard"));
+            const QString audCustomName = layoutVm.layoutName();
+            const QString audCustomFile = QDir(Library::layoutsDir()).filePath(audCustomName + QStringLiteral(".fohl"));
+
+            const QString opCardReq = QStringLiteral("__TestOperatorCardHD_%1").arg(QDateTime::currentMSecsSinceEpoch());
+            layoutVm.createNewLayout(opCardReq, 1920, 1080, QStringLiteral("standard"));
+            QCOMPARE(layoutVm.canvasWidth(), 1920);
+            QCOMPARE(layoutVm.canvasHeight(), 1080);
+            const QString opCardName = layoutVm.layoutName();
+            const QString opCardFile = QDir(Library::layoutsDir()).filePath(opCardName + QStringLiteral(".fohl"));
+
+            const auto layoutCleanup = qScopeGuard([&]() {
+                QFile::remove(audCustomFile);
+                QFile::remove(opCardFile);
+                Library::invalidateLayoutCache(audCustomName);
+                Library::invalidateLayoutCache(opCardName);
+            });
+
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            const QString deckBaseName = QStringLiteral("__TestSlideCardDeck_%1.fohd").arg(QDateTime::currentMSecsSinceEpoch());
+            const QString deckFullPath = QDir(Library::slidedecksDir()).filePath(deckBaseName);
+            const QString showFullPath = tempDir.filePath(QStringLiteral("OperatorCardsService.fohs"));
+            const auto fileCleanup = qScopeGuard([&]() {
+                QFile::remove(deckFullPath);
+                QFile::remove(showFullPath);
+            });
+
+            {
+                SlideDeck masterDeck(QStringLiteral("I Will Find A Way"));
+                masterDeck.setSourceFile(deckBaseName);
+                SlideData s1; s1.lines = {QStringLiteral("AT THE END OF THIS RUN DOWN"), QStringLiteral("TENEMENT HALL")};
+                masterDeck.addComponent(QStringLiteral("Verse 1"), {s1});
+                masterDeck.setComponentOrder({QStringLiteral("Verse 1")});
+                masterDeck.appendArrangement(QStringLiteral("Default"))->setSequence({QStringLiteral("Verse 1")});
+                masterDeck.appendArrangement(QStringLiteral("Reprise"))->setSequence({QStringLiteral("Verse 1")});
+                masterDeck.setDefaultArrangement(QStringLiteral("Default"));
+                masterDeck.setActiveArrangement(QStringLiteral("Default"));
+                ShowSerializer::saveDeckToFile(&masterDeck);
+            }
+
+            ShowViewModel showVm(nullptr);
+            showVm.notifyAvailableLayoutsChanged();
+            QVERIFY(showVm.availableSlideCardLayouts().contains(opCardName));
+            QVERIFY(!showVm.availableSlideCardLayouts().contains(QStringLiteral("Disabled")));
+            QVERIFY(!showVm.availableSlideCardLayouts().contains(QStringLiteral("Background Only")));
+
+            SlideDeckViewModel deckVm;
+            QObject::connect(&showVm, &ShowViewModel::activeDeckChanged, &deckVm, [&](SlideDeck* d) {
+                deckVm.setDisplayLayouts(showVm.activeDeckDisplayLayouts(), false);
+                deckVm.setSlideCardLayout(showVm.activeSlideCardLayout(), false);
+                deckVm.setDeck(d);
+            });
+            QObject::connect(&showVm, &ShowViewModel::activeScreenLayoutMappingsChanged, &deckVm, [&]() {
+                const bool emitUpd = !deckVm.isDeckSwitching();
+                deckVm.setDisplayLayouts(showVm.activeDeckDisplayLayouts(), emitUpd);
+                deckVm.setSlideCardLayout(showVm.activeSlideCardLayout(), emitUpd);
+            });
+
+            {
+                auto* origShow = new Show(QStringLiteral("Christmas Service"), &showVm);
+                origShow->setSourceFile(showFullPath);
+                ShowSerializer::loadFohdFile(deckFullPath, origShow, QStringLiteral("Default"));
+                ShowSerializer::loadFohdFile(deckFullPath, origShow, QStringLiteral("Reprise"));
+                QCOMPARE(origShow->deckCount(), 2);
+
+                // Both slots use audCustomName on Audience, but ONLY slot 0 sets opCardName for Slide Cards
+                origShow->setDeckLayoutForScreen(0, QStringLiteral("Audience"), audCustomName);
+                origShow->setDeckSlideCardLayout(0, opCardName);
+                origShow->setDeckLayoutForScreen(1, QStringLiteral("Audience"), audCustomName);
+                ShowSerializer::saveShowToFile(origShow);
+                delete origShow;
+            }
+
+            showVm.loadShow(showFullPath);
+            Show* loadedShow = showVm.activeShow();
+            QVERIFY(loadedShow != nullptr);
+            QCOMPARE(loadedShow->deckCount(), 2);
+            QCOMPARE(loadedShow->deckSlideCardLayout(0), opCardName);
+            QCOMPARE(loadedShow->deckSlideCardLayout(1), QString());
+
+            // Slot 0: Slide cards use opCardName while live Audience output still gets audCustomName
+            showVm.setActiveIndex(0);
+            QCOMPARE(showVm.activeSlideCardLayout(), opCardName);
+            QCOMPARE(deckVm.getCardLayout(0), opCardName);
+            QCOMPARE(deckVm.data(deckVm.index(0, 0), SlideDeckViewModel::CardLayoutRole).toString(), opCardName);
+            QCOMPARE(deckVm.toSlideDataList().first().layouts.value(QStringLiteral("Audience")), audCustomName);
+
+            // Slot 1: Unset slide card layout -> follows Audience layout (audCustomName)
+            showVm.setActiveIndex(1);
+            QCOMPARE(showVm.activeSlideCardLayout(), QString());
+            QCOMPARE(deckVm.getCardLayout(0), audCustomName);
+            QCOMPARE(deckVm.data(deckVm.index(0, 0), SlideDeckViewModel::CardLayoutRole).toString(), audCustomName);
+
+            // Reloading deck & reordering decks preserve slide_card_layout per slot
+            showVm.reloadDeck(deckBaseName);
+            QCOMPARE(loadedShow->deckSlideCardLayout(0), opCardName);
+            QCOMPARE(loadedShow->deckSlideCardLayout(1), QString());
+
+            loadedShow->moveDeck(0, 1);
+            QCOMPARE(loadedShow->deckSlideCardLayout(0), QString());
+            QCOMPARE(loadedShow->deckSlideCardLayout(1), opCardName);
+
+            // Resetting slide card layout on active slot 1 immediately reverts cards to Audience layout and removes JSON key
+            showVm.setActiveIndex(1);
+            QCOMPARE(deckVm.getCardLayout(0), opCardName);
+            showVm.setActiveDeckSlideCardLayout(QString());
+            QCOMPARE(showVm.activeSlideCardLayout(), QString());
+            QCOMPARE(deckVm.getCardLayout(0), audCustomName);
+
+            {
+                QFile sf(showFullPath);
+                QVERIFY(sf.open(QIODevice::ReadOnly | QIODevice::Text));
+                QVERIFY(!sf.readAll().contains("\"slide_card_layout\""));
+            }
+
+            // Re-assign and verify graceful fallback if the .fohl file is later removed from disk
+            showVm.setActiveDeckSlideCardLayout(opCardName);
+            QCOMPARE(deckVm.getCardLayout(0), opCardName);
+            QFile::remove(opCardFile);
+            Library::invalidateLayoutCache(opCardName);
+            QCOMPARE(deckVm.getCardLayout(0), audCustomName);
         }
     }
 };

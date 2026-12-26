@@ -39,6 +39,8 @@ public:
     void setScreenModel(ScreenModel* model);
     void setDisplayLayouts(const QMap<QString, QString>& layouts, bool emitUpdate = true);
     QMap<QString, QString> effectiveDisplayLayouts() const;
+    void setSlideCardLayout(const QString& layoutName, bool emitUpdate = true);
+    QString slideCardLayout() const { return m_slideCardLayout; }
     void refreshCardLayouts();
 
 public slots:
@@ -134,4 +136,5 @@ private:
     QTimer* m_saveTimer = nullptr;
     ScreenModel* m_screenModel = nullptr;
     QMap<QString, QString> m_displayLayouts;
+    QString m_slideCardLayout;
 };

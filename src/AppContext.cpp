@@ -182,10 +182,13 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     // Show View Model active deck -> SlideDeck/Arrangement Model wiring
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, this, [this](SlideDeck* deck) {
         m_slideDeckModel->setDisplayLayouts(m_showModel->activeDeckDisplayLayouts(), false);
+        m_slideDeckModel->setSlideCardLayout(m_showModel->activeSlideCardLayout(), false);
         m_slideDeckModel->setDeck(deck);
     });
     QObject::connect(m_showModel, &ShowViewModel::activeScreenLayoutMappingsChanged, this, [this]() {
-        m_slideDeckModel->setDisplayLayouts(m_showModel->activeDeckDisplayLayouts(), !m_slideDeckModel->isDeckSwitching());
+        const bool emitUpdate = !m_slideDeckModel->isDeckSwitching();
+        m_slideDeckModel->setDisplayLayouts(m_showModel->activeDeckDisplayLayouts(), emitUpdate);
+        m_slideDeckModel->setSlideCardLayout(m_showModel->activeSlideCardLayout(), emitUpdate);
     });
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, m_arrangementModel, &ArrangementViewModel::setDeck);
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, [this]() {
@@ -259,6 +262,7 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
         emit m_showModel->activeScreenLayoutMappingsChanged();
     });
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutsListChanged, m_showModel, &ShowViewModel::notifyAvailableLayoutsChanged);
+    QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutsListChanged, m_slideDeckModel, &SlideDeckViewModel::refreshCardLayouts);
     QObject::connect(m_showModel, &ShowViewModel::layoutLibraryChanged, m_layoutEditorModel, &LayoutEditorViewModel::refreshLayouts);
     QObject::connect(m_showModel, &ShowViewModel::layoutLibraryChanged, m_showModel, &ShowViewModel::notifyAvailableLayoutsChanged);
     QObject::connect(m_showModel, &ShowViewModel::deckLibraryChanged, m_lyricsModel, &LyricsEditorViewModel::refreshLibrary);

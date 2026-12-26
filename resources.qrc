@@ -27,6 +27,7 @@
     <file alias="image-import.svg">Media/icons/image-import.svg</file>
     <file alias="video-import.svg">Media/icons/video-import.svg</file>
     <file alias="monitor.svg">Media/icons/monitor.svg</file>
+    <file alias="slide-cards.svg">Media/icons/slide-cards.svg</file>
     <file alias="virtual-display.svg">Media/icons/virtual-display.svg</file>
     <file alias="cast.svg">Media/icons/cast.svg</file>
     <file alias="globe.svg">Media/icons/globe.svg</file>

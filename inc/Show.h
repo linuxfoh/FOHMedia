@@ -75,6 +75,10 @@ public:
     void setDeckLayoutForScreen(int index, const QString& screenName, const QString& layoutName);
     void removeDeckLayoutForScreen(int index, const QString& screenName);
 
+    /// Per-slot Slide Card layout override owned by this Show (empty = follow Audience layout)
+    QString deckSlideCardLayout(int index) const;
+    void setDeckSlideCardLayout(int index, const QString& layoutName);
+
     void notifyActiveChanged();
     void notifyDeckActiveChanged(int deckIndex);
 
@@ -113,6 +117,7 @@ private:
     QString m_name = QStringLiteral("Untitled Show");
     QList<SlideDeck*> m_decks;
     QList<QMap<QString, QString>> m_deckDisplayLayouts;
+    QList<QString> m_deckSlideCardLayouts;
     QString m_sourceFile;
     // --- Transition Settings ---
     QString m_defaultTransitionType = "Cut";

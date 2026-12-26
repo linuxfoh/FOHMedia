@@ -928,6 +928,26 @@ void SlideDeckViewModel::setDisplayLayouts(const QMap<QString, QString>& layouts
     }
 }
 
+void SlideDeckViewModel::setSlideCardLayout(const QString& layoutName, bool emitUpdate) {
+    QString clean = layoutName.trimmed();
+    if (clean.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive) ||
+        clean.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) {
+        clean.chop(5);
+    }
+    if (clean.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
+        clean.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+        clean.clear();
+    }
+    if (m_slideCardLayout == clean) {
+        return;
+    }
+    m_slideCardLayout = std::move(clean);
+    if (emitUpdate && !m_slides.isEmpty()) {
+        emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0),
+                         {CardLayoutRole});
+    }
+}
+
 void SlideDeckViewModel::refreshCardLayouts() {
     if (!m_slides.isEmpty()) {
         emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0), {CardLayoutRole});
@@ -1051,6 +1071,20 @@ void SlideDeckViewModel::setScreenModel(ScreenModel* model) {
 
 QString SlideDeckViewModel::getCardLayout(int index) const {
     if (index < 0 || index >= m_slides.size()) return QStringLiteral("Default");
+
+    // 0. If an explicit Slide Card layout is configured for this deck in the Show, honor it when present on disk
+    if (!m_slideCardLayout.isEmpty()) {
+        QString explicitLayout = m_slideCardLayout;
+        if (explicitLayout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+            explicitLayout.chop(5);
+        }
+        if (!explicitLayout.isEmpty() &&
+            explicitLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) != 0 &&
+            explicitLayout.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) != 0 &&
+            !Library::getLayoutProperties(explicitLayout).isEmpty()) {
+            return explicitLayout;
+        }
+    }
 
     const Slide* slide = m_slides[index];
     const QMap<QString, QString> layouts = effectiveDisplayLayouts();

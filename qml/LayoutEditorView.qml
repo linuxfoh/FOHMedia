@@ -1794,6 +1794,7 @@ Item {
                     height: h
                 })
             }
+            items.push({ label: "Slide Cards (1920 \u00D7 1080)", width: 1920, height: 1080 })
             items.push({ label: "1080p HD (1920 \u00D7 1080)", width: 1920, height: 1080 })
             items.push({ label: "720p HD (1280 \u00D7 720)", width: 1280, height: 720 })
             items.push({ label: "4K UHD (3840 \u00D7 2160)", width: 3840, height: 2160 })

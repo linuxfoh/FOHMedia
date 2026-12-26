@@ -168,6 +168,7 @@ void Show::addDeck(SlideDeck* deck) {
     deck->setParent(this);
     m_decks.append(deck);
     m_deckDisplayLayouts.append(defaultDisplayLayoutsForDeck(deck));
+    m_deckSlideCardLayouts.append(QString());
     endInsertRows();
     emit deckAdded(idx);
     emit deckCountChanged();
@@ -183,6 +184,7 @@ SlideDeck* Show::appendDeck(const QString& name) {
 
     m_decks.append(deck);
     m_deckDisplayLayouts.append(defaultDisplayLayoutsForDeck(deck));
+    m_deckSlideCardLayouts.append(QString());
     endInsertRows();
     emit deckAdded(idx);
     emit deckCountChanged();
@@ -200,6 +202,7 @@ SlideDeck* Show::insertDeck(int index, const QString& name) {
 
     m_decks.insert(index, deck);
     m_deckDisplayLayouts.insert(index, defaultDisplayLayoutsForDeck(deck));
+    m_deckSlideCardLayouts.insert(index, QString());
     endInsertRows();
     emit deckAdded(index);
     emit deckCountChanged();
@@ -217,6 +220,9 @@ void Show::removeDeck(int index) {
     SlideDeck* deck = m_decks.takeAt(index);
     if (index < m_deckDisplayLayouts.size()) {
         m_deckDisplayLayouts.removeAt(index);
+    }
+    if (index < m_deckSlideCardLayouts.size()) {
+        m_deckSlideCardLayouts.removeAt(index);
     }
     endRemoveRows();
     emit deckRemoved(index);
@@ -240,6 +246,12 @@ void Show::moveDeck(int fromIndex, int toIndex) {
     if (fromIndex < m_deckDisplayLayouts.size() && toIndex < m_deckDisplayLayouts.size()) {
         m_deckDisplayLayouts.move(fromIndex, toIndex);
     }
+    while (m_deckSlideCardLayouts.size() < m_decks.size()) {
+        m_deckSlideCardLayouts.append(QString());
+    }
+    if (fromIndex < m_deckSlideCardLayouts.size() && toIndex < m_deckSlideCardLayouts.size()) {
+        m_deckSlideCardLayouts.move(fromIndex, toIndex);
+    }
     endMoveRows();
     emit deckMoved(fromIndex, toIndex);
 }
@@ -253,6 +265,9 @@ void Show::replaceDeck(int index, SlideDeck* newDeck) {
         newDeck->setParent(this);
         while (m_deckDisplayLayouts.size() <= index) {
             m_deckDisplayLayouts.append(defaultDisplayLayoutsForDeck(newDeck));
+        }
+        while (m_deckSlideCardLayouts.size() <= index) {
+            m_deckSlideCardLayouts.append(QString());
         }
         oldDeck->deleteLater();
         emit deckReplaced(index);
@@ -329,6 +344,29 @@ void Show::removeDeckLayoutForScreen(int index, const QString& screenName) {
         return;
     }
     if (m_deckDisplayLayouts[index].remove(screenName.trimmed()) > 0) {
+        emit deckDisplayLayoutsChanged(index);
+    }
+}
+
+QString Show::deckSlideCardLayout(int index) const {
+    if (index >= 0 && index < m_deckSlideCardLayouts.size()) {
+        return m_deckSlideCardLayouts.at(index);
+    }
+    return {};
+}
+
+void Show::setDeckSlideCardLayout(int index, const QString& layoutName) {
+    if (index < 0 || index >= m_decks.size()) return;
+    while (m_deckSlideCardLayouts.size() <= index) {
+        m_deckSlideCardLayouts.append(QString());
+    }
+    QString clean = normalizeLayoutName(layoutName);
+    if (clean.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
+        clean.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+        clean.clear();
+    }
+    if (m_deckSlideCardLayouts[index] != clean) {
+        m_deckSlideCardLayouts[index] = clean;
         emit deckDisplayLayoutsChanged(index);
     }
 }

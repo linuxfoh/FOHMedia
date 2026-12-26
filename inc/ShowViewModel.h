@@ -23,7 +23,9 @@ class ShowViewModel : public QAbstractListModel {
     Q_PROPERTY(int defaultTransitionDurationMs READ defaultTransitionDurationMs WRITE setDefaultTransitionDurationMs NOTIFY defaultTransitionDurationMsChanged)
     Q_PROPERTY(QVariantList activeScreenLayoutMappings READ activeScreenLayoutMappings NOTIFY activeScreenLayoutMappingsChanged)
     Q_PROPERTY(QStringList availableLayouts READ availableLayouts NOTIFY availableLayoutsChanged)
+    Q_PROPERTY(QStringList availableSlideCardLayouts READ availableSlideCardLayouts NOTIFY availableLayoutsChanged)
     Q_PROPERTY(QString activeAudienceLayout READ activeAudienceLayout NOTIFY activeScreenLayoutMappingsChanged)
+    Q_PROPERTY(QString activeSlideCardLayout READ activeSlideCardLayout NOTIFY activeScreenLayoutMappingsChanged)
     Q_PROPERTY(bool activeAudienceSuppressesText READ activeAudienceSuppressesText NOTIFY activeScreenLayoutMappingsChanged)
 
 public:
@@ -67,7 +69,9 @@ public:
     QMap<QString, QString> activeDeckDisplayLayouts() const;
     QVariantList activeScreenLayoutMappings() const;
     QStringList availableLayouts() const;
+    QStringList availableSlideCardLayouts() const;
     QString activeAudienceLayout() const;
+    QString activeSlideCardLayout() const;
     bool activeAudienceSuppressesText() const;
 
 public slots:
@@ -96,6 +100,7 @@ public slots:
     Q_INVOKABLE void setActiveDeckScreenLayout(const QString& screenName, const QString& layoutFile);
     Q_INVOKABLE void addActiveDeckScreenLayout(const QString& screenName, const QString& layoutFile = QStringLiteral("Default"));
     Q_INVOKABLE void removeActiveDeckScreenLayout(const QString& screenName);
+    Q_INVOKABLE void setActiveDeckSlideCardLayout(const QString& layoutFile);
     Q_INVOKABLE void notifyAvailableLayoutsChanged();
     Q_INVOKABLE void saveActiveDeck();
 
@@ -135,6 +140,7 @@ private:
     };
     mutable QHash<QString, CachedShowSummary> m_showsWithDecksCache;
     QStringList m_availableLayouts;
+    QStringList m_availableSlideCardLayouts;
     
     QList<QPointer<Show>> m_shows;
     int m_activeIndex = -1;

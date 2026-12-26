@@ -58,17 +58,23 @@ Show* ShowSerializer::loadFohsFile(const QString& filePath, QObject* parentObj) 
                     if (!deckFile.isEmpty()) {
                         const int countBefore = show->deckCount();
                         loadFohdFile(baseDir.absoluteFilePath(deckFile), show, arr);
-                        if (show->deckCount() > countBefore &&
-                            deckObj.contains(QStringLiteral("display_layouts")) &&
-                            deckObj[QStringLiteral("display_layouts")].isObject()) {
-                            const QJsonObject dlObj = deckObj[QStringLiteral("display_layouts")].toObject();
-                            QMap<QString, QString> displayLayouts;
-                            for (auto it = dlObj.constBegin(); it != dlObj.constEnd(); ++it) {
-                                if (it.value().isString()) {
-                                    displayLayouts.insert(it.key(), it.value().toString());
+                        if (show->deckCount() > countBefore) {
+                            const int newDeckIdx = show->deckCount() - 1;
+                            if (deckObj.contains(QStringLiteral("display_layouts")) &&
+                                deckObj[QStringLiteral("display_layouts")].isObject()) {
+                                const QJsonObject dlObj = deckObj[QStringLiteral("display_layouts")].toObject();
+                                QMap<QString, QString> displayLayouts;
+                                for (auto it = dlObj.constBegin(); it != dlObj.constEnd(); ++it) {
+                                    if (it.value().isString()) {
+                                        displayLayouts.insert(it.key(), it.value().toString());
+                                    }
                                 }
+                                show->setDeckDisplayLayouts(newDeckIdx, displayLayouts);
                             }
-                            show->setDeckDisplayLayouts(show->deckCount() - 1, displayLayouts);
+                            if (deckObj.contains(QStringLiteral("slide_card_layout")) &&
+                                deckObj[QStringLiteral("slide_card_layout")].isString()) {
+                                show->setDeckSlideCardLayout(newDeckIdx, deckObj[QStringLiteral("slide_card_layout")].toString());
+                            }
                         }
                     }
                 }
@@ -382,6 +388,14 @@ void ShowSerializer::saveShowToFile(Show* show) {
             }
         }
         deckObj["display_layouts"] = displayLayoutsObj;
+        QString slideCardLayout = show->deckSlideCardLayout(i).trimmed();
+        if (slideCardLayout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive) ||
+            slideCardLayout.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) {
+            slideCardLayout.chop(5);
+        }
+        if (!slideCardLayout.isEmpty()) {
+            deckObj["slide_card_layout"] = slideCardLayout;
+        }
         decksArr.append(deckObj);
     }
     rootObj["decks"] = decksArr;

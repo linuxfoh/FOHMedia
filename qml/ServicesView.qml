@@ -16,6 +16,175 @@ SplitView {
     property bool isEditingArrangement: false
     property int activeInsertIndex: -1
 
+    // Reusable Display & Slide Cards layout indicator pills bar (shown in both normal and Arrangement Editor views)
+    component DeckLayoutPills : RowLayout {
+        id: pillsBarRoot
+        property bool showSlidersButton: false
+        spacing: 6
+        visible: AppContext.slideDeckModel.deck !== null
+
+        Repeater {
+            model: AppContext.showModel.activeScreenLayoutMappings
+
+            delegate: Rectangle {
+                id: screenLayoutPill
+                readonly property bool isDisabledLayout: (modelData.layoutFile || "") === "Disabled"
+                readonly property bool isBgOnlyLayout: (modelData.layoutFile || "") === "Background Only"
+                readonly property bool isStageScreen: (modelData.screenName || "") === "Stage"
+                implicitHeight: 24
+                implicitWidth: pillInnerRow.implicitWidth + 14
+                radius: 5
+                color: isDisabledLayout
+                       ? "#16161b"
+                       : (isBgOnlyLayout
+                          ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, pillHover.containsMouse ? 0.22 : 0.14)
+                          : (isStageScreen
+                             ? (pillHover.containsMouse ? "#1e2a3a" : "#182230")
+                             : (pillHover.containsMouse ? "#262630" : "#18181d")))
+                border.color: isDisabledLayout
+                              ? "#2a2a34"
+                              : (isBgOnlyLayout
+                                 ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.55)
+                                 : (isStageScreen ? "#2e4668" : "#32323c"))
+                border.width: 1
+                Behavior on color { ColorAnimation { duration: 100 } }
+
+                RowLayout {
+                    id: pillInnerRow
+                    anchors.centerIn: parent
+                    spacing: 5
+
+                    Image {
+                        source: "qrc:/fohmedia/icons/monitor.svg"
+                        sourceSize: Qt.size(11, 11)
+                        width: 11; height: 11
+                        opacity: screenLayoutPill.isDisabledLayout ? 0.35 : 0.72
+                    }
+                    Label {
+                        text: modelData.screenName
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: screenLayoutPill.isDisabledLayout ? "#666876" : "#9ea1b0"
+                    }
+                    Label {
+                        text: "\u00B7"
+                        font.pixelSize: 10
+                        color: "#5c5e6c"
+                    }
+                    Label {
+                        text: modelData.layoutFile
+                        font.pixelSize: 11
+                        font.bold: true
+                        color: screenLayoutPill.isDisabledLayout
+                               ? "#6d6f7e"
+                               : (screenLayoutPill.isBgOnlyLayout
+                                  ? "#fcd34d"
+                                  : (screenLayoutPill.isStageScreen ? "#93c5fd" : "#e8eaf2"))
+                    }
+                }
+
+                MouseArea {
+                    id: pillHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: servicesView.openDisplayLayoutsDialog()
+                }
+
+                FohToolTip {
+                    visible: pillHover.containsMouse
+                    text: modelData.screenName + " Layout: " + modelData.layoutFile + " (click to configure)"
+                }
+            }
+        }
+
+        // Slide Cards Layout Indicator Pill
+        Rectangle {
+            id: slideCardLayoutPill
+            readonly property string customCardLayout: AppContext.showModel.activeSlideCardLayout || ""
+            readonly property bool hasCustomCardLayout:
+                customCardLayout !== "" &&
+                (AppContext.showModel.availableSlideCardLayouts || []).indexOf(customCardLayout) !== -1
+            implicitHeight: 24
+            implicitWidth: cardPillInnerRow.implicitWidth + 14
+            radius: 5
+            color: hasCustomCardLayout
+                   ? (cardPillHover.containsMouse ? "#1b332e" : "#152723")
+                   : (cardPillHover.containsMouse ? "#262630" : "#16161b")
+            border.color: hasCustomCardLayout ? "#2c5a4f" : "#2c2c36"
+            border.width: 1
+            Behavior on color { ColorAnimation { duration: 100 } }
+
+            RowLayout {
+                id: cardPillInnerRow
+                anchors.centerIn: parent
+                spacing: 5
+
+                Image {
+                    source: "qrc:/fohmedia/icons/slide-cards.svg"
+                    sourceSize: Qt.size(11, 11)
+                    width: 11; height: 11
+                    opacity: slideCardLayoutPill.hasCustomCardLayout ? 0.85 : 0.55
+                }
+                Label {
+                    text: "Slide Cards"
+                    font.pixelSize: 10
+                    font.bold: true
+                    color: slideCardLayoutPill.hasCustomCardLayout ? "#9ea1b0" : "#808394"
+                }
+                Label {
+                    text: "\u00B7"
+                    font.pixelSize: 10
+                    color: "#5c5e6c"
+                }
+                Label {
+                    text: slideCardLayoutPill.hasCustomCardLayout
+                          ? slideCardLayoutPill.customCardLayout
+                          : "Audience"
+                    font.pixelSize: 11
+                    font.bold: true
+                    color: slideCardLayoutPill.hasCustomCardLayout ? "#6ee7b7" : "#8e91a2"
+                }
+            }
+
+            MouseArea {
+                id: cardPillHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: servicesView.openDisplayLayoutsDialog()
+            }
+
+            FohToolTip {
+                visible: cardPillHover.containsMouse
+                text: slideCardLayoutPill.hasCustomCardLayout
+                      ? ("Slide Cards Layout: " + slideCardLayoutPill.customCardLayout + " (click to configure)")
+                      : "Slide Cards Layout: Follow Audience (click to configure)"
+            }
+        }
+
+        Rectangle {
+            visible: pillsBarRoot.showSlidersButton
+            width: 1
+            height: 16
+            color: "#343440"
+            Layout.alignment: Qt.AlignVCenter
+            Layout.leftMargin: 2
+            Layout.rightMargin: 2
+        }
+
+        FohIconButton {
+            id: openDisplayLayoutsBtn
+            visible: pillsBarRoot.showSlidersButton
+            iconName: "sliders"
+            iconSize: 15
+            implicitWidth: 28
+            implicitHeight: 28
+            tooltipText: "Display Layouts & Media"
+            onClicked: servicesView.openDisplayLayoutsDialog()
+        }
+    }
+
     readonly property bool hasOpenDialog:
         (newServiceDialogLoader.item ? newServiceDialogLoader.item.visible : false) ||
         newBlankDeckDialog.visible ||
@@ -1994,6 +2163,89 @@ SplitView {
                                     Layout.topMargin: 2
                                 }
 
+                                // Slide Card Layout Override (stored per deck slot in this Show)
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Label {
+                                        text: "OPERATOR VIEW (THIS SERVICE)"
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        font.letterSpacing: 0.9
+                                        color: "#9a9ca8"
+                                        Layout.fillWidth: true
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Image {
+                                            source: "qrc:/fohmedia/icons/slide-cards.svg"
+                                            sourceSize: Qt.size(14, 14)
+                                            width: 14; height: 14
+                                            opacity: 0.75
+                                        }
+
+                                        Label {
+                                            text: "Slide Cards"
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            color: "#d4d6e0"
+                                            Layout.preferredWidth: 100
+                                            elide: Text.ElideRight
+                                        }
+
+                                        ComboBox {
+                                            id: svcSlideCardLayoutCombo
+                                            Layout.fillWidth: true
+                                            readonly property var cardLayoutOptions:
+                                                ["Follow Audience"].concat(AppContext.showModel.availableSlideCardLayouts || [])
+                                            model: cardLayoutOptions
+                                            onActivated: function(idx) {
+                                                if (idx <= 0) {
+                                                    AppContext.showModel.setActiveDeckSlideCardLayout("")
+                                                } else {
+                                                    let chosen = textAt(idx)
+                                                    AppContext.showModel.setActiveDeckSlideCardLayout(chosen)
+                                                }
+                                            }
+                                        }
+                                        Binding {
+                                            target: svcSlideCardLayoutCombo
+                                            property: "currentIndex"
+                                            value: {
+                                                let target = (AppContext.showModel.activeSlideCardLayout || "").replace(/\.fohl$/i, "")
+                                                if (target === "") return 0
+                                                let list = svcSlideCardLayoutCombo.cardLayoutOptions
+                                                if (!list || list.length === 0) return 0
+                                                let idx = list.indexOf(target)
+                                                return idx >= 0 ? idx : 0
+                                            }
+                                        }
+
+                                        FohIconButton {
+                                            iconName: "reset"
+                                            iconSize: 14
+                                            implicitWidth: 28
+                                            implicitHeight: 28
+                                            visible: (AppContext.showModel.activeSlideCardLayout || "") !== ""
+                                            tooltipText: "Reset to Follow Audience"
+                                            onClicked: {
+                                                AppContext.showModel.setActiveDeckSlideCardLayout("")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 1
+                                    color: "#2b2b34"
+                                    Layout.topMargin: 2
+                                }
+
                                 // Background Video Picker Row (persisted on the library SlideDeck)
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -2198,46 +2450,11 @@ SplitView {
 
                 Item { Layout.fillWidth: true }
 
-                // Operator cue indicator when Arrangement Editor is collapsed and Audience text is suppressed
-                Rectangle {
-                    visible: !servicesView.isEditingArrangement && AppContext.showModel.activeAudienceSuppressesText
-                    radius: 5
-                    implicitHeight: 24
-                    implicitWidth: collapsedAudBadgeRow.implicitWidth + 14
-                    color: Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.14)
-                    border.color: Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.48)
-                    border.width: 1
-
-                    RowLayout {
-                        id: collapsedAudBadgeRow
-                        anchors.centerIn: parent
-                        spacing: 5
-
-                        Image {
-                            source: "qrc:/fohmedia/icons/monitor.svg"
-                            sourceSize: Qt.size(11, 11)
-                            width: 11; height: 11
-                            opacity: 0.85
-                        }
-                        Label {
-                            text: "Audience · " + AppContext.showModel.activeAudienceLayout
-                            font.pixelSize: 11
-                            font.bold: true
-                            color: "#fcd34d"
-                        }
-                    }
-
-                    FohToolTip {
-                        visible: collapsedAudHover.containsMouse
-                        text: "Slide cards show lyric content for cueing while Audience uses '" + AppContext.showModel.activeAudienceLayout + "'"
-                    }
-                    MouseArea {
-                        id: collapsedAudHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: servicesView.openDisplayLayoutsDialog()
-                    }
+                // Always show active Display & Slide Cards layout pills when Arrangement Editor is closed
+                DeckLayoutPills {
+                    id: collapsedLayoutPillsBar
+                    visible: !servicesView.isEditingArrangement && AppContext.slideDeckModel.deck !== null
+                    showSlidersButton: false
                 }
             }
 
@@ -2487,104 +2704,10 @@ SplitView {
 
                         Item { Layout.fillWidth: true }
 
-                        // Per-Show Screen -> Layout Indicators + Popup Trigger
-                        RowLayout {
-                            spacing: 6
-                            visible: AppContext.slideDeckModel.deck !== null
-
-                            Repeater {
-                                model: AppContext.showModel.activeScreenLayoutMappings
-
-                                delegate: Rectangle {
-                                    id: screenLayoutPill
-                                    readonly property bool isDisabledLayout: (modelData.layoutFile || "") === "Disabled"
-                                    readonly property bool isBgOnlyLayout: (modelData.layoutFile || "") === "Background Only"
-                                    readonly property bool isStageScreen: (modelData.screenName || "") === "Stage"
-                                    implicitHeight: 24
-                                    implicitWidth: pillInnerRow.implicitWidth + 14
-                                    radius: 5
-                                    color: isDisabledLayout
-                                           ? "#16161b"
-                                           : (isBgOnlyLayout
-                                              ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, pillHover.containsMouse ? 0.22 : 0.14)
-                                              : (isStageScreen
-                                                 ? (pillHover.containsMouse ? "#1e2a3a" : "#182230")
-                                                 : (pillHover.containsMouse ? "#262630" : "#18181d")))
-                                    border.color: isDisabledLayout
-                                                  ? "#2a2a34"
-                                                  : (isBgOnlyLayout
-                                                     ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.55)
-                                                     : (isStageScreen ? "#2e4668" : "#32323c"))
-                                    border.width: 1
-                                    Behavior on color { ColorAnimation { duration: 100 } }
-
-                                    RowLayout {
-                                        id: pillInnerRow
-                                        anchors.centerIn: parent
-                                        spacing: 5
-
-                                        Image {
-                                            source: "qrc:/fohmedia/icons/monitor.svg"
-                                            sourceSize: Qt.size(11, 11)
-                                            width: 11; height: 11
-                                            opacity: screenLayoutPill.isDisabledLayout ? 0.35 : 0.72
-                                        }
-                                        Label {
-                                            text: modelData.screenName
-                                            font.pixelSize: 10
-                                            font.bold: true
-                                            color: screenLayoutPill.isDisabledLayout ? "#666876" : "#9ea1b0"
-                                        }
-                                        Label {
-                                            text: "\u00B7"
-                                            font.pixelSize: 10
-                                            color: "#5c5e6c"
-                                        }
-                                        Label {
-                                            text: modelData.layoutFile
-                                            font.pixelSize: 11
-                                            font.bold: true
-                                            color: screenLayoutPill.isDisabledLayout
-                                                   ? "#6d6f7e"
-                                                   : (screenLayoutPill.isBgOnlyLayout
-                                                      ? "#fcd34d"
-                                                      : (screenLayoutPill.isStageScreen ? "#93c5fd" : "#e8eaf2"))
-                                        }
-                                    }
-
-                                    MouseArea {
-                                        id: pillHover
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: servicesView.openDisplayLayoutsDialog()
-                                    }
-
-                                    FohToolTip {
-                                        visible: pillHover.containsMouse
-                                        text: modelData.screenName + " Layout: " + modelData.layoutFile + " (click to configure)"
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                width: 1
-                                height: 16
-                                color: "#343440"
-                                Layout.alignment: Qt.AlignVCenter
-                                Layout.leftMargin: 2
-                                Layout.rightMargin: 2
-                            }
-
-                            FohIconButton {
-                                id: openDisplayLayoutsBtn
-                                iconName: "sliders"
-                                iconSize: 15
-                                implicitWidth: 28
-                                implicitHeight: 28
-                                tooltipText: "Display Layouts & Media"
-                                onClicked: servicesView.openDisplayLayoutsDialog()
-                            }
+                        // Per-Show Screen & Slide Cards -> Layout Indicators + Popup Trigger
+                        DeckLayoutPills {
+                            id: editorLayoutPillsBar
+                            showSlidersButton: true
                         }
                     }
 
@@ -3322,6 +3445,10 @@ SplitView {
                         slideGrid._layoutPropsCache = ({});
                         slideGrid._layoutCacheRev++;
                     }
+                    function onLayoutsListChanged() {
+                        slideGrid._layoutPropsCache = ({});
+                        slideGrid._layoutCacheRev++;
+                    }
                 }
 
                 function canStepSlide() {
@@ -3552,6 +3679,7 @@ SplitView {
                             layoutName: (model.cardLayout !== undefined && model.cardLayout !== "") ? model.cardLayout : (AppContext.slideDeckModel ? AppContext.slideDeckModel.getCardLayout(index) : "Default")
                             sharedLayoutProps: slideGrid.getCachedLayoutProps(layoutName)
                             slideText: model.slideText
+                            nextSlideText: model.nextSlideText || ""
                             showBackground: showBackgroundsSwitch.checked
                             globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
                             foregroundMedia: model.foregroundMedia ? model.foregroundMedia : ""
