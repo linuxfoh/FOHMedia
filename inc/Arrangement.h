@@ -17,7 +17,7 @@ public:
     void setName(const QString& name);
 
     /// The sequence of components (e.g., ["Verse 1", "Chorus 1", "Verse 1"])
-    QStringList sequence() const { return m_sequence; }
+    const QStringList& sequence() const { return m_sequence; }
     void setSequence(const QStringList& sequence);
 
     void appendComponent(const QString& componentName);

@@ -63,14 +63,14 @@ public:
 
     QStringList componentNames() const;
     void setComponentOrder(const QStringList& order) { m_componentOrder = order; }
-    QStringList componentOrder() const { return m_componentOrder; }
-    QMap<QString, QList<SlideData>> components() const { return m_components; }
+    const QStringList& componentOrder() const { return m_componentOrder; }
+    const QMap<QString, QList<SlideData>>& components() const { return m_components; }
 
 
     QString sourceFile() const { return m_sourceFile; }
     void setSourceFile(const QString& file) { m_sourceFile = file; }
 
-    QMap<QString, QString> metadata() const { return m_metadata; }
+    const QMap<QString, QString>& metadata() const { return m_metadata; }
     void setMetadata(const QMap<QString, QString>& meta) { m_metadata = meta; }
     QString metadataValue(const QString& key) const { return m_metadata.value(key); }
     void setMetadataValue(const QString& key, const QString& value) {

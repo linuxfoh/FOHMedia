@@ -26,6 +26,7 @@ class ShowViewModel : public QAbstractListModel {
     Q_PROPERTY(QStringList availableSlideCardLayouts READ availableSlideCardLayouts NOTIFY availableLayoutsChanged)
     Q_PROPERTY(QString activeAudienceLayout READ activeAudienceLayout NOTIFY activeScreenLayoutMappingsChanged)
     Q_PROPERTY(QString activeSlideCardLayout READ activeSlideCardLayout NOTIFY activeScreenLayoutMappingsChanged)
+    Q_PROPERTY(bool hasEffectiveSlideCardLayout READ hasEffectiveSlideCardLayout NOTIFY activeScreenLayoutMappingsChanged)
     Q_PROPERTY(bool activeAudienceSuppressesText READ activeAudienceSuppressesText NOTIFY activeScreenLayoutMappingsChanged)
 
 public:
@@ -67,11 +68,13 @@ public:
     void setDefaultTransitionDurationMs(int duration);
 
     QMap<QString, QString> activeDeckDisplayLayouts() const;
+    QString activeDeckLayoutForScreen(const QString& screenName) const;
     QVariantList activeScreenLayoutMappings() const;
     QStringList availableLayouts() const;
     QStringList availableSlideCardLayouts() const;
     QString activeAudienceLayout() const;
     QString activeSlideCardLayout() const;
+    bool hasEffectiveSlideCardLayout() const;
     bool activeAudienceSuppressesText() const;
 
 public slots:

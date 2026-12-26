@@ -248,6 +248,7 @@ private:
     void applyLiveRootMetadata(QQuickItem* root) const;
     void resetUnlockedScreenClears();
     void resetAllScreenControls();
+    bool hasAssociatedLayouts() const;
     QString resolveLayoutForScreen(const QString& screenName, const SlideData& slide) const;
     QJsonObject buildChromecastStateJsonForScreen(const QString& screenName, const QJsonObject& baseState) const;
     static QString normalizeScreenKey(const QString& screenName);
@@ -293,6 +294,9 @@ private:
     QPointer<WebStageServer> m_webStageServer;
     QPointer<TimerManager> m_timerManager;
     QPointer<ShowViewModel> m_showViewModel;
+    QList<QMetaObject::Connection> m_showViewModelConns;
+    bool m_lastHadAssociatedLayouts = false;
+    QMap<QString, QString> m_lastEmptyDeckDisplayLayouts;
     QPointer<SettingsManager> m_settingsManager;
     std::function<QColor(const QString&, const QColor&)> m_componentColorResolver;
 };

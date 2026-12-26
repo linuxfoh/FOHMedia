@@ -31,6 +31,10 @@ QHash<QString, CachedLayoutProps>& layoutPropsCache() {
     static QHash<QString, CachedLayoutProps> cache;
     return cache;
 }
+quint64& layoutCacheGenCounter() {
+    static quint64 gen = 1;
+    return gen;
+}
 qint64 monotonicNowMs() {
     static QElapsedTimer timer = []() {
         QElapsedTimer t;
@@ -183,6 +187,7 @@ QString getDeckTitle(const QString& filename) {
 }
 
 void invalidateLayoutCache(const QString& layoutName) {
+    ++layoutCacheGenCounter();
     if (layoutName.isEmpty()) {
         layoutPropsCache().clear();
         return;
@@ -193,6 +198,10 @@ void invalidateLayoutCache(const QString& layoutName) {
         key += QLatin1String(".fohl");
     }
     layoutPropsCache().remove(key.toLower());
+}
+
+quint64 layoutCacheGeneration() {
+    return layoutCacheGenCounter();
 }
 
 QString ensureDefaultImageLayout() {

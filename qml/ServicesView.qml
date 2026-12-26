@@ -24,7 +24,7 @@ SplitView {
         visible: AppContext.slideDeckModel.deck !== null
 
         Repeater {
-            model: AppContext.showModel.activeScreenLayoutMappings
+            model: pillsBarRoot.visible ? AppContext.showModel.activeScreenLayoutMappings : []
 
             delegate: Rectangle {
                 id: screenLayoutPill
@@ -103,8 +103,7 @@ SplitView {
             id: slideCardLayoutPill
             readonly property string customCardLayout: AppContext.showModel.activeSlideCardLayout || ""
             readonly property bool hasCustomCardLayout:
-                customCardLayout !== "" &&
-                (AppContext.showModel.availableSlideCardLayouts || []).indexOf(customCardLayout) !== -1
+                pillsBarRoot.visible && AppContext.showModel.hasEffectiveSlideCardLayout
             implicitHeight: 24
             implicitWidth: cardPillInnerRow.implicitWidth + 14
             radius: 5
@@ -3417,6 +3416,7 @@ SplitView {
                 readonly property int slideStepCooldownMs: 90
 
                 property var _layoutPropsCache: ({})
+                readonly property var _emptyLayoutProps: ({})
                 property int _layoutCacheRev: 0
 
                 readonly property url cornerHiderTopRight: {
@@ -3432,7 +3432,10 @@ SplitView {
 
                 function getCachedLayoutProps(name) {
                     void slideGrid._layoutCacheRev;
-                    let key = (name || "Default").replace(/\.fohl$/i, "");
+                    if (!name || name === "" || name === "Disabled") {
+                        return slideGrid._emptyLayoutProps;
+                    }
+                    let key = name.replace(/\.fohl$/i, "");
                     if (slideGrid._layoutPropsCache[key] === undefined) {
                         slideGrid._layoutPropsCache[key] = AppContext.showModel.getLayoutProperties(key);
                     }
@@ -3679,7 +3682,7 @@ SplitView {
                             layoutName: (model.cardLayout !== undefined && model.cardLayout !== "") ? model.cardLayout : (AppContext.slideDeckModel ? AppContext.slideDeckModel.getCardLayout(index) : "Default")
                             sharedLayoutProps: slideGrid.getCachedLayoutProps(layoutName)
                             slideText: model.slideText
-                            nextSlideText: model.nextSlideText || ""
+                            nextSlideText: (sharedLayoutProps && sharedLayoutProps.hasNextText === true) ? (model.nextSlideText || "") : ""
                             showBackground: showBackgroundsSwitch.checked
                             globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
                             foregroundMedia: model.foregroundMedia ? model.foregroundMedia : ""
@@ -3873,6 +3876,7 @@ SplitView {
             spacing: 10
 
             property int previewRevision: 0
+            property bool _previewRefreshQueued: false
 
             function hasAnyActiveMonitor() {
                 for (let i = 0; i < monitorPreviewsRepeater.count; ++i) {
@@ -3884,7 +3888,19 @@ SplitView {
 
             function refreshPreviewData(force) {
                 if (!force && !hasAnyActiveMonitor()) return
-                monitorsLayout.previewRevision++
+                if (force) {
+                    _previewRefreshQueued = false
+                    monitorsLayout.previewRevision++
+                    return
+                }
+                if (_previewRefreshQueued) return
+                _previewRefreshQueued = true
+                Qt.callLater(function() {
+                    monitorsLayout._previewRefreshQueued = false
+                    if (monitorsLayout.hasAnyActiveMonitor()) {
+                        monitorsLayout.previewRevision++
+                    }
+                })
             }
 
             Connections {
@@ -3910,6 +3926,15 @@ SplitView {
             Connections {
                 target: AppContext.showModel
                 function onShowProgressTextChanged() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+                function onShowsChanged() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+                function onActiveDeckChanged() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
+                function onActiveScreenLayoutMappingsChanged() {
                     monitorsLayout.refreshPreviewData(false)
                 }
             }
@@ -4046,7 +4071,7 @@ SplitView {
                                 return AppContext.displayEngine.screenEffectivePreviewState(monitorPreviewLoader.screenName)
                             }
                             return ({
-                                layoutName: monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default",
+                                layoutName: "",
                                 slideText: "",
                                 nextSlideText: "",
                                 foregroundMedia: "",
@@ -4060,7 +4085,7 @@ SplitView {
                         readonly property bool fgCleared: Boolean(effState.clearForeground)
                         readonly property bool bgCleared: Boolean(effState.clearBackground)
                         readonly property bool isLocked: Boolean(effState.locked)
-                        readonly property string effLayoutName: effState.layoutName || (monitorPreviewLoader.screenName === "Stage" ? "StageDefault" : "Default")
+                        readonly property string effLayoutName: (effState.layoutName !== undefined && effState.layoutName !== null) ? effState.layoutName : ""
 
                         Rectangle {
                             id: monitorCardRect
@@ -4140,8 +4165,9 @@ SplitView {
                                             }
                                         }
                                         Label {
-                                            text: effLayoutName
+                                            text: effLayoutName !== "" ? effLayoutName : "No Layout"
                                             font.pixelSize: 9
+                                            font.italic: effLayoutName === ""
                                             color: "#6a6c7a"
                                             elide: Text.ElideRight
                                         }

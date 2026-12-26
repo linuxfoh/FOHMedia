@@ -76,12 +76,18 @@ private slots:
         qputenv("XDG_CONFIG_HOME", m_isolatedConfigDir.path().toUtf8());
 #else
         QStandardPaths::setTestModeEnabled(true);
+        if (Library::rootDir().contains(QLatin1String("qttest"), Qt::CaseInsensitive)) {
+            QDir(Library::rootDir()).removeRecursively();
+        }
 #endif
         Library::ensureDirectories();
     }
     void cleanupTestCase() {
 #if !defined(Q_OS_LINUX)
         QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).removeRecursively();
+        if (Library::rootDir().contains(QLatin1String("qttest"), Qt::CaseInsensitive)) {
+            QDir(Library::rootDir()).removeRecursively();
+        }
 #endif
     }
     void init() {}
@@ -5125,6 +5131,248 @@ private slots:
             QFile::remove(opCardFile);
             Library::invalidateLayoutCache(opCardName);
             QCOMPARE(deckVm.getCardLayout(0), audCustomName);
+        }
+
+        // ── 5. No show loaded (or empty show with 0 decks): displays come up pure black with NO associated layout ──
+        {
+            // Give Default.fohl a non-black background color, background image, and timer to prove NONE of it leaks when no show is loaded
+            const QString defaultLayoutPath = QDir(Library::layoutsDir()).filePath(QStringLiteral("Default.fohl"));
+            const SlideLayout savedDefault = ShowSerializer::loadLayoutFile(defaultLayoutPath);
+            {
+                SlideLayout noisyDefault = savedDefault;
+                noisyDefault.name = QStringLiteral("Default");
+                noisyDefault.backgroundColor = QColor(QStringLiteral("#cc1122"));
+                noisyDefault.backgroundImage = QStringLiteral("pinecones.jpg");
+                SlideLayoutTimer tmr;
+                tmr.timerId = QStringLiteral("t1");
+                tmr.bounds = QRect(10, 10, 300, 100);
+                noisyDefault.timers.append(tmr);
+                QVERIFY(ShowSerializer::saveLayoutToFile(noisyDefault, defaultLayoutPath));
+                Library::invalidateLayoutCache(QStringLiteral("Default"));
+            }
+            const auto restoreDefault = qScopeGuard([&]() {
+                ShowSerializer::saveLayoutToFile(savedDefault, defaultLayoutPath);
+                Library::invalidateLayoutCache(QStringLiteral("Default"));
+            });
+
+            ShowViewModel showVm(nullptr);
+            SlideDeckViewModel deckVm;
+            QObject::connect(&showVm, &ShowViewModel::activeDeckChanged, &deckVm, [&](SlideDeck* d) {
+                deckVm.setDisplayLayouts(showVm.activeDeckDisplayLayouts(), false);
+                deckVm.setSlideCardLayout(showVm.activeSlideCardLayout(), false);
+                deckVm.setDeck(d);
+            });
+            QObject::connect(&showVm, &ShowViewModel::activeScreenLayoutMappingsChanged, &deckVm, [&]() {
+                const bool emitUpd = !deckVm.isDeckSwitching();
+                deckVm.setDisplayLayouts(showVm.activeDeckDisplayLayouts(), emitUpd);
+                deckVm.setSlideCardLayout(showVm.activeSlideCardLayout(), emitUpd);
+            });
+            QObject::connect(&deckVm, &SlideDeckViewModel::slidesRebuilt, [&]() {});
+
+            ScreenModel screenModel;
+            ScreenConfig audCfg;
+            audCfg.name = QStringLiteral("Audience");
+            audCfg.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+            ScreenConfig stgCfg;
+            stgCfg.name = QStringLiteral("Stage");
+            stgCfg.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+            screenModel.setScreens({audCfg, stgCfg});
+
+            WebStageServer webServer;
+            webServer.setEnabledScreenNames({QStringLiteral("Audience"), QStringLiteral("Stage")});
+            QVERIFY(webServer.start(0));
+            const quint16 webPort = static_cast<quint16>(webServer.port());
+
+            DisplayOptions opts;
+            opts.audienceDelayMs = 0;
+            DisplayEngine engine(opts);
+            engine.setScreenModel(&screenModel);
+            engine.setWebStageServer(&webServer);
+            engine.setShowViewModel(&showVm);
+            QObject::connect(&deckVm, &SlideDeckViewModel::slidesRebuilt, &engine, [&]() {
+                engine.setSlidesContent(deckVm.toSlideDataList());
+            });
+            QObject::connect(&deckVm, &SlideDeckViewModel::slidesUpdated, &engine, [&]() {
+                engine.updateSlidesContent(deckVm.toSlideDataList());
+            });
+
+            // 5a. Before any show is loaded: NO layout associations exist anywhere
+            QCOMPARE(showVm.hasShow(), false);
+            QVERIFY(showVm.activeDeckDisplayLayouts().isEmpty());
+            QCOMPARE(showVm.activeAudienceLayout(), QString());
+            QCOMPARE(engine.currentLayoutName(), QString());
+            QCOMPARE(engine.currentStageLayoutName(), QString());
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Audience"))[QStringLiteral("layoutName")].toString(), QString());
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Stage"))[QStringLiteral("layoutName")].toString(), QString());
+
+            // Start presentation with NO show loaded -> displays come up, sending black disabled layout with 0 widgets & no background image
+            engine.start();
+            QVERIFY(engine.isRunning());
+            QCOMPARE(engine.activeWebScreenCount(), 2);
+
+            QTcpSocket audViewer;
+            audViewer.connectToHost(QHostAddress::LocalHost, webPort);
+            QVERIFY(audViewer.waitForConnected(2000));
+            audViewer.write("GET /ws?screen=Audience HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+            audViewer.flush();
+
+            QByteArray rx;
+            QElapsedTimer wt;
+            wt.start();
+            while (wt.elapsed() < 500 && !rx.contains("\"type\":\"layout\"")) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                if (audViewer.bytesAvailable() > 0) rx.append(audViewer.readAll());
+                QTest::qWait(5);
+            }
+            QVERIFY(rx.contains("\"type\":\"layout\""));
+            QVERIFY(rx.contains("\"disabled\":true"));
+            QVERIFY(rx.contains("\"backgroundColor\":\"rgba(0, 0, 0, 1)\""));
+            QVERIFY(rx.contains("\"backgroundImage\":\"\""));
+            QVERIFY(!rx.contains("pinecones.jpg"));
+            QVERIFY(rx.contains("\"widgets\":[]"));
+
+            // 5b. Loading/creating an empty show with 0 decks STILL has no layout associated
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            const QString emptyShowPath = tempDir.filePath(QStringLiteral("EmptyService.fohs"));
+            {
+                Show emptyShow(QStringLiteral("Empty Service"));
+                emptyShow.setSourceFile(emptyShowPath);
+                ShowSerializer::saveShowToFile(&emptyShow);
+            }
+            showVm.loadShow(emptyShowPath);
+            QCOMPARE(showVm.hasShow(), true);
+            QVERIFY(showVm.activeDeck() == nullptr);
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Audience"))[QStringLiteral("layoutName")].toString(), QString());
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Stage"))[QStringLiteral("layoutName")].toString(), QString());
+
+            // 5c. Adding a deck associates layouts; unloading the show immediately returns all displays to black with no layout
+            showVm.addBlankDeck(QStringLiteral("TestAnnouncements"));
+            QVERIFY(showVm.activeDeck() != nullptr);
+            const QString createdDeckFile = QDir(Library::slidedecksDir()).filePath(showVm.activeDeck()->sourceFile());
+            const auto deckCleanup = qScopeGuard([&]() { QFile::remove(createdDeckFile); });
+            QVERIFY(!engine.screenEffectivePreviewState(QStringLiteral("Audience"))[QStringLiteral("layoutName")].toString().isEmpty());
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Stage"))[QStringLiteral("layoutName")].toString(), QStringLiteral("StageDefault"));
+
+            audViewer.readAll();
+            showVm.unloadShow(QStringLiteral("Empty Service"));
+            QCOMPARE(showVm.hasShow(), false);
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Audience"))[QStringLiteral("layoutName")].toString(), QString());
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Stage"))[QStringLiteral("layoutName")].toString(), QString());
+
+            rx.clear();
+            wt.restart();
+            while (wt.elapsed() < 500 && !rx.contains("\"disabled\":true")) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                if (audViewer.bytesAvailable() > 0) rx.append(audViewer.readAll());
+                QTest::qWait(5);
+            }
+            QVERIFY(rx.contains("\"disabled\":true"));
+            QVERIFY(rx.contains("\"widgets\":[]"));
+
+            audViewer.disconnectFromHost();
+            engine.stop();
+            webServer.stop();
+        }
+
+        // ── 6. Performance & GPU Culling Guarantees: zero redundant DisplayEngine signals on deck switch / card-layout edits & 100% blank scene-graph culling ──
+        {
+            QQmlEngine qmlEngine;
+            qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
+            AppContext appCtx(&qmlEngine);
+
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            const QString s1Name = QStringLiteral("__TestPerfSong1_%1.fohd").arg(QDateTime::currentMSecsSinceEpoch());
+            const QString s2Name = QStringLiteral("__TestPerfSong2_%1.fohd").arg(QDateTime::currentMSecsSinceEpoch());
+            const auto perfCleanup = qScopeGuard([&]() {
+                QFile::remove(QDir(Library::slidedecksDir()).filePath(s1Name));
+                QFile::remove(QDir(Library::slidedecksDir()).filePath(s2Name));
+            });
+            Show* perfShow = new Show(QStringLiteral("Perf Audit Service"), appCtx.showModel());
+            perfShow->setSourceFile(tempDir.filePath(QStringLiteral("PerfAudit.fohs")));
+            SlideDeck* d1 = perfShow->appendDeck(QStringLiteral("Perf Song 1"));
+            d1->setSourceFile(s1Name);
+            d1->addComponent(QStringLiteral("Verse 1"), {QStringList{QStringLiteral("S1 L1")}, QStringList{QStringLiteral("S1 L2")}});
+            d1->appendArrangement(QStringLiteral("Default"))->setSequence({QStringLiteral("Verse 1")});
+            d1->setActiveArrangement(QStringLiteral("Default"));
+
+            SlideDeck* d2 = perfShow->appendDeck(QStringLiteral("Perf Song 2"));
+            d2->setSourceFile(s2Name);
+            d2->addComponent(QStringLiteral("Chorus"), {QStringList{QStringLiteral("S2 L1")}, QStringList{QStringLiteral("S2 L2")}});
+            d2->appendArrangement(QStringLiteral("Default"))->setSequence({QStringLiteral("Chorus")});
+            d2->setActiveArrangement(QStringLiteral("Default"));
+            ShowSerializer::saveShowToFile(perfShow);
+            delete perfShow;
+
+            appCtx.showModel()->loadShow(tempDir.filePath(QStringLiteral("PerfAudit.fohs")));
+            appCtx.showModel()->setActiveIndex(0);
+
+            // 6a. Switching decks emits DisplayEngine::currentSlideChanged EXACTLY ONCE (no 3x signal storm)
+            QSignalSpy engineSlideSpy(appCtx.displayEngine(), &DisplayEngine::currentSlideChanged);
+            QSignalSpy slidesUpdatedSpy(appCtx.slideDeckModel(), &SlideDeckViewModel::slidesUpdated);
+            appCtx.showModel()->setActiveIndex(1);
+            QCOMPARE(engineSlideSpy.count(), 1);
+            QCOMPARE(slidesUpdatedSpy.count(), 0); // setDisplayLayouts during deck switch does NOT emit redundant slidesUpdated
+
+            // 6b. Changing operator Slide Card layout emits ZERO DisplayEngine signals and ZERO slidesUpdated
+            engineSlideSpy.clear();
+            slidesUpdatedSpy.clear();
+            QSignalSpy cardRoleSpy(appCtx.slideDeckModel(), &QAbstractItemModel::dataChanged);
+            appCtx.showModel()->setActiveDeckSlideCardLayout(QStringLiteral("StageDefault"));
+            QCOMPARE(engineSlideSpy.count(), 0);
+            QCOMPARE(slidesUpdatedSpy.count(), 0);
+            QCOMPARE(cardRoleSpy.count(), 1);
+            QCOMPARE(cardRoleSpy.at(0).at(2).value<QList<int>>(), QList<int>({SlideDeckViewModel::CardLayoutRole}));
+
+            // 6c. LiveOutputWindow.qml culls all 4 SlidePreview layers (0 GPU overdraw) when blank/no-show or Disabled
+            qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterType(QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"),
+                            "fohmedia", 0, 5, "SlidePreview");
+            qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+            qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+            QQmlComponent comp(&qmlEngine, QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LiveOutputWindow.qml"));
+            QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+            std::unique_ptr<QQuickItem> liveRoot(qobject_cast<QQuickItem*>(comp.create(qmlEngine.rootContext())));
+            QVERIFY(liveRoot != nullptr);
+            liveRoot->setWidth(1920);
+            liveRoot->setHeight(1080);
+
+            QQuickItem* stationaryBg = liveRoot->findChild<QQuickItem*>(QStringLiteral("stationarySlide"));
+            QQuickItem* stationaryTmr = liveRoot->findChild<QQuickItem*>(QStringLiteral("stationaryTimers"));
+            QQuickItem* layerA = liveRoot->findChild<QQuickItem*>(QStringLiteral("slideLayerA"));
+            QQuickItem* layerB = liveRoot->findChild<QQuickItem*>(QStringLiteral("slideLayerB"));
+            QVERIFY(stationaryBg && stationaryTmr && layerA && layerB);
+
+            // Initial no-show state (layoutName == ""): root is solid #000000 and all 4 SlidePreview subtrees are culled!
+            QMetaObject::invokeMethod(liveRoot.get(), "checkTransition", Qt::DirectConnection);
+            QCOMPARE(liveRoot->property("color").value<QColor>(), QColor(QStringLiteral("#000000")));
+            QVERIFY(!stationaryBg->isVisible());
+            QVERIFY(!stationaryTmr->isVisible());
+            QVERIFY(!layerA->isVisible());
+            QVERIFY(!layerB->isVisible());
+
+            // Transition to active layout ("Default", 0 timers) -> stationaryBg + layerA active, stationaryTimers still culled!
+            liveRoot->setProperty("layoutName", QStringLiteral("Default"));
+            liveRoot->setProperty("slideText", QStringLiteral("Hello GPU"));
+            liveRoot->setProperty("currentSlideIndex", 0);
+            QMetaObject::invokeMethod(liveRoot.get(), "checkTransition", Qt::DirectConnection);
+            QVERIFY(stationaryBg->isVisible());
+            QVERIFY(layerA->isVisible());
+            QVERIFY(!layerB->isVisible());
+            QVERIFY(!stationaryTmr->isVisible());
+
+            // Unload show (layoutName -> "") -> immediately culls all 4 layers again and resets inactive layout bindings
+            liveRoot->setProperty("layoutName", QString());
+            liveRoot->setProperty("slideText", QString());
+            QMetaObject::invokeMethod(liveRoot.get(), "checkTransition", Qt::DirectConnection);
+            QVERIFY(!stationaryBg->isVisible());
+            QVERIFY(!stationaryTmr->isVisible());
+            QVERIFY(!layerA->isVisible());
+            QVERIFY(!layerB->isVisible());
+            QCOMPARE(layerA->property("layoutName").toString(), QString());
+            QCOMPARE(layerB->property("layoutName").toString(), QString());
         }
     }
 };

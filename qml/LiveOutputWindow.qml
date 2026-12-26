@@ -7,7 +7,7 @@ import QtMultimedia
 Rectangle {
     id: root
     color: {
-        if (root.layoutName === "Disabled") return "#000000"
+        if (root.isBlankOutput) return "#000000"
         if (root.isTransparentLayout) return "transparent"
         if (root.clearBackground) return "#000000"
         if (root.layoutProps && root.layoutProps.backgroundColor !== undefined) {
@@ -60,7 +60,8 @@ Rectangle {
         }
     }
 
-    property string layoutName: "Default"
+    property string layoutName: ""
+    readonly property bool isBlankOutput: root.layoutName === "" || root.layoutName === "Disabled"
     property string slideText: ""
     property string nextSlideText: ""
     property bool isStage: false
@@ -99,14 +100,16 @@ Rectangle {
         return Qt.colorEqual(c, "transparent") || Qt.colorEqual(c, "#00000000")
     }
 
+    readonly property var _emptyLayoutProps: ({})
     property int layoutRevision: 0
     property var layoutProps: {
+        if (root.isBlankOutput) return root._emptyLayoutProps;
         void root.layoutRevision;
         return AppContext.showModel.getLayoutProperties(root.layoutName);
     }
     Connections {
         target: AppContext.layoutEditorModel
-        enabled: !root.screenLocked
+        enabled: !root.screenLocked && !root.isBlankOutput
         function onLayoutSaved(savedLayoutName) {
             let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "").toLowerCase();
             let normCur = (root.layoutName || "").replace(/\.fohl$/i, "").toLowerCase();
@@ -182,6 +185,7 @@ Rectangle {
         layer.x = 0;
         layer.y = 0;
         layer.clearForeground = false;
+        layer.layoutName = "";
         layer.slideText = "";
         layer.nextSlideText = "";
         layer.foregroundMedia = "";
@@ -335,6 +339,17 @@ Rectangle {
         let currentActive = root.activeLayer;
         let currentInactive = root.inactiveLayer;
 
+        if (root.isBlankOutput) {
+            stopAllTransitions();
+            root.lastSlideIndex = -1;
+            root.lastClearForeground = root.clearForeground;
+            syncDisplayedFromTarget();
+            clearInactiveLayer(currentInactive);
+            clearInactiveLayer(currentActive);
+            currentActive.layoutName = root.layoutName;
+            return;
+        }
+
         if (root.lastSlideIndex === -1) {
             root.lastSlideIndex = root.currentSlideIndex;
             root.lastClearForeground = root.clearForeground;
@@ -485,7 +500,7 @@ Rectangle {
         return lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm")
     }
 
-    property bool hasGlobalVideo: root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia) && !root.isStage && !root.isTransparentLayout && root.layoutName !== "Disabled"
+    property bool hasGlobalVideo: root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia) && !root.isStage && !root.isTransparentLayout && !root.isBlankOutput
 
     // Layer 0: Global Background Media (Video) — kept warm for the duration of a video deck so
     // Clear Background pauses & scene-graph-culls without tearing down VAAPI/VideoToolbox/D3D11VA surfaces.
@@ -556,14 +571,15 @@ Rectangle {
         }
     }
 
-    // Layer 1: Stationary Slide Background (below animated slide layers)
+    // Layer 1: Stationary Slide Background (below animated slide layers; culled when blank so root draws 0 overdraw)
     SlidePreview {
         id: stationarySlide
+        objectName: "stationarySlide"
         anchors.fill: parent
         z: 0
         opacity: 1.0
-        visible: !root.isTransparentLayout && !root.hasGlobalVideo && !root.bgFullyCleared
-        layer.enabled: bgOpacityAnim.running && !root.isTransparentLayout && !root.hasGlobalVideo
+        visible: !root.isBlankOutput && !root.isTransparentLayout && !root.hasGlobalVideo && !root.bgFullyCleared
+        layer.enabled: bgOpacityAnim.running && !root.isBlankOutput && !root.isTransparentLayout && !root.hasGlobalVideo
         layer.smooth: true
         layoutName: root.layoutName
         sharedLayoutProps: root.layoutProps
@@ -623,6 +639,7 @@ Rectangle {
         layer.enabled: fadeAnim.running && root.activeIsA
         layer.smooth: true
 
+        layoutName: ""
         sharedLayoutProps: (layoutName === root.layoutName) ? root.layoutProps : null
         showBackground: false
         renderBackground: false
@@ -660,6 +677,7 @@ Rectangle {
         layer.enabled: fadeAnim.running && !root.activeIsA
         layer.smooth: true
 
+        layoutName: ""
         sharedLayoutProps: (layoutName === root.layoutName) ? root.layoutProps : null
         showBackground: false
         renderBackground: false
@@ -683,11 +701,13 @@ Rectangle {
         }
     }
 
-    // Layer 4: Stationary Timers Overlay (above slide images & transitions so timers remain visible)
+    // Layer 4: Stationary Timers Overlay (culled completely when blank or layout has 0 timers)
     SlidePreview {
         id: stationaryTimers
+        objectName: "stationaryTimers"
         anchors.fill: parent
         z: 4
+        visible: !root.isBlankOutput && Boolean(root.layoutProps && root.layoutProps.timers && root.layoutProps.timers.length > 0)
         layoutName: root.layoutName
         sharedLayoutProps: root.layoutProps
         slideText: ""

@@ -29,6 +29,7 @@ public:
     ~ChromecastDisplayOutput() override;
 
     QString screenName() const { return m_config.name; }
+    bool hasLayout() const { return m_lastLayout.isValid(); }
     QString currentLayoutName() const { return m_lastLayout.layoutName; }
     bool hasSlideImageWidget() const { return m_lastLayout.hasSlideImageWidget; }
     bool isRunning() const { return m_running; }

@@ -124,6 +124,7 @@ private:
     int calculateSlideOffsetForArrangementIndex(int arrIndex) const;
     void updateArrangementIndices(int startingArrIndex);
     void emitSelectedSlideChanged();
+    void ensureCardLayoutCache() const;
     
     SlideDeck* m_deck;
     QPointer<class Arrangement> m_activeArr;
@@ -137,4 +138,9 @@ private:
     ScreenModel* m_screenModel = nullptr;
     QMap<QString, QString> m_displayLayouts;
     QString m_slideCardLayout;
+    mutable bool m_cardLayoutCacheValid = false;
+    mutable quint64 m_cachedCardLayoutGen = 0;
+    mutable QString m_cachedCardLayoutText;
+    mutable QString m_cachedCardLayoutMixed;
+    mutable QString m_cachedCardLayoutPureImage;
 };

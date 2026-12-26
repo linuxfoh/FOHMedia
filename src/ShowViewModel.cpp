@@ -1045,9 +1045,18 @@ QMap<QString, QString> ShowViewModel::activeDeckDisplayLayouts() const {
     int deckIdx = -1;
     Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
     if (!s || deckIdx < 0) {
-        return Show::defaultDisplayLayoutsForDeck(nullptr);
+        return {};
     }
     return s->deckDisplayLayouts(deckIdx);
+}
+
+QString ShowViewModel::activeDeckLayoutForScreen(const QString& screenName) const {
+    int deckIdx = -1;
+    Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
+    if (!s || deckIdx < 0) {
+        return {};
+    }
+    return s->deckLayoutForScreen(deckIdx, screenName);
 }
 
 QVariantList ShowViewModel::activeScreenLayoutMappings() const {
@@ -1084,7 +1093,7 @@ QString ShowViewModel::activeAudienceLayout() const {
     int deckIdx = -1;
     Show* s = showAtFlatIndex(m_activeIndex, &deckIdx);
     if (!s || deckIdx < 0) {
-        return QStringLiteral("Default");
+        return {};
     }
     const QString aud = s->deckLayoutForScreen(deckIdx, QStringLiteral("Audience"));
     return aud.isEmpty() ? QStringLiteral("Default") : aud;
@@ -1097,6 +1106,11 @@ QString ShowViewModel::activeSlideCardLayout() const {
         return {};
     }
     return s->deckSlideCardLayout(deckIdx);
+}
+
+bool ShowViewModel::hasEffectiveSlideCardLayout() const {
+    const QString card = activeSlideCardLayout();
+    return !card.isEmpty() && m_availableSlideCardLayouts.contains(card);
 }
 
 bool ShowViewModel::activeAudienceSuppressesText() const {

@@ -309,7 +309,20 @@ void Show::setDeckDisplayLayouts(int index, const QMap<QString, QString>& layout
 }
 
 QString Show::deckLayoutForScreen(int index, const QString& screenName) const {
-    const QMap<QString, QString> map = deckDisplayLayouts(index);
+    if (index >= 0 && index < m_deckDisplayLayouts.size()) {
+        const QMap<QString, QString>& map = m_deckDisplayLayouts.at(index);
+        auto it = map.constFind(screenName);
+        if (it != map.constEnd()) {
+            return it.value();
+        }
+        for (auto cit = map.constBegin(); cit != map.constEnd(); ++cit) {
+            if (cit.key().compare(screenName, Qt::CaseInsensitive) == 0) {
+                return cit.value();
+            }
+        }
+        return {};
+    }
+    const QMap<QString, QString> map = defaultDisplayLayoutsForDeck(deckAt(index));
     auto it = map.constFind(screenName);
     if (it != map.constEnd()) {
         return it.value();

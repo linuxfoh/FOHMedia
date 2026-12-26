@@ -32,14 +32,39 @@ QString DisplayEngine::transitionType() const {
     return m_transitionType;
 }
 
+bool DisplayEngine::hasAssociatedLayouts() const {
+    if (m_showViewModel) {
+        return m_showViewModel->hasShow() && m_showViewModel->activeDeck() != nullptr;
+    }
+    return !m_deck.isEmpty();
+}
+
 QString DisplayEngine::currentLayoutName() const {
-    if (m_deck.isEmpty() || m_currentSlideIndex >= m_deck.size()) return "Default";
+    if (!hasAssociatedLayouts()) return QString();
+    if (m_deck.isEmpty() || m_currentSlideIndex >= m_deck.size()) {
+        if (m_showViewModel) {
+            QString layout = m_showViewModel->activeDeckLayoutForScreen(QStringLiteral("Audience"));
+            if (layout.isEmpty()) layout = QStringLiteral("Default");
+            if (layout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) layout.chop(5);
+            return layout;
+        }
+        return QString();
+    }
     QString layout = m_deck[m_currentSlideIndex].layouts.value("Audience", "Default.fohl");
     return layout.isEmpty() ? "Default" : layout.replace(".fohl", "");
 }
 
 QString DisplayEngine::currentStageLayoutName() const {
-    if (m_deck.isEmpty() || m_currentSlideIndex >= m_deck.size()) return "StageDefault";
+    if (!hasAssociatedLayouts()) return QString();
+    if (m_deck.isEmpty() || m_currentSlideIndex >= m_deck.size()) {
+        if (m_showViewModel) {
+            QString layout = m_showViewModel->activeDeckLayoutForScreen(QStringLiteral("Stage"));
+            if (layout.isEmpty()) layout = QStringLiteral("StageDefault");
+            if (layout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) layout.chop(5);
+            return layout;
+        }
+        return QString();
+    }
     QString layout = m_deck[m_currentSlideIndex].layouts.value("Stage", "StageDefault.fohl");
     return layout.isEmpty() ? "StageDefault" : layout.replace(".fohl", "");
 }
@@ -64,12 +89,18 @@ QString DisplayEngine::normalizeScreenKey(const QString& screenName) {
 }
 
 QString DisplayEngine::resolveLayoutForScreen(const QString& screenName, const SlideData& slide) const {
+    if (!hasAssociatedLayouts()) {
+        return QString();
+    }
     QString layoutFile = slide.layouts.value(screenName);
+    if (layoutFile.isEmpty() && slide.layouts.isEmpty() && m_showViewModel) {
+        layoutFile = m_showViewModel->activeDeckLayoutForScreen(screenName);
+    }
     if (layoutFile.isEmpty()) {
         const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
         layoutFile = resolveDefaultLayoutFile(screenName, isStage);
     }
-    if (layoutFile.endsWith(QLatin1String(".fohl"))) {
+    if (layoutFile.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
         layoutFile.chop(5);
     }
     return layoutFile;
@@ -122,7 +153,50 @@ void DisplayEngine::setTimerManager(TimerManager* timerManager) {
 }
 
 void DisplayEngine::setShowViewModel(ShowViewModel* showViewModel) {
+    if (m_showViewModel == showViewModel) return;
+    for (const auto& conn : std::as_const(m_showViewModelConns)) {
+        disconnect(conn);
+    }
+    m_showViewModelConns.clear();
     m_showViewModel = showViewModel;
+    m_lastHadAssociatedLayouts = hasAssociatedLayouts();
+    m_lastEmptyDeckDisplayLayouts = (m_lastHadAssociatedLayouts && m_deck.isEmpty() && m_showViewModel)
+        ? m_showViewModel->activeDeckDisplayLayouts()
+        : QMap<QString, QString>();
+    if (m_showViewModel) {
+        auto syncAssociationBoundary = [this]() {
+            const bool hasAssoc = hasAssociatedLayouts();
+            if (hasAssoc == m_lastHadAssociatedLayouts) {
+                return; // Normal deck switch or empty-to-empty: handled by setSlidesContent with zero extra signals
+            }
+            m_lastHadAssociatedLayouts = hasAssoc;
+            m_lastEmptyDeckDisplayLayouts = (hasAssoc && m_deck.isEmpty() && m_showViewModel)
+                ? m_showViewModel->activeDeckDisplayLayouts()
+                : QMap<QString, QString>();
+            if (!hasAssoc || m_deck.isEmpty()) {
+                updateQmlContext(!hasAssoc);
+                emit currentSlideChanged();
+            }
+        };
+        m_showViewModelConns.append(connect(m_showViewModel.data(), &ShowViewModel::showsChanged,
+                                            this, syncAssociationBoundary));
+        m_showViewModelConns.append(connect(m_showViewModel.data(), &ShowViewModel::activeDeckChanged,
+                                            this, [syncAssociationBoundary](SlideDeck*) { syncAssociationBoundary(); }));
+        m_showViewModelConns.append(connect(m_showViewModel.data(), &ShowViewModel::activeScreenLayoutMappingsChanged,
+                                            this, [this]() {
+                                                // Only act when an active 0-slide deck's screen layouts changed (ignores slide_card_layout edits)
+                                                if (!hasAssociatedLayouts() || !m_deck.isEmpty() || !m_showViewModel) {
+                                                    return;
+                                                }
+                                                const QMap<QString, QString> curMap = m_showViewModel->activeDeckDisplayLayouts();
+                                                if (curMap == m_lastEmptyDeckDisplayLayouts) {
+                                                    return;
+                                                }
+                                                m_lastEmptyDeckDisplayLayouts = curMap;
+                                                updateQmlContext(false);
+                                                emit currentSlideChanged();
+                                            }));
+    }
 }
 
 void DisplayEngine::setSettingsManager(SettingsManager* settingsManager) {
@@ -781,21 +855,31 @@ void DisplayEngine::setSlidesContent(const QList<SlideData>& slides)
 {
     m_deck = slides;
     m_currentSlideIndex = 0;
+    const bool hasAssoc = hasAssociatedLayouts();
+    m_lastHadAssociatedLayouts = hasAssoc;
+    m_lastEmptyDeckDisplayLayouts = (hasAssoc && m_deck.isEmpty() && m_showViewModel)
+        ? m_showViewModel->activeDeckDisplayLayouts()
+        : QMap<QString, QString>();
     resetUnlockedScreenClears();
     rebuildMinimapTypes();
-    updateQmlContext();
+    updateQmlContext(!hasAssoc);
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
 }
 
 void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newSlideIndex)
 {
+    const bool hasAssoc = hasAssociatedLayouts();
+    m_lastHadAssociatedLayouts = hasAssoc;
     if (slides.isEmpty()) {
         m_deck = slides;
         m_currentSlideIndex = 0;
+        m_lastEmptyDeckDisplayLayouts = (hasAssoc && m_showViewModel)
+            ? m_showViewModel->activeDeckDisplayLayouts()
+            : QMap<QString, QString>();
         resetUnlockedScreenClears();
         rebuildMinimapTypes();
-        updateQmlContext();
+        updateQmlContext(!hasAssoc);
         emit slideIndexChanged(m_currentSlideIndex);
         emit currentSlideChanged();
         return;
@@ -1050,12 +1134,18 @@ void DisplayEngine::pushChromecastState() {
 }
 
 QString DisplayEngine::resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const {
+    if (!hasAssociatedLayouts()) {
+        return QString();
+    }
     QString layoutFile = currentSlide.layouts.value(screenName);
+    if (layoutFile.isEmpty() && currentSlide.layouts.isEmpty() && m_showViewModel) {
+        layoutFile = m_showViewModel->activeDeckLayoutForScreen(screenName);
+    }
     if (layoutFile.isEmpty()) {
         const bool defaultToStage = (screenName.compare(QLatin1String("Audience"), Qt::CaseInsensitive) != 0);
         layoutFile = resolveDefaultLayoutFile(screenName, defaultToStage);
     }
-    if (layoutFile.endsWith(QLatin1String(".fohl"))) {
+    if (layoutFile.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
         layoutFile.chop(5);
     }
     return layoutFile;
@@ -1152,7 +1242,7 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
         const QString key = layoutName.toLower();
         auto it = builtLayouts.find(key);
         if (it == builtLayouts.end()) {
-            const bool isDisabled = (key == QLatin1String("disabled"));
+            const bool isDisabled = key.isEmpty() || (key == QLatin1String("disabled"));
             it = builtLayouts.insert(key, StageProtocol::buildLayoutPayload(loadSlideLayout(layoutName), layoutName, isDisabled));
         }
         return it.value();
@@ -1183,7 +1273,7 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
         if (isScreenLocked(item.screenName)) continue; // Frozen: keep current layout & slide untouched
 
         const QString targetLayout = resolveLayoutForChromecastScreen(item.screenName, currentSlide);
-        if (forceLayoutRefresh || item.chromecastOutput->currentLayoutName() != targetLayout) {
+        if (forceLayoutRefresh || !item.chromecastOutput->hasLayout() || item.chromecastOutput->currentLayoutName() != targetLayout) {
             item.chromecastOutput->updateLayout(getOrBuildLayout(targetLayout));
         }
         const auto ctrlIt = m_screenControls.constFind(normalizeScreenKey(item.screenName));
@@ -1405,7 +1495,7 @@ void DisplayEngine::start() {
             if (cfg.hardwareDisplayIndex == -2 || cfg.disabled || cfg.presentationDisabled) continue; // Disabled screen
 
             if (cfg.servesWebViewers()) {
-                m_activeWebScreens.insert(cfg.name, QString());
+                m_activeWebScreens.insert(cfg.name, QStringLiteral("\x01__uninit__"));
                 if (m_webStageServer && !m_webStageServer->isListening()) {
                     const int webPort = m_settingsManager ? m_settingsManager->webDisplayPort() : WebStageServer::kDefaultPort;
                     m_webStageServer->start(webPort);
@@ -1546,7 +1636,7 @@ void DisplayEngine::reconcileActiveOutputs() {
                 }
             }
             if (!exists) {
-                m_activeWebScreens.insert(cfg.name, QString());
+                m_activeWebScreens.insert(cfg.name, QStringLiteral("\x01__uninit__"));
                 if (m_webStageServer && !m_webStageServer->isListening()) {
                     const int webPort = m_settingsManager ? m_settingsManager->webDisplayPort() : WebStageServer::kDefaultPort;
                     m_webStageServer->start(webPort);
@@ -1667,7 +1757,8 @@ void DisplayEngine::reconcileActiveOutputs() {
                     if (item.virtualOutput) item.virtualOutput->renderNextFrame();
                 }
                 if (item.chromecastOutput) {
-                    const bool isDis = (ctrlIt->frozenLayoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+                    const bool isDis = ctrlIt->frozenLayoutName.isEmpty() ||
+                                       (ctrlIt->frozenLayoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
                     item.chromecastOutput->updateLayout(StageProtocol::buildLayoutPayload(loadSlideLayout(ctrlIt->frozenLayoutName), ctrlIt->frozenLayoutName, isDis));
                     const QJsonObject screenObj = buildChromecastStateJsonForScreen(item.screenName, buildChromecastStateJson());
                     item.chromecastOutput->updateState(StageProtocol::serializeCompactJson(screenObj), screenObj.value(QStringLiteral("foregroundImage")).toString());
@@ -1676,7 +1767,8 @@ void DisplayEngine::reconcileActiveOutputs() {
             if (m_webStageServer) {
                 for (auto it = m_activeWebScreens.begin(); it != m_activeWebScreens.end(); ++it) {
                     if (normalizeScreenKey(it.key()) != normalizeScreenKey(addedName)) continue;
-                    const bool isDis = (ctrlIt->frozenLayoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+                    const bool isDis = ctrlIt->frozenLayoutName.isEmpty() ||
+                                       (ctrlIt->frozenLayoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
                     m_webStageServer->updateScreenLayout(it.key(), StageProtocol::buildLayoutPayload(loadSlideLayout(ctrlIt->frozenLayoutName), ctrlIt->frozenLayoutName, isDis));
                     it.value() = ctrlIt->frozenLayoutName;
                     const QJsonObject screenObj = buildChromecastStateJsonForScreen(it.key(), buildChromecastStateJson());
@@ -1732,8 +1824,9 @@ void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
 
         if (item.chromecastOutput) {
             const QString targetLayout = resolveLayoutForChromecastScreen(item.screenName, currentSlide);
-            if (item.chromecastOutput->currentLayoutName() != targetLayout) {
-                const bool isDisabled = (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+            if (!item.chromecastOutput->hasLayout() || item.chromecastOutput->currentLayoutName() != targetLayout) {
+                const bool isDisabled = targetLayout.isEmpty() ||
+                                        (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
                 item.chromecastOutput->updateLayout(StageProtocol::buildLayoutPayload(loadSlideLayout(targetLayout), targetLayout, isDisabled));
             }
             const QJsonObject baseStateObj = buildChromecastStateJson();
@@ -1748,7 +1841,8 @@ void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
             if (normalizeScreenKey(it.key()) != targetKey) continue;
             const QString targetLayout = resolveLayoutForChromecastScreen(it.key(), currentSlide);
             if (it.value() != targetLayout) {
-                const bool isDisabled = (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
+                const bool isDisabled = targetLayout.isEmpty() ||
+                                        (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
                 m_webStageServer->updateScreenLayout(it.key(), StageProtocol::buildLayoutPayload(loadSlideLayout(targetLayout), targetLayout, isDisabled));
                 it.value() = targetLayout;
             }
@@ -1787,13 +1881,7 @@ void DisplayEngine::applyAudienceUpdate() {
         if (isStage) continue; // Stage is updated immediately in updateQmlContext
         if (isScreenLocked(sName)) continue; // Frozen display ignores updates
 
-        QString layoutFile = currentSlide.layouts.value(sName);
-        if (layoutFile.isEmpty()) {
-            layoutFile = resolveDefaultLayoutFile(sName, false);
-        }
-        QString layout = layoutFile;
-        if (layout.endsWith(".fohl")) layout.chop(5);
-
+        const QString layout = resolveLayoutForScreen(sName, currentSlide);
         QString slideText = currentSlide.lines.join("\n");
 
         root->setProperty("layoutName", layout);
@@ -1848,12 +1936,7 @@ void DisplayEngine::updateQmlContext(bool immediate) {
         bool isStage = (sName.compare("Stage", Qt::CaseInsensitive) == 0);
 
         if (isStage || immediate || m_audienceDelayMs <= 0) {
-            QString layoutFile = currentSlide.layouts.value(sName);
-            if (layoutFile.isEmpty()) {
-                layoutFile = resolveDefaultLayoutFile(sName, isStage);
-            }
-            QString layout = layoutFile;
-            if (layout.endsWith(".fohl")) layout.chop(5);
+            const QString layout = resolveLayoutForScreen(sName, currentSlide);
 
             // Stage and non-delayed updates apply immediately (0 ms latency)
             root->setProperty("layoutName", layout);
@@ -1895,9 +1978,7 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             bool wantClearBg = isScreenBackgroundCleared(item.screenName);
             QString newText = wantClearFg ? QString() : currentSlide.lines.join("\n");
             QString newFgMedia = wantClearFg ? QString() : currentSlide.foregroundImage;
-            QString layoutFile = currentSlide.layouts.value(item.screenName);
-            if (layoutFile.isEmpty()) layoutFile = resolveDefaultLayoutFile(item.screenName, false);
-            if (layoutFile.endsWith(".fohl")) layoutFile.chop(5);
+            const QString layoutFile = resolveLayoutForScreen(item.screenName, currentSlide);
             if (curText != newText || curLayout != layoutFile ||
                 curBgMedia != bgMedia || curFgMedia != newFgMedia ||
                 curClearFg != wantClearFg || curClearBg != wantClearBg) {

@@ -54,6 +54,7 @@ void SlideDeckViewModel::setDeck(SlideDeck* deck) {
     }
     
     m_deck = deck;
+    m_cardLayoutCacheValid = false;
     emit deckChanged();
     
     if (m_deck) {
@@ -392,6 +393,7 @@ void SlideDeckViewModel::buildActiveSlides() {
     }
 
     beginResetModel();
+    m_cardLayoutCacheValid = false;
     clearRenderedSlides();
     
     if (!m_deck) {
@@ -630,6 +632,7 @@ void SlideDeckViewModel::flushSlidesToComponents(int lastEditedSlideIndex) {
         comps[compName] = instances[useIdx].slides;
     }
     m_isFlushing = true;
+    m_cardLayoutCacheValid = false;
     m_deck->setComponents(comps);
     m_isFlushing = false;
 }
@@ -919,6 +922,7 @@ void SlideDeckViewModel::setDisplayLayouts(const QMap<QString, QString>& layouts
         return;
     }
     m_displayLayouts = std::move(normalized);
+    m_cardLayoutCacheValid = false;
     if (!m_slides.isEmpty()) {
         emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0),
                          {LayoutsRole, CardLayoutRole});
@@ -942,6 +946,7 @@ void SlideDeckViewModel::setSlideCardLayout(const QString& layoutName, bool emit
         return;
     }
     m_slideCardLayout = std::move(clean);
+    m_cardLayoutCacheValid = false;
     if (emitUpdate && !m_slides.isEmpty()) {
         emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0),
                          {CardLayoutRole});
@@ -949,6 +954,7 @@ void SlideDeckViewModel::setSlideCardLayout(const QString& layoutName, bool emit
 }
 
 void SlideDeckViewModel::refreshCardLayouts() {
+    m_cardLayoutCacheValid = false;
     if (!m_slides.isEmpty()) {
         emit dataChanged(index(0, 0), index(static_cast<int>(m_slides.size()) - 1, 0), {CardLayoutRole});
     }
@@ -1053,6 +1059,7 @@ void SlideDeckViewModel::setScreenModel(ScreenModel* model) {
         disconnect(m_screenModel, nullptr, this, nullptr);
     }
     m_screenModel = model;
+    m_cardLayoutCacheValid = false;
     if (m_screenModel) {
         connect(m_screenModel, &ScreenModel::rowsInserted, this, &SlideDeckViewModel::refreshCardLayouts);
         connect(m_screenModel, &ScreenModel::rowsRemoved, this, &SlideDeckViewModel::refreshCardLayouts);
@@ -1069,8 +1076,13 @@ void SlideDeckViewModel::setScreenModel(ScreenModel* model) {
     }
 }
 
-QString SlideDeckViewModel::getCardLayout(int index) const {
-    if (index < 0 || index >= m_slides.size()) return QStringLiteral("Default");
+void SlideDeckViewModel::ensureCardLayoutCache() const {
+    const quint64 curGen = Library::layoutCacheGeneration();
+    if (m_cardLayoutCacheValid && m_cachedCardLayoutGen == curGen) {
+        return;
+    }
+    m_cachedCardLayoutGen = curGen;
+    m_cardLayoutCacheValid = true;
 
     // 0. If an explicit Slide Card layout is configured for this deck in the Show, honor it when present on disk
     if (!m_slideCardLayout.isEmpty()) {
@@ -1082,36 +1094,15 @@ QString SlideDeckViewModel::getCardLayout(int index) const {
             explicitLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) != 0 &&
             explicitLayout.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) != 0 &&
             !Library::getLayoutProperties(explicitLayout).isEmpty()) {
-            return explicitLayout;
+            m_cachedCardLayoutText = explicitLayout;
+            m_cachedCardLayoutMixed = explicitLayout;
+            m_cachedCardLayoutPureImage = explicitLayout;
+            return;
         }
     }
 
-    const Slide* slide = m_slides[index];
     const QMap<QString, QString> layouts = effectiveDisplayLayouts();
 
-    auto isUsableCardLayout = [&](QString candidate) -> bool {
-        if (candidate.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
-            candidate.chop(5);
-        }
-        if (candidate.isEmpty() ||
-            candidate.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
-            candidate.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
-            return false;
-        }
-        const QVariantMap props = Library::getLayoutProperties(candidate);
-        if (props.isEmpty()) {
-            return false;
-        }
-        const bool hasMain = props.value(QStringLiteral("hasMainText"), true).toBool();
-        const bool hasImgBox = props.value(QStringLiteral("hasSlideImage"), false).toBool();
-        const bool slideIsPureImage = slide && !slide->foregroundImage().isEmpty() && slide->plainText().trimmed().isEmpty();
-        if (slideIsPureImage) {
-            return hasImgBox || hasMain;
-        }
-        return hasMain;
-    };
-
-    // Check if Audience screen is disabled in ScreenModel
     bool audienceDisabled = false;
     if (m_screenModel) {
         for (const auto& s : m_screenModel->screens()) {
@@ -1124,47 +1115,86 @@ QString SlideDeckViewModel::getCardLayout(int index) const {
         }
     }
 
-    // 1. Check "Audience" screen layout first (if Audience is not disabled and shows slide content)
-    if (!audienceDisabled) {
-        QString audLayout = layouts.value(QStringLiteral("Audience"));
-        if (audLayout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) audLayout.chop(5);
-        if (isUsableCardLayout(audLayout)) {
-            return audLayout;
-        }
-    }
-
-    // 2. Check other non-Stage screens that are enabled and show slide content
-    for (auto it = layouts.constBegin(); it != layouts.constEnd(); ++it) {
-        if (it.key().compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0 ||
-            it.key().compare(QLatin1String("Audience"), Qt::CaseInsensitive) == 0) {
-            continue;
-        }
-        if (m_screenModel) {
-            bool isScDisabled = false;
-            for (const auto& s : m_screenModel->screens()) {
-                if (s.name.compare(it.key(), Qt::CaseInsensitive) == 0) {
-                    if (s.disabled || s.hardwareDisplayIndex == -2) {
-                        isScDisabled = true;
-                    }
-                    break;
-                }
+    auto resolveForKind = [&](bool hasFgImage, bool slideIsPureImage) -> QString {
+        auto isUsableCardLayout = [&](QString candidate) -> bool {
+            if (candidate.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+                candidate.chop(5);
             }
-            if (isScDisabled) continue;
+            if (candidate.isEmpty() ||
+                candidate.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
+                candidate.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+                return false;
+            }
+            const QVariantMap props = Library::getLayoutProperties(candidate);
+            if (props.isEmpty()) {
+                return false;
+            }
+            const bool hasMain = props.value(QStringLiteral("hasMainText"), true).toBool();
+            const bool hasImgBox = props.value(QStringLiteral("hasSlideImage"), false).toBool();
+            if (slideIsPureImage) {
+                return hasImgBox || hasMain;
+            }
+            return hasMain;
+        };
+
+        // 1. Check "Audience" screen layout first (if Audience is not disabled and shows slide content)
+        if (!audienceDisabled) {
+            QString audLayout = layouts.value(QStringLiteral("Audience"));
+            if (audLayout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) audLayout.chop(5);
+            if (isUsableCardLayout(audLayout)) {
+                return audLayout;
+            }
         }
 
-        QString l = it.value();
-        if (l.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) l.chop(5);
-        if (isUsableCardLayout(l)) {
-            return l;
-        }
-    }
+        // 2. Check other non-Stage screens that are enabled and show slide content
+        for (auto it = layouts.constBegin(); it != layouts.constEnd(); ++it) {
+            if (it.key().compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0 ||
+                it.key().compare(QLatin1String("Audience"), Qt::CaseInsensitive) == 0) {
+                continue;
+            }
+            if (m_screenModel) {
+                bool isScDisabled = false;
+                for (const auto& s : m_screenModel->screens()) {
+                    if (s.name.compare(it.key(), Qt::CaseInsensitive) == 0) {
+                        if (s.disabled || s.hardwareDisplayIndex == -2) {
+                            isScDisabled = true;
+                        }
+                        break;
+                    }
+                }
+                if (isScDisabled) continue;
+            }
 
-    // 3. Fallback to clean content layout ("ImageDefault" for pure image slides if available, otherwise "Default")
-    if (slide && !slide->foregroundImage().isEmpty() &&
-        !Library::getLayoutProperties(QStringLiteral("ImageDefault")).isEmpty()) {
-        return QStringLiteral("ImageDefault");
+            QString l = it.value();
+            if (l.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) l.chop(5);
+            if (isUsableCardLayout(l)) {
+                return l;
+            }
+        }
+
+        // 3. Fallback to clean content layout ("ImageDefault" for image slides if available, otherwise "Default")
+        if (hasFgImage && !Library::getLayoutProperties(QStringLiteral("ImageDefault")).isEmpty()) {
+            return QStringLiteral("ImageDefault");
+        }
+        return QStringLiteral("Default");
+    };
+
+    m_cachedCardLayoutText = resolveForKind(false, false);
+    m_cachedCardLayoutMixed = resolveForKind(true, false);
+    m_cachedCardLayoutPureImage = resolveForKind(true, true);
+}
+
+QString SlideDeckViewModel::getCardLayout(int index) const {
+    if (index < 0 || index >= m_slides.size()) return QStringLiteral("Default");
+    ensureCardLayoutCache();
+    const Slide* slide = m_slides[index];
+    if (!slide || slide->foregroundImage().isEmpty()) {
+        return m_cachedCardLayoutText;
     }
-    return QStringLiteral("Default");
+    if (slide->plainText().trimmed().isEmpty()) {
+        return m_cachedCardLayoutPureImage;
+    }
+    return m_cachedCardLayoutMixed;
 }
 
 void SlideDeckViewModel::setLayoutForScreen(int /*index*/, const QString& screenName, const QString& layoutFile) {

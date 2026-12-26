@@ -33,6 +33,7 @@ namespace Library {
     QStringList listLayoutFiles();
     QVariantMap getLayoutProperties(const QString& layoutName);
     void invalidateLayoutCache(const QString& layoutName = QString());
+    quint64 layoutCacheGeneration();
     QString ensureDefaultImageLayout();
 
     void ensureDirectories();

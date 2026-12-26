@@ -31,7 +31,7 @@ Rectangle {
     property int textRenderQuality: Text.DefaultRenderTypeQuality
     property var sharedLayoutProps: null
 
-    property bool _isDisabled: root.layoutName === "Disabled"
+    property bool _isDisabled: root.layoutName === "Disabled" || root.layoutName === ""
     readonly property real dpr: (Screen.devicePixelRatio > 0) ? Screen.devicePixelRatio : 1.0
 
     function quantizeDecodeW(px, maxDim) {
@@ -59,8 +59,12 @@ Rectangle {
          (slideImageBox.activeImage.status === Image.Ready || slideImageBox.activeImage.status === Image.Error))
 
     // Reactive revision counter so layoutSaved refreshes layoutProps WITHOUT breaking the layoutName binding
+    readonly property var _emptyLayoutProps: ({})
     property int layoutRevision: 0
     property var layoutProps: {
+        if (root._isDisabled) {
+            return root._emptyLayoutProps;
+        }
         if (root.sharedLayoutProps !== null) {
             return root.sharedLayoutProps;
         }
@@ -70,7 +74,7 @@ Rectangle {
     
     Connections {
         target: AppContext.layoutEditorModel
-        enabled: root.sharedLayoutProps === null
+        enabled: !root._isDisabled && root.sharedLayoutProps === null
         function onLayoutSaved(savedLayoutName) {
             let normSaved = (savedLayoutName || "").replace(/\.fohl$/i, "").toLowerCase();
             let normCur = (root.layoutName || "").replace(/\.fohl$/i, "").toLowerCase();
