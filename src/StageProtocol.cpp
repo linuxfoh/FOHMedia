@@ -1,8 +1,11 @@
 #include "../inc/StageProtocol.h"
 
 #include <QBuffer>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
+#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
@@ -260,11 +263,15 @@ bool imageHasEffectiveTransparency(const QImage& src) {
 
 QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
                                           const QString& filePath,
-                                          int maxDim) {
+                                          int maxDim,
+                                          int jpegQuality,
+                                          bool forceLosslessPng) {
     QList<QByteArray> out;
     if (mediaId.isEmpty() || filePath.isEmpty()) {
         return out;
     }
+
+    const int clampedQuality = std::clamp(jpegQuality, 50, 100);
 
     QImageReader reader(filePath);
     reader.setAutoTransform(true);
@@ -272,47 +279,87 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
         return out;
     }
 
+    const QByteArray srcFormat = reader.format().toLower();
     const QSize rawSize = reader.size();
-    if (maxDim > 0 && rawSize.isValid()) {
-        const bool rot90 = (reader.transformation() & QImageIOHandler::TransformationRotate90) != 0;
-        const QSize displayOrig = rot90 ? rawSize.transposed() : rawSize;
-        if (displayOrig.width() > maxDim || displayOrig.height() > maxDim) {
-            const QSize scaled = displayOrig.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
-            reader.setScaledSize(rot90 ? scaled.transposed() : scaled);
+    const bool noExifTransform = (reader.transformation() == QImageIOHandler::TransformationNone);
+    const bool fitsWithinMaxDim = (maxDim <= 0) ||
+                                  (rawSize.isValid() && rawSize.width() <= maxDim && rawSize.height() <= maxDim);
+
+    QByteArray encoded;
+    QString mimeType;
+
+    // Zero-generation-loss passthrough: when the source file already fits within maxDim, needs no
+    // EXIF orientation rotation, and matches the target container at high quality (>= 95% JPEG or lossless PNG),
+    // stream the original file bytes untouched to avoid second-generation DCT re-compression artifacts.
+    if (noExifTransform && fitsWithinMaxDim) {
+        const QFileInfo fi(filePath);
+        const qint64 fileBytes = fi.size();
+        if (!forceLosslessPng && clampedQuality >= 95 &&
+            (srcFormat == "jpeg" || srcFormat == "jpg") &&
+            fileBytes > 0 && fileBytes <= 16LL * 1024 * 1024) {
+            QFile rawFile(filePath);
+            if (rawFile.open(QIODevice::ReadOnly)) {
+                encoded = rawFile.readAll();
+                if (!encoded.isEmpty()) {
+                    mimeType = QStringLiteral("image/jpeg");
+                }
+            }
+        } else if (forceLosslessPng && srcFormat == "png" &&
+                   fileBytes > 0 && fileBytes <= 24LL * 1024 * 1024) {
+            QFile rawFile(filePath);
+            if (rawFile.open(QIODevice::ReadOnly)) {
+                encoded = rawFile.readAll();
+                if (!encoded.isEmpty()) {
+                    mimeType = QStringLiteral("image/png");
+                }
+            }
         }
     }
 
-    QImage img = reader.read();
-    if (img.isNull()) {
-        return out;
+    if (encoded.isEmpty()) {
+        if (maxDim > 0 && rawSize.isValid()) {
+            const bool rot90 = (reader.transformation() & QImageIOHandler::TransformationRotate90) != 0;
+            const QSize displayOrig = rot90 ? rawSize.transposed() : rawSize;
+            if (displayOrig.width() > maxDim || displayOrig.height() > maxDim) {
+                const QSize scaled = displayOrig.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
+                reader.setScaledSize(rot90 ? scaled.transposed() : scaled);
+            }
+        }
+
+        QImage img = reader.read();
+        if (img.isNull()) {
+            return out;
+        }
+
+        if (maxDim > 0 && (img.width() > maxDim || img.height() > maxDim)) {
+            img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+
+        // Use PNG when lossless mode is requested or when the image actually contains translucent pixels
+        const bool usePng = forceLosslessPng || imageHasEffectiveTransparency(img);
+        QBuffer buffer(&encoded);
+        buffer.open(QIODevice::WriteOnly);
+        bool saved = false;
+        if (usePng) {
+            QImageWriter writer(&buffer, "png");
+            saved = writer.write(img);
+            mimeType = QStringLiteral("image/png");
+        } else {
+            QImageWriter writer(&buffer, "jpeg");
+            writer.setQuality(clampedQuality);
+            writer.setOptimizedWrite(true);
+            saved = writer.write(img);
+            mimeType = QStringLiteral("image/jpeg");
+        }
+        buffer.close();
+
+        if (!saved || encoded.isEmpty()) {
+            return out;
+        }
     }
 
-    if (maxDim > 0 && (img.width() > maxDim || img.height() > maxDim)) {
-        img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
-
-    // Only pay PNG size/latency when the image actually contains translucent pixels
-    const bool hasAlpha = imageHasEffectiveTransparency(img);
-    QByteArray encoded;
-    QBuffer buffer(&encoded);
-    buffer.open(QIODevice::WriteOnly);
-    QString mimeType;
-    bool saved = false;
-    if (hasAlpha) {
-        saved = img.save(&buffer, "PNG");
-        mimeType = QStringLiteral("image/png");
-    } else {
-        saved = img.save(&buffer, "JPEG", 82);
-        mimeType = QStringLiteral("image/jpeg");
-    }
-    buffer.close();
-
-    if (!saved || encoded.isEmpty()) {
-        return out;
-    }
-
-    // Cast V2 max message payload is 64 KB; ~33 KB raw -> ~44 KB base64 + JSON envelope stays well under limit.
-    constexpr qsizetype kRawChunkBytes = 33 * 1024;
+    // Cast V2 max message payload is 64 KB; 42 KB raw -> 56 KB base64 + JSON envelope stays safely under limit.
+    constexpr qsizetype kRawChunkBytes = 42 * 1024;
     static_assert(kRawChunkBytes % 3 == 0, "Raw chunk size must be divisible by 3 to avoid mid-stream base64 padding");
     const int totalChunks = static_cast<int>((encoded.size() + kRawChunkBytes - 1) / kRawChunkBytes);
     out.reserve(totalChunks);

@@ -256,6 +256,7 @@ private:
     void rebuildMinimapTypes();
     QString resolveDefaultLayoutFile(const QString& screenName, bool defaultToStage) const;
     void updateCursorWatchTimerState();
+    void syncChromecastImageConfig();
     void updateChromecastOutputs(bool forceLayoutRefresh = false);
     QJsonObject buildChromecastStateJson() const;
     QString resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const;
@@ -298,5 +299,6 @@ private:
     bool m_lastHadAssociatedLayouts = false;
     QMap<QString, QString> m_lastEmptyDeckDisplayLayouts;
     QPointer<SettingsManager> m_settingsManager;
+    QList<QMetaObject::Connection> m_settingsManagerConns;
     std::function<QColor(const QString&, const QColor&)> m_componentColorResolver;
 };

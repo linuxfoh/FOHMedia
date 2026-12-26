@@ -35,6 +35,7 @@ public:
     int statusRevision() const { return m_statusRevision; }
 
     void setSettingsManager(SettingsManager* settings);
+    SettingsManager* settingsManager() const { return m_settingsManager; }
     void setScreenModel(ScreenModel* screenModel);
     ScreenModel* screenModel() const { return m_screenModel; }
 

@@ -200,7 +200,35 @@ void DisplayEngine::setShowViewModel(ShowViewModel* showViewModel) {
 }
 
 void DisplayEngine::setSettingsManager(SettingsManager* settingsManager) {
+    if (m_settingsManager == settingsManager) return;
+    for (const auto& conn : std::as_const(m_settingsManagerConns)) {
+        disconnect(conn);
+    }
+    m_settingsManagerConns.clear();
     m_settingsManager = settingsManager;
+    if (m_settingsManager) {
+        m_settingsManagerConns.append(connect(m_settingsManager.data(), &SettingsManager::chromecastMaxImageDimChanged,
+                                              this, &DisplayEngine::syncChromecastImageConfig));
+        m_settingsManagerConns.append(connect(m_settingsManager.data(), &SettingsManager::chromecastImageQualityChanged,
+                                              this, &DisplayEngine::syncChromecastImageConfig));
+        m_settingsManagerConns.append(connect(m_settingsManager.data(), &SettingsManager::chromecastLosslessImagesChanged,
+                                              this, &DisplayEngine::syncChromecastImageConfig));
+        m_settingsManagerConns.append(connect(m_settingsManager.data(), &SettingsManager::settingsLoaded,
+                                              this, &DisplayEngine::syncChromecastImageConfig));
+        syncChromecastImageConfig();
+    }
+}
+
+void DisplayEngine::syncChromecastImageConfig() {
+    if (!m_settingsManager) return;
+    const int maxDim = m_settingsManager->chromecastMaxImageDim();
+    const int qual = m_settingsManager->chromecastImageQuality();
+    const bool lossless = m_settingsManager->chromecastLosslessImages();
+    for (const auto& item : m_screenViews) {
+        if (item.chromecastOutput) {
+            item.chromecastOutput->setImageEncodingConfig(maxDim, qual, lossless);
+        }
+    }
 }
 
 QJsonObject DisplayEngine::buildShowProgressJson() const {
@@ -1524,6 +1552,11 @@ void DisplayEngine::start() {
                                            .arg(cfg.name));
                 } else {
                     auto ccOut = std::make_shared<ChromecastDisplayOutput>(cfg, appId, m_chromecastManager, this);
+                    if (m_settingsManager) {
+                        ccOut->setImageEncodingConfig(m_settingsManager->chromecastMaxImageDim(),
+                                                      m_settingsManager->chromecastImageQuality(),
+                                                      m_settingsManager->chromecastLosslessImages());
+                    }
                     connect(ccOut.get(), &ChromecastDisplayOutput::warningOccurred,
                             this, &DisplayEngine::errorOccurred);
                     if (ccOut->start()) {
@@ -1708,6 +1741,11 @@ void DisplayEngine::reconcileActiveOutputs() {
                                        .arg(cfg.name));
             } else {
                 auto ccOut = std::make_shared<ChromecastDisplayOutput>(cfg, appId, m_chromecastManager, this);
+                if (m_settingsManager) {
+                    ccOut->setImageEncodingConfig(m_settingsManager->chromecastMaxImageDim(),
+                                                  m_settingsManager->chromecastImageQuality(),
+                                                  m_settingsManager->chromecastLosslessImages());
+                }
                 connect(ccOut.get(), &ChromecastDisplayOutput::warningOccurred,
                         this, &DisplayEngine::errorOccurred);
                 if (ccOut->start()) {

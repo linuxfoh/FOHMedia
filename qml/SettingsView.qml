@@ -938,6 +938,226 @@ Item {
 
                                         Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
 
+                                        // Cast Image Resolution (720p .. 4K UHD)
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 10
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 2
+                                                    Label {
+                                                        text: "Cast Image Resolution"
+                                                        font.pixelSize: 12
+                                                        font.bold: true
+                                                        color: "#e2e4ec"
+                                                    }
+                                                    Label {
+                                                        text: "Maximum image dimension streamed over CastV2 (4K UHD preserves native 3840×2160 sharpness)."
+                                                        font.pixelSize: 11
+                                                        color: "#7e808c"
+                                                        wrapMode: Text.WordWrap
+                                                        Layout.fillWidth: true
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    radius: 4
+                                                    color: "#18181d"
+                                                    border.color: "#32323c"
+                                                    border.width: 1
+                                                    implicitHeight: 22
+                                                    implicitWidth: castResPillLbl.implicitWidth + 14
+                                                    Label {
+                                                        id: castResPillLbl
+                                                        anchors.centerIn: parent
+                                                        text: AppContext.settingsManager.chromecastMaxImageDim + " px"
+                                                        font.pixelSize: 11
+                                                        font.family: AppContext.fixedFontFamily
+                                                        color: "#f0f2f8"
+                                                    }
+                                                }
+                                            }
+
+                                            Flow {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+
+                                                Repeater {
+                                                    model: [
+                                                        { dim: 1280, label: "720p (1280px)" },
+                                                        { dim: 1920, label: "1080p (1920px)" },
+                                                        { dim: 2560, label: "1440p (2560px)" },
+                                                        { dim: 3840, label: "4K UHD (3840px)" }
+                                                    ]
+                                                    delegate: AbstractButton {
+                                                        id: castResChip
+                                                        padding: 0
+                                                        focusPolicy: Qt.NoFocus
+                                                        implicitHeight: 30
+                                                        implicitWidth: castResLbl.implicitWidth + 20
+                                                        readonly property bool active: AppContext.settingsManager.chromecastMaxImageDim === modelData.dim
+                                                        onClicked: AppContext.settingsManager.chromecastMaxImageDim = modelData.dim
+
+                                                        background: Rectangle {
+                                                            radius: 5
+                                                            color: castResChip.active
+                                                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                                   : (castResChip.hovered ? "#2c2c35" : "#18181d")
+                                                            border.color: castResChip.active ? palette.highlight : "#32323c"
+                                                            border.width: 1
+                                                            Behavior on color { ColorAnimation { duration: 100 } }
+                                                        }
+                                                        contentItem: Label {
+                                                            id: castResLbl
+                                                            text: modelData.label
+                                                            font.pixelSize: 12
+                                                            font.bold: castResChip.active
+                                                            color: castResChip.active ? "#ffffff" : "#b4b6c2"
+                                                            horizontalAlignment: Text.AlignHCenter
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
+                                        // Cast Image Quality & Lossless PNG Mode
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 10
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 2
+                                                    Label {
+                                                        text: "Cast Image Quality"
+                                                        font.pixelSize: 12
+                                                        font.bold: true
+                                                        color: "#e2e4ec"
+                                                    }
+                                                    Label {
+                                                        text: "95%+ streams unscaled source JPEGs untouched (zero generation loss); Lossless PNG eliminates 4:2:0 chroma subsampling."
+                                                        font.pixelSize: 11
+                                                        color: "#7e808c"
+                                                        wrapMode: Text.WordWrap
+                                                        Layout.fillWidth: true
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    radius: 4
+                                                    color: "#18181d"
+                                                    border.color: "#32323c"
+                                                    border.width: 1
+                                                    implicitHeight: 22
+                                                    implicitWidth: castQualPillLbl.implicitWidth + 14
+                                                    Label {
+                                                        id: castQualPillLbl
+                                                        anchors.centerIn: parent
+                                                        text: AppContext.settingsManager.chromecastLosslessImages
+                                                              ? "Lossless PNG"
+                                                              : ("JPEG " + AppContext.settingsManager.chromecastImageQuality + "%")
+                                                        font.pixelSize: 11
+                                                        font.family: AppContext.fixedFontFamily
+                                                        color: "#f0f2f8"
+                                                    }
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                Slider {
+                                                    id: castImageQualitySlider
+                                                    Layout.fillWidth: true
+                                                    focusPolicy: Qt.NoFocus
+                                                    enabled: !AppContext.settingsManager.chromecastLosslessImages
+                                                    opacity: enabled ? 1.0 : 0.45
+                                                    from: 50
+                                                    to: 100
+                                                    stepSize: 1
+                                                    onMoved: AppContext.settingsManager.chromecastImageQuality = Math.round(value)
+                                                }
+                                                Binding {
+                                                    target: castImageQualitySlider
+                                                    property: "value"
+                                                    value: AppContext.settingsManager.chromecastImageQuality
+                                                    when: !castImageQualitySlider.pressed
+                                                }
+
+                                                Repeater {
+                                                    model: [80, 90, 95, 100]
+                                                    delegate: AbstractButton {
+                                                        id: castQualPresetBtn
+                                                        padding: 0
+                                                        focusPolicy: Qt.NoFocus
+                                                        implicitHeight: 24
+                                                        implicitWidth: castQualPreLbl.implicitWidth + 12
+                                                        readonly property bool active: !AppContext.settingsManager.chromecastLosslessImages &&
+                                                                                       AppContext.settingsManager.chromecastImageQuality === modelData
+                                                        onClicked: {
+                                                            AppContext.settingsManager.chromecastLosslessImages = false
+                                                            AppContext.settingsManager.chromecastImageQuality = modelData
+                                                        }
+                                                        background: Rectangle {
+                                                            radius: 4
+                                                            color: castQualPresetBtn.active
+                                                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                                   : (castQualPresetBtn.hovered ? "#2c2c35" : "#18181d")
+                                                            border.color: castQualPresetBtn.active ? palette.highlight : "#30303a"
+                                                            border.width: 1
+                                                        }
+                                                        contentItem: Label {
+                                                            id: castQualPreLbl
+                                                            text: modelData + "%"
+                                                            font.pixelSize: 10
+                                                            font.family: AppContext.fixedFontFamily
+                                                            color: castQualPresetBtn.active ? "#ffffff" : "#9a9ca8"
+                                                            horizontalAlignment: Text.AlignHCenter
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+                                                    }
+                                                }
+
+                                                AbstractButton {
+                                                    id: castLosslessBtn
+                                                    padding: 0
+                                                    focusPolicy: Qt.NoFocus
+                                                    implicitHeight: 24
+                                                    implicitWidth: castLosslessLbl.implicitWidth + 14
+                                                    readonly property bool active: AppContext.settingsManager.chromecastLosslessImages
+                                                    onClicked: AppContext.settingsManager.chromecastLosslessImages = !AppContext.settingsManager.chromecastLosslessImages
+                                                    background: Rectangle {
+                                                        radius: 4
+                                                        color: castLosslessBtn.active
+                                                               ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                               : (castLosslessBtn.hovered ? "#2c2c35" : "#18181d")
+                                                        border.color: castLosslessBtn.active ? palette.highlight : "#30303a"
+                                                        border.width: 1
+                                                    }
+                                                    contentItem: Label {
+                                                        id: castLosslessLbl
+                                                        text: "Lossless PNG"
+                                                        font.pixelSize: 10
+                                                        font.bold: castLosslessBtn.active
+                                                        color: castLosslessBtn.active ? "#ffffff" : "#9a9ca8"
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        verticalAlignment: Text.AlignVCenter
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
                                         RowLayout {
                                             Layout.fillWidth: true
                                             spacing: 14

@@ -35,6 +35,7 @@ If your web server sets a strict `Content-Security-Policy` header, allow:
 ## Venue Setup Tips for Chromecast & Google TV Streamer (4K)
 
 - **Wired Ethernet:** Google TV Streamer (4K) includes a built-in Gigabit Ethernet port—use wired Ethernet whenever possible for zero Wi-Fi dropouts and ~1 ms LAN RTT clock sync.
+- **4K UHD Backgrounds & Slide Images:** In FOHMedia → **Settings → Network & Cast**, set **Cast Image Resolution** to `4K UHD (3840px)` and **Cast Image Quality** to `95%` (which streams 4K JPEGs untouched with zero generation loss) or `Lossless PNG` (for zero 4:2:0 chroma subsampling on fine graphics). Make sure your hosted `receiver.js` and `styles.css` are up to date so the receiver renders directly at native 4K physical device pixels without CSS transform scaling.
 - **Prevent OS Sleep / Ambient Mode:** Our receiver sets `options.disableIdleTimeout = true` to disable Google Cast's 5-minute idle kill, **and** on Google TV / Android TV devices you should also disable Energy Saver auto-sleep (or enable *Settings → System → Developer options → Stay awake*) so the OS screensaver does not interrupt multi-hour services.
 - **Segmented VLANs:** If FOHMedia and your Chromecasts sit on different VLANs without an mDNS reflector, use **+ Manual IP** in FOHMedia's **Displays** view to enter each device's IP address directly.
 

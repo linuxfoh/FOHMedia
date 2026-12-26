@@ -20,6 +20,8 @@ html, body {
   color: #ffffff;
   font-family: "Roboto", "Inter", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   user-select: none;
 }
 
@@ -32,15 +34,22 @@ html, body {
 }
 
 #stage-canvas {
+  --stage-scale: 1;
   position: absolute;
-  top: 50%;
-  left: 50%;
+  top: 0;
+  left: 0;
   width: 1920px;
   height: 1080px;
-  transform-origin: center center;
   overflow: hidden;
   background-color: #000000;
   display: none;
+}
+
+.layout-bg-image,
+.stage-slide-image img {
+  display: block;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .stage-widget {
@@ -72,20 +81,20 @@ html, body {
   display: flex;
   flex-direction: row;
   align-items: stretch;
-  gap: 4px;
+  gap: calc(4px * var(--stage-scale, 1));
 }
 
 .minimap-segment {
   flex: 1 1 0;
   height: 100%;
-  border-radius: 2px;
+  border-radius: calc(2px * var(--stage-scale, 1));
   opacity: 0.6;
   border: 0 solid transparent;
 }
 
 .minimap-segment.is-active {
   opacity: 1.0;
-  border: 2px solid #ffffff;
+  border: max(1px, calc(2px * var(--stage-scale, 1))) solid #ffffff;
 }
 
 #waiting-screen {

@@ -26,6 +26,9 @@ class SettingsManager : public QObject {
     Q_PROPERTY(double slideDecksZoom READ slideDecksZoom WRITE setSlideDecksZoom NOTIFY slideDecksZoomChanged)
     Q_PROPERTY(QString chromecastAppId READ chromecastAppId WRITE setChromecastAppId NOTIFY chromecastAppIdChanged)
     Q_PROPERTY(bool chromecastStopOnEnd READ chromecastStopOnEnd WRITE setChromecastStopOnEnd NOTIFY chromecastStopOnEndChanged)
+    Q_PROPERTY(int chromecastMaxImageDim READ chromecastMaxImageDim WRITE setChromecastMaxImageDim NOTIFY chromecastMaxImageDimChanged)
+    Q_PROPERTY(int chromecastImageQuality READ chromecastImageQuality WRITE setChromecastImageQuality NOTIFY chromecastImageQualityChanged)
+    Q_PROPERTY(bool chromecastLosslessImages READ chromecastLosslessImages WRITE setChromecastLosslessImages NOTIFY chromecastLosslessImagesChanged)
     Q_PROPERTY(int webDisplayPort READ webDisplayPort WRITE setWebDisplayPort NOTIFY webDisplayPortChanged)
     Q_PROPERTY(bool controlServerEnabled READ controlServerEnabled WRITE setControlServerEnabled NOTIFY controlServerEnabledChanged)
     Q_PROPERTY(int controlServerPort READ controlServerPort WRITE setControlServerPort NOTIFY controlServerPortChanged)
@@ -111,6 +114,15 @@ public:
 
     bool chromecastStopOnEnd() const { return m_chromecastStopOnEnd; }
     void setChromecastStopOnEnd(bool stopOnEnd);
+
+    int chromecastMaxImageDim() const { return m_chromecastMaxImageDim; }
+    void setChromecastMaxImageDim(int maxDim);
+
+    int chromecastImageQuality() const { return m_chromecastImageQuality; }
+    void setChromecastImageQuality(int quality);
+
+    bool chromecastLosslessImages() const { return m_chromecastLosslessImages; }
+    void setChromecastLosslessImages(bool lossless);
 
     int webDisplayPort() const { return m_webDisplayPort; }
     void setWebDisplayPort(int port);
@@ -201,6 +213,9 @@ signals:
     void slideDecksZoomChanged();
     void chromecastAppIdChanged();
     void chromecastStopOnEndChanged();
+    void chromecastMaxImageDimChanged();
+    void chromecastImageQualityChanged();
+    void chromecastLosslessImagesChanged();
     void webDisplayPortChanged();
     void controlServerEnabledChanged();
     void controlServerPortChanged();
@@ -235,6 +250,9 @@ private:
     double m_slideDecksZoom = 0.75;
     QString m_chromecastAppId = QStringLiteral("059248BC");
     bool m_chromecastStopOnEnd = true;
+    int m_chromecastMaxImageDim = 3840;
+    int m_chromecastImageQuality = 95;
+    bool m_chromecastLosslessImages = false;
     int m_webDisplayPort = 8090;
     bool m_controlServerEnabled = true;
     int m_controlServerPort = 8091;

@@ -5375,6 +5375,176 @@ private slots:
             QCOMPARE(layerB->property("layoutName").toString(), QString());
         }
     }
+
+    void testChromecast4kImageQualitySettingsPassthroughAndReceiverScaling() {
+        // 1. SettingsManager defaults, clamping, signals, and persistence round-trip
+        {
+            SettingsManager baseline;
+            QCOMPARE(baseline.chromecastMaxImageDim(), 3840);
+            QCOMPARE(baseline.chromecastImageQuality(), 95);
+            QCOMPARE(baseline.chromecastLosslessImages(), false);
+
+            baseline.loadSettings();
+            const int prevDim = baseline.chromecastMaxImageDim();
+            const int prevQual = baseline.chromecastImageQuality();
+            const bool prevLossless = baseline.chromecastLosslessImages();
+            const auto restoreGuard = qScopeGuard([&]() {
+                SettingsManager restore;
+                restore.loadSettings();
+                restore.setChromecastMaxImageDim(prevDim);
+                restore.setChromecastImageQuality(prevQual);
+                restore.setChromecastLosslessImages(prevLossless);
+                restore.flushPendingSave();
+            });
+
+            SettingsManager sm;
+            sm.loadSettings();
+            QSignalSpy dimSpy(&sm, &SettingsManager::chromecastMaxImageDimChanged);
+            QSignalSpy qualSpy(&sm, &SettingsManager::chromecastImageQualityChanged);
+            QSignalSpy losslessSpy(&sm, &SettingsManager::chromecastLosslessImagesChanged);
+
+            sm.setChromecastMaxImageDim(300);  // Clamps to 640
+            QCOMPARE(sm.chromecastMaxImageDim(), 640);
+            sm.setChromecastMaxImageDim(9999); // Clamps to 3840
+            QCOMPARE(sm.chromecastMaxImageDim(), 3840);
+            sm.setChromecastMaxImageDim(2560);
+            QCOMPARE(sm.chromecastMaxImageDim(), 2560);
+            QVERIFY(dimSpy.count() >= 2);
+
+            sm.setChromecastImageQuality(10);  // Clamps to 50
+            QCOMPARE(sm.chromecastImageQuality(), 50);
+            sm.setChromecastImageQuality(150); // Clamps to 100
+            QCOMPARE(sm.chromecastImageQuality(), 100);
+            sm.setChromecastImageQuality(92);
+            QCOMPARE(sm.chromecastImageQuality(), 92);
+            QVERIFY(qualSpy.count() >= 2);
+
+            sm.setChromecastLosslessImages(true);
+            QCOMPARE(sm.chromecastLosslessImages(), true);
+            QVERIFY(losslessSpy.count() >= 1);
+            sm.flushPendingSave();
+
+            SettingsManager reloaded;
+            reloaded.loadSettings();
+            QCOMPARE(reloaded.chromecastMaxImageDim(), 2560);
+            QCOMPARE(reloaded.chromecastImageQuality(), 92);
+            QCOMPARE(reloaded.chromecastLosslessImages(), true);
+        }
+
+        // 2. StageProtocol::buildMediaChunkPayloads 4K zero-generation-loss JPEG passthrough, downscaling, and lossless PNG
+        {
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+
+            QImage img4k(3840, 2160, QImage::Format_RGB32);
+            img4k.fill(QColor(165, 24, 36)); // Deep Christmas crimson
+            const QString jpg4kPath = tempDir.filePath(QStringLiteral("christmas_4k.jpg"));
+            QVERIFY(img4k.save(jpg4kPath, "JPEG", 94));
+
+            QFile origFile(jpg4kPath);
+            QVERIFY(origFile.open(QIODevice::ReadOnly));
+            const QByteArray origJpgBytes = origFile.readAll();
+            origFile.close();
+            QVERIFY(!origJpgBytes.isEmpty());
+
+            auto reassembleChunks = [](const QList<QByteArray>& chunks, QString* outMime = nullptr) -> QByteArray {
+                QByteArray b64;
+                for (int i = 0; i < chunks.size(); ++i) {
+                    const QJsonObject obj = QJsonDocument::fromJson(chunks.at(i)).object();
+                    if (i == 0 && outMime) {
+                        *outMime = obj.value(QStringLiteral("mimeType")).toString();
+                    }
+                    b64.append(obj.value(QStringLiteral("data")).toString().toLatin1());
+                }
+                return QByteArray::fromBase64(b64);
+            };
+
+            // 2a. 4K (3840) @ quality 95 -> exact byte-for-byte passthrough (zero second-generation JPEG blockiness)
+            QString mimePassthrough;
+            const QList<QByteArray> chunks4k = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 3840, 95, false);
+            QVERIFY(!chunks4k.isEmpty());
+            const QByteArray rawPassthrough = reassembleChunks(chunks4k, &mimePassthrough);
+            QCOMPARE(mimePassthrough, QStringLiteral("image/jpeg"));
+            QCOMPARE(rawPassthrough, origJpgBytes);
+            QImage decoded4k;
+            QVERIFY(decoded4k.loadFromData(rawPassthrough));
+            QCOMPARE(decoded4k.size(), QSize(3840, 2160));
+
+            // 2b. 720p (1280) @ quality 80 -> downscales cleanly to 1280x720
+            QString mime720;
+            const QList<QByteArray> chunks720 = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 1280, 80, false);
+            QVERIFY(!chunks720.isEmpty());
+            QImage decoded720;
+            QVERIFY(decoded720.loadFromData(reassembleChunks(chunks720, &mime720)));
+            QCOMPARE(mime720, QStringLiteral("image/jpeg"));
+            QCOMPARE(decoded720.size(), QSize(1280, 720));
+
+            // 2c. Lossless PNG mode forces 4:4:4 PNG even for opaque source images
+            QString mimeLossless;
+            const QList<QByteArray> chunksLossless = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 1920, 95, true);
+            QVERIFY(!chunksLossless.isEmpty());
+            QImage decodedLossless;
+            QVERIFY(decodedLossless.loadFromData(reassembleChunks(chunksLossless, &mimeLossless)));
+            QCOMPARE(mimeLossless, QStringLiteral("image/png"));
+            QCOMPARE(decodedLossless.size(), QSize(1920, 1080));
+        }
+
+        // 3. Live SettingsManager -> DisplayEngine -> ChromecastDisplayOutput propagation
+        {
+            SettingsManager sm;
+            ChromecastManager ccMgr;
+            ccMgr.setSettingsManager(&sm);
+
+            ScreenModel screenModel;
+            screenModel.addScreen(QStringLiteral("Stage 4K"));
+            screenModel.updateScreen(0, QStringLiteral("Stage 4K"), ScreenConfig::ChromecastDisplay, 3840, 2160, false, true, false, false);
+
+            DisplayOptions opts;
+            opts.audienceDelayMs = 0;
+            DisplayEngine engine(opts);
+            engine.setScreenModel(&screenModel);
+            engine.setChromecastManager(&ccMgr);
+            engine.setSettingsManager(&sm);
+
+            engine.start();
+            ChromecastDisplayOutput* ccOut = engine.chromecastOutputForScreen(QStringLiteral("Stage 4K"));
+            QVERIFY(ccOut != nullptr);
+            QCOMPARE(ccOut->maxImageDim(), 3840);
+            QCOMPARE(ccOut->imageQuality(), 95);
+            QCOMPARE(ccOut->losslessImages(), false);
+
+            sm.setChromecastMaxImageDim(1920);
+            sm.setChromecastImageQuality(88);
+            sm.setChromecastLosslessImages(true);
+            QCOMPARE(ccOut->maxImageDim(), 1920);
+            QCOMPARE(ccOut->imageQuality(), 88);
+            QCOMPARE(ccOut->losslessImages(), true);
+            engine.stop();
+        }
+
+        // 4. Verify SettingsView.qml UI bindings and 4K physical-pixel receiver scaling
+        {
+            QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SettingsView.qml");
+            QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString svContent = QString::fromUtf8(svFile.readAll());
+            QVERIFY(svContent.contains("AppContext.settingsManager.chromecastMaxImageDim"));
+            QVERIFY(svContent.contains("AppContext.settingsManager.chromecastImageQuality"));
+            QVERIFY(svContent.contains("AppContext.settingsManager.chromecastLosslessImages"));
+            QVERIFY(svContent.contains("4K UHD (3840px)"));
+
+            QFile rxFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/receiver.js");
+            QVERIFY(rxFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString rxContent = QString::fromUtf8(rxFile.readAll());
+            QVERIFY(rxContent.contains("--stage-scale"));
+            QVERIFY(rxContent.contains("this.canvasEl.style.transform = \"none\""));
+            QVERIFY(rxContent.contains("options.skipPlayersLoad = true"));
+            QVERIFY(rxContent.contains("total > 1024"));
+            QVERIFY(!rxContent.contains("this.canvasEl.style.isolation = \"isolate\""));
+        }
+    }
 };
 
 QTEST_MAIN(GUITests)

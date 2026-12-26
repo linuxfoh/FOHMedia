@@ -117,6 +117,10 @@
     return bytes;
   }
 
+  function scaledPx(px) {
+    return `calc(var(--stage-scale, 1) * ${px || 0}px)`;
+  }
+
   /**
    * Transport-agnostic StageRenderer.
    * Works identically over CastV2, postMessage (preview.html), or a future WebSocket adapter.
@@ -134,6 +138,7 @@
 
       this.canvasWidth = 1920;
       this.canvasHeight = 1080;
+      this.stageScale = 1;
       this.layout = null;
       this.state = null;
 
@@ -145,6 +150,7 @@
 
       this.useHttpMedia = false;
       this.bgImageEl = null;
+      this._bgImgGen = 0;
       this.pendingMediaChunks = new Map();
       this.mediaBlobUrls = new Map(); // LRU-capped at 24 Blob URLs (revoked on eviction)
 
@@ -153,11 +159,37 @@
       this.hasClockAnchor = false;
       this.identifyTimeoutId = null;
 
-      window.addEventListener("resize", () => this.updateScale());
-      this.updateScale();
+      const onViewportChange = () => {
+        this.updateScale();
+        this._watchDevicePixelRatio();
+      };
+      window.addEventListener("resize", onViewportChange);
+      document.addEventListener("fullscreenchange", onViewportChange);
+      document.addEventListener("webkitfullscreenchange", onViewportChange);
+      this._dprMediaQuery = null;
+      this._boundDprChange = onViewportChange;
+      onViewportChange();
 
       this._boundTick = this._tickLoop.bind(this);
       requestAnimationFrame(this._boundTick);
+    }
+
+    _watchDevicePixelRatio() {
+      if (typeof window.matchMedia !== "function") return;
+      if (this._dprMediaQuery) {
+        if (typeof this._dprMediaQuery.removeEventListener === "function") {
+          this._dprMediaQuery.removeEventListener("change", this._boundDprChange);
+        } else if (typeof this._dprMediaQuery.removeListener === "function") {
+          this._dprMediaQuery.removeListener(this._boundDprChange);
+        }
+      }
+      const dpr = (window.devicePixelRatio && window.devicePixelRatio > 0) ? window.devicePixelRatio : 1;
+      this._dprMediaQuery = window.matchMedia(`(resolution: ${dpr}dppx)`);
+      if (typeof this._dprMediaQuery.addEventListener === "function") {
+        this._dprMediaQuery.addEventListener("change", this._boundDprChange);
+      } else if (typeof this._dprMediaQuery.addListener === "function") {
+        this._dprMediaQuery.addListener(this._boundDprChange);
+      }
     }
 
     getSyncedHostNow() {
@@ -165,20 +197,48 @@
     }
 
     getHelloPayload() {
+      const dpr = (window.devicePixelRatio && window.devicePixelRatio > 0) ? window.devicePixelRatio : 1;
+      const vw = window.innerWidth || 1920;
+      const vh = window.innerHeight || 1080;
       return {
         type: "hello",
         version: 1,
-        bundledFonts: BUNDLED_FONTS
+        bundledFonts: BUNDLED_FONTS,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        devicePixelRatio: dpr,
+        physicalWidth: Math.round(vw * dpr),
+        physicalHeight: Math.round(vh * dpr)
       };
     }
 
     updateScale() {
+      const dpr = (window.devicePixelRatio && window.devicePixelRatio > 0) ? window.devicePixelRatio : 1;
       const vw = window.innerWidth || 1920;
       const vh = window.innerHeight || 1080;
-      const scale = Math.min(vw / this.canvasWidth, vh / this.canvasHeight);
-      this.canvasEl.style.width = `${this.canvasWidth}px`;
-      this.canvasEl.style.height = `${this.canvasHeight}px`;
-      this.canvasEl.style.transform = `translate(-50%, -50%) scale(${scale})`;
+      const cw = this.canvasWidth > 0 ? this.canvasWidth : 1920;
+      const ch = this.canvasHeight > 0 ? this.canvasHeight : 1080;
+      const scale = Math.min(vw / cw, vh / ch);
+
+      // Snap stage dimensions & origin directly to physical device pixels with transform: none.
+      // Avoiding CSS transform: scale() and isolation: isolate prevents Chromium/Google TV WebViews
+      // from rasterizing a 1080p intermediate RenderSurface and upscaling it onto a 4K framebuffer.
+      const physW = Math.max(1, Math.round(cw * scale * dpr));
+      const physH = Math.max(1, Math.round(ch * scale * dpr));
+      const physLeft = Math.round(((vw * dpr) - physW) * 0.5);
+      const physTop = Math.round(((vh * dpr) - physH) * 0.5);
+
+      const cssW = physW / dpr;
+      const cssH = physH / dpr;
+      const effectiveScale = cssW / cw;
+
+      this.stageScale = effectiveScale;
+      this.canvasEl.style.left = `${physLeft / dpr}px`;
+      this.canvasEl.style.top = `${physTop / dpr}px`;
+      this.canvasEl.style.width = `${cssW}px`;
+      this.canvasEl.style.height = `${cssH}px`;
+      this.canvasEl.style.transform = "none";
+      this.canvasEl.style.setProperty("--stage-scale", String(effectiveScale));
     }
 
     handleMessage(msg, replyFn) {
@@ -393,7 +453,7 @@
 
       const total = msg.totalChunks === undefined ? 1 : msg.totalChunks;
       const idx = msg.chunkIndex === undefined ? 0 : msg.chunkIndex;
-      if (!Number.isInteger(total) || total <= 0 || total > 512 ||
+      if (!Number.isInteger(total) || total <= 0 || total > 1024 ||
           !Number.isInteger(idx) || idx < 0 || idx >= total) {
         return;
       }
@@ -456,9 +516,33 @@
           // Refresh any active background or slideImage elements referencing this mediaId
           if (this.layout && !this.layout.disabled) {
             if (activeBgId === mediaId && this.bgImageEl) {
-              this.bgImageEl.src = blobUrl;
-              const bgCleared = Boolean(this.state && this.state.clearBackground);
-              this.bgImageEl.style.display = bgCleared ? "none" : "block";
+              this._bgImgGen = (this._bgImgGen || 0) + 1;
+              const gen = this._bgImgGen;
+              const targetBgEl = this.bgImageEl;
+              const hasCurrentBg =
+                targetBgEl.style.display === "block" &&
+                targetBgEl.complete &&
+                targetBgEl.naturalWidth > 0;
+              const commitBg = () => {
+                if (this._bgImgGen !== gen || this.bgImageEl !== targetBgEl) return;
+                targetBgEl.src = blobUrl;
+                const bgCleared = Boolean(this.state && this.state.clearBackground);
+                targetBgEl.style.display = bgCleared ? "none" : "block";
+              };
+              if (hasCurrentBg) {
+                const pre = new Image();
+                pre.onload = () => {
+                  if (typeof pre.decode === "function") {
+                    pre.decode().then(commitBg, commitBg);
+                  } else {
+                    commitBg();
+                  }
+                };
+                pre.onerror = commitBg;
+                pre.src = blobUrl;
+              } else {
+                commitBg();
+              }
             }
           }
           if (activeFgId === mediaId) {
@@ -509,7 +593,6 @@
       this.canvasHeight = canvas.height > 0 ? canvas.height : 1080;
 
       this.canvasEl.style.backgroundColor = canvas.backgroundColor || "#000000";
-      this.canvasEl.style.isolation = "isolate";
       this.canvasEl.style.display = "block";
       this.waitingEl.style.display = "none";
       this.updateScale();
@@ -519,17 +602,19 @@
       this.widgetDomMap.clear();
       this.timerDomEntries = [];
       this.bgImageEl = null;
+      this._bgImgGen = (this._bgImgGen || 0) + 1;
 
       if (layoutMsg.disabled) {
         return;
       }
 
-      // Dedicated layout fixed background image layer behind all widgets
+      // Dedicated layout fixed background image layer (z-index: 0, avoiding z-index: -1 + isolation: isolate)
       const bgMediaId = canvas.backgroundImage || "";
       if (bgMediaId) {
         const bgImg = document.createElement("img");
         bgImg.className = "layout-bg-image";
-        bgImg.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:-1;pointer-events:none;";
+        bgImg.decoding = "async";
+        bgImg.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;";
         bgImg.onerror = () => { bgImg.style.display = "none"; };
         const bgSrc = this._resolveMediaSrc(bgMediaId);
         if (bgSrc) {
@@ -543,29 +628,38 @@
       }
 
       const widgets = Array.isArray(layoutMsg.widgets) ? layoutMsg.widgets : [];
+      let minWidgetZ = 0;
       for (const w of widgets) {
-        const zIdx = String((typeof w.z === "number" ? w.z : 0) + 1);
+        if (typeof w.z === "number" && w.z < minWidgetZ) {
+          minWidgetZ = w.z;
+        }
+      }
+      const zOffset = 1 - minWidgetZ; // Guarantees all widgets stay at z-index >= 1 above bgImg (z-index 0)
+
+      for (const w of widgets) {
+        const zIdx = String((typeof w.z === "number" ? w.z : 0) + zOffset);
 
         if (w.kind === "slideImage") {
           const el = document.createElement("div");
           el.className = "stage-slide-image";
           el.style.position = "absolute";
-          el.style.left = `${w.x || 0}px`;
-          el.style.top = `${w.y || 0}px`;
-          el.style.width = `${w.w || 0}px`;
-          el.style.height = `${w.h || 0}px`;
+          el.style.left = scaledPx(w.x);
+          el.style.top = scaledPx(w.y);
+          el.style.width = scaledPx(w.w);
+          el.style.height = scaledPx(w.h);
           el.style.zIndex = zIdx;
           el.style.overflow = "hidden";
           el.style.boxSizing = "border-box";
           el.style.display = "none";
           if (w.cornerRadius > 0) {
-            el.style.borderRadius = `${w.cornerRadius}px`;
+            el.style.borderRadius = scaledPx(w.cornerRadius);
           }
           if (w.borderWidth > 0) {
-            el.style.border = `${w.borderWidth}px solid ${w.borderColor || "#ffffff"}`;
+            el.style.border = `${scaledPx(w.borderWidth)} solid ${w.borderColor || "#ffffff"}`;
           }
 
           const img = document.createElement("img");
+          img.decoding = "async";
           img.style.width = "100%";
           img.style.height = "100%";
           img.style.display = "none";
@@ -586,10 +680,10 @@
         if (w.kind === "Minimap") {
           const el = document.createElement("div");
           el.className = "stage-minimap";
-          el.style.left = `${w.x || 0}px`;
-          el.style.top = `${w.y || 0}px`;
-          el.style.width = `${w.w || 0}px`;
-          el.style.height = `${w.h || 0}px`;
+          el.style.left = scaledPx(w.x);
+          el.style.top = scaledPx(w.y);
+          el.style.width = scaledPx(w.w);
+          el.style.height = scaledPx(w.h);
           el.style.zIndex = zIdx;
           this.canvasEl.appendChild(el);
           this.widgetDomMap.set(w.id, { spec: w, el, innerEl: el });
@@ -598,15 +692,15 @@
 
         const el = document.createElement("div");
         el.className = "stage-widget";
-        el.style.left = `${w.x || 0}px`;
-        el.style.top = `${w.y || 0}px`;
-        el.style.width = `${w.w || 0}px`;
-        el.style.height = `${w.h || 0}px`;
+        el.style.left = scaledPx(w.x);
+        el.style.top = scaledPx(w.y);
+        el.style.width = scaledPx(w.w);
+        el.style.height = scaledPx(w.h);
         el.style.zIndex = zIdx;
         el.style.color = w.fontColor || "#ffffff";
         const safeFont = w.fontFamily ? String(w.fontFamily).replace(/[\\"]/g, "") : "";
         el.style.fontFamily = safeFont ? `"${safeFont}", "Bebas Neue", sans-serif` : `"Bebas Neue", sans-serif`;
-        el.style.fontSize = `${w.fontSize || 60}px`;
+        el.style.fontSize = scaledPx(w.fontSize || 60);
         el.style.fontWeight = w.bold ? "700" : "400";
         el.style.fontStyle = w.italic ? "italic" : "normal";
         el.style.textTransform = w.allCaps ? "uppercase" : "none";
@@ -970,6 +1064,7 @@
     // Critical: prevent Google Cast's 5-minute idle kill when no <video> element is active
     options.disableIdleTimeout = true;
     options.maxInactivity = 3600;
+    options.skipPlayersLoad = true; // Free RAM for 4K image textures by skipping unused Shaka/MPL bundles
     options.customNamespaces = {};
     options.customNamespaces[STAGE_NAMESPACE] = window.cast.framework.system.MessageType.JSON;
 

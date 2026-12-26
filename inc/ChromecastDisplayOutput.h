@@ -51,6 +51,12 @@ public:
     /// Queue lookahead slide images to preload silently in the background (low priority, after active slide & fonts).
     void setPrefetchSlideImages(const QStringList& mediaIds);
 
+    /// Configure CastV2 image encoding bounds & compression; live-refreshes active images if changed while running.
+    void setImageEncodingConfig(int maxDim, int imageQuality, bool losslessImages);
+    int maxImageDim() const { return m_maxImageDim; }
+    int imageQuality() const { return m_imageQuality; }
+    bool losslessImages() const { return m_losslessImages; }
+
     /// Send an identify overlay banner to a specific target device (if connected).
     bool identifyDevice(const QString& host, quint16 port);
 
@@ -87,6 +93,9 @@ private:
     QString m_appId;
     ChromecastManager* m_manager = nullptr;
     bool m_running = false;
+    int m_maxImageDim = 3840;
+    int m_imageQuality = 95;
+    bool m_losslessImages = false;
 
     QList<ClientEntry> m_clients;
     QList<ChromecastTarget> m_blockedTargets; // Targets blocked by DHCP swap awaiting real UUID appearance on mDNS

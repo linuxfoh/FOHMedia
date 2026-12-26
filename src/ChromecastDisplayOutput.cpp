@@ -2,6 +2,7 @@
 #include "../inc/ChromecastManager.h"
 #include "../inc/FontFileResolver.h"
 #include "../inc/Library.h"
+#include "../inc/SettingsManager.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -21,8 +22,15 @@ ChromecastDisplayOutput::ChromecastDisplayOutput(const ScreenConfig& config,
     , m_manager(manager)
 {
     m_fontPaceTimer = new QTimer(this);
-    m_fontPaceTimer->setInterval(20); // Pace large font/media chunks (~2 MB/s) to avoid CastV2 ingress bursts
+    m_fontPaceTimer->setInterval(12); // Pace 42 KB chunks (~3.5 MB/s) with TLS socket backpressure guard
     connect(m_fontPaceTimer, &QTimer::timeout, this, &ChromecastDisplayOutput::drainNextFontChunk);
+
+    if (m_manager && m_manager->settingsManager()) {
+        const SettingsManager* s = m_manager->settingsManager();
+        m_maxImageDim = qBound(640, s->chromecastMaxImageDim(), 3840);
+        m_imageQuality = qBound(50, s->chromecastImageQuality(), 100);
+        m_losslessImages = s->chromecastLosslessImages();
+    }
 }
 
 ChromecastDisplayOutput::~ChromecastDisplayOutput() {
@@ -483,6 +491,49 @@ void ChromecastDisplayOutput::setPrefetchSlideImages(const QStringList& mediaIds
     pumpNextPrefetch();
 }
 
+void ChromecastDisplayOutput::setImageEncodingConfig(int maxDim, int imageQuality, bool losslessImages) {
+    const int clampedDim = qBound(640, maxDim, 3840);
+    const int clampedQual = qBound(50, imageQuality, 100);
+    if (m_maxImageDim == clampedDim &&
+        m_imageQuality == clampedQual &&
+        m_losslessImages == losslessImages) {
+        return;
+    }
+
+    m_maxImageDim = clampedDim;
+    m_imageQuality = clampedQual;
+    m_losslessImages = losslessImages;
+
+    if (!m_running) {
+        return;
+    }
+
+    m_slideEncodeGen->fetch_add(1, std::memory_order_relaxed);
+    m_prefetchEncodeKey.clear();
+
+    // Retain any queued font chunks, drop superseded media chunks, and re-push active media at the new quality
+    for (auto& entry : m_clients) {
+        QQueue<PendingChunk> keptFonts;
+        while (!entry.pendingPayloads.isEmpty()) {
+            PendingChunk c = entry.pendingPayloads.dequeue();
+            if (c.mediaId.isEmpty()) {
+                keptFonts.enqueue(std::move(c));
+            }
+        }
+        entry.pendingPayloads = std::move(keptFonts);
+        entry.prefetchPayloads.clear();
+        entry.uploadedMediaOrder.clear();
+    }
+
+    if (!m_lastLayout.backgroundImage.isEmpty()) {
+        ensureMediaEnqueued(m_lastLayout.backgroundImage, false, nullptr, false);
+    }
+    if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
+        ensureMediaEnqueued(m_lastForegroundImage, true, nullptr, false);
+    }
+    pumpNextPrefetch();
+}
+
 bool ChromecastDisplayOutput::identifyDevice(const QString& host, quint16 port) {
     for (const auto& entry : m_clients) {
         if (entry.target.host.compare(host, Qt::CaseInsensitive) == 0 && entry.target.port == port) {
@@ -671,9 +722,16 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
     QFileInfo fi(fullPath);
     if (!fi.exists() || !fi.isFile()) return;
 
+    const int encodeMaxDim = m_maxImageDim;
+    const int encodeQuality = m_imageQuality;
+    const bool encodeLossless = m_losslessImages;
+
     const QString cacheKey = mediaId + QLatin1Char('|') +
                              QString::number(fi.lastModified().toMSecsSinceEpoch()) +
-                             QLatin1Char('|') + QString::number(fi.size());
+                             QLatin1Char('|') + QString::number(fi.size()) +
+                             QLatin1Char('|') + QString::number(encodeMaxDim) +
+                             QLatin1Char('|') + QString::number(encodeQuality) +
+                             QLatin1Char('|') + (encodeLossless ? QLatin1Char('1') : QLatin1Char('0'));
 
     auto it = m_encodedMediaCache.constFind(cacheKey);
     if (it != m_encodedMediaCache.constEnd()) {
@@ -697,7 +755,8 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
     QPointer<ChromecastDisplayOutput> guard(this);
     const auto genCounter = m_slideEncodeGen;
     const quint64 expectedGen = genCounter->load(std::memory_order_relaxed);
-    QThreadPool::globalInstance()->start([guard, genCounter, expectedGen, cacheKey, mediaId, fullPath, isSlideImage, isPrefetch]() {
+    QThreadPool::globalInstance()->start([guard, genCounter, expectedGen, cacheKey, mediaId, fullPath,
+                                          isSlideImage, isPrefetch, encodeMaxDim, encodeQuality, encodeLossless]() {
         // Abort obsolete active slide encodes BEFORE hitting disk/decoder during rapid scrubbing
         if (isSlideImage && !isPrefetch && genCounter->load(std::memory_order_relaxed) != expectedGen) {
             if (QCoreApplication* app = QCoreApplication::instance()) {
@@ -708,10 +767,12 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
             return;
         }
 
-        const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads(mediaId, fullPath, 1280);
+        const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads(
+            mediaId, fullPath, encodeMaxDim, encodeQuality, encodeLossless);
         QCoreApplication* app = QCoreApplication::instance();
         if (!app) return;
-        QMetaObject::invokeMethod(app, [guard, cacheKey, mediaId, isSlideImage, chunks]() {
+        QMetaObject::invokeMethod(app, [guard, cacheKey, mediaId, isSlideImage, chunks,
+                                        encodeMaxDim, encodeQuality, encodeLossless]() {
             if (!guard) return;
             guard->m_encodingInFlight.remove(cacheKey);
             if (guard->m_prefetchEncodeKey == cacheKey) {
@@ -736,13 +797,20 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
             guard->m_encodedMediaCacheOrder.removeAll(cacheKey);
             guard->m_encodedMediaCacheOrder.append(cacheKey);
 
-            constexpr qsizetype kMaxMediaCacheBytes = 24 * 1024 * 1024;
+            constexpr qsizetype kMaxMediaCacheBytes = 96 * 1024 * 1024;
             while ((guard->m_encodedMediaCacheOrder.size() > 24 ||
                     guard->m_encodedMediaCacheBytes > kMaxMediaCacheBytes) &&
                    guard->m_encodedMediaCacheOrder.size() > 1) {
                 const QString evicted = guard->m_encodedMediaCacheOrder.takeFirst();
                 guard->m_encodedMediaCache.remove(evicted);
                 guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(evicted);
+            }
+
+            if (guard->m_maxImageDim != encodeMaxDim ||
+                guard->m_imageQuality != encodeQuality ||
+                guard->m_losslessImages != encodeLossless) {
+                guard->pumpNextPrefetch();
+                return;
             }
 
             const bool matchesSlide = guard->m_lastLayout.hasSlideImageWidget && guard->m_lastForegroundImage == mediaId;
@@ -771,6 +839,14 @@ void ChromecastDisplayOutput::drainNextFontChunk() {
         if (!entry.client || !entry.client->isReady()) {
             entry.pendingPayloads.clear();
             entry.prefetchPayloads.clear();
+            continue;
+        }
+        // Backpressure guard: avoid piling >256 KB of unsent chunks into a slower Wi-Fi TLS socket
+        if (entry.client->bytesToWrite() > 256 * 1024) {
+            anyRemaining = true;
+            if (!entry.prefetchPayloads.isEmpty()) {
+                anyPrefetchPending = true;
+            }
             continue;
         }
         // Always prioritize active fonts/background/current slide over lookahead prefetch

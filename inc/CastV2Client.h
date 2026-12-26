@@ -58,6 +58,9 @@ public:
     /// Fast-path: send a pre-serialized compact UTF-8 JSON payload (zero re-serialization across N devices).
     bool sendStageRawJson(const QByteArray& compactJsonUtf8);
 
+    /// Pending encrypted socket write buffer bytes (for large 4K media chunk backpressure).
+    qint64 bytesToWrite() const { return m_socket ? m_socket->bytesToWrite() : 0; }
+
     /// Override reconnect backoff (useful for tests).
     void setReconnectEnabled(bool enabled) { m_reconnectEnabled = enabled; }
 
