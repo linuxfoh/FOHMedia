@@ -271,6 +271,9 @@ public:
                 static_cast<uintptr_t>(texture->nativeTexture().object));
 
             if (qtDevice && qtContext && srcTex) {
+                if (FAILED(qtDevice->GetDeviceRemovedReason())) {
+                    return;
+                }
                 D3D11_TEXTURE2D_DESC srcDesc{};
                 srcTex->GetDesc(&srcDesc);
                 if (srcDesc.Width == 0 || srcDesc.Height == 0) return;
@@ -387,24 +390,50 @@ private:
     bool ensureFallbackDevice() {
         if (m_fallbackDevice && m_fallbackContext) return true;
 
-        D3D_FEATURE_LEVEL featureLevels[] = {
+        const D3D_FEATURE_LEVEL featureLevels[] = {
             D3D_FEATURE_LEVEL_11_1,
-            D3D_FEATURE_LEVEL_11_0
+            D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_10_1,
+            D3D_FEATURE_LEVEL_10_0
         };
+        constexpr UINT numFeatureLevels = static_cast<UINT>(sizeof(featureLevels) / sizeof(featureLevels[0]));
         D3D_FEATURE_LEVEL createdLevel{};
 
-        const HRESULT hr = D3D11CreateDevice(
+        HRESULT hr = D3D11CreateDevice(
             nullptr,
             D3D_DRIVER_TYPE_HARDWARE,
             nullptr,
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             featureLevels,
-            2,
+            numFeatureLevels,
             D3D11_SDK_VERSION,
             &m_fallbackDevice,
             &createdLevel,
             &m_fallbackContext
         );
+        if (FAILED(hr) || !m_fallbackDevice || !m_fallbackContext) {
+            if (m_fallbackContext) {
+                m_fallbackContext->Release();
+                m_fallbackContext = nullptr;
+            }
+            if (m_fallbackDevice) {
+                m_fallbackDevice->Release();
+                m_fallbackDevice = nullptr;
+            }
+            // Fall back to Microsoft WARP for Display-Only Drivers (e.g. virtio-gpu / viogpudo VMs)
+            hr = D3D11CreateDevice(
+                nullptr,
+                D3D_DRIVER_TYPE_WARP,
+                nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                featureLevels,
+                numFeatureLevels,
+                D3D11_SDK_VERSION,
+                &m_fallbackDevice,
+                &createdLevel,
+                &m_fallbackContext
+            );
+        }
         return SUCCEEDED(hr) && m_fallbackDevice && m_fallbackContext;
     }
 

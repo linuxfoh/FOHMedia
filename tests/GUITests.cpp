@@ -992,6 +992,51 @@ private slots:
         IOSurfaceUnlock(sharedSurface, kIOSurfaceLockReadOnly, nullptr);
         CFRelease(sharedSurface);
 #elif defined(Q_OS_WIN)
+        // Helper to create an independent second D3D11 device on the same DXGI adapter as QRhi
+        // (supports single-GPU PCs, dual-GPU Optimus/PowerXpress laptops, and virtio-gpu/WARP VMs).
+        auto createReceiverD3D11Device = [](QRhi* senderRhi, ID3D11Device** outDev, ID3D11DeviceContext** outCtx) -> HRESULT {
+            *outDev = nullptr;
+            *outCtx = nullptr;
+            D3D_FEATURE_LEVEL fl{};
+
+            if (senderRhi && senderRhi->backend() == QRhi::D3D11) {
+                const auto* handles = static_cast<const QRhiD3D11NativeHandles*>(senderRhi->nativeHandles());
+                auto* srcDev = handles ? static_cast<ID3D11Device*>(handles->dev) : nullptr;
+                if (srcDev) {
+                    IDXGIDevice* dxgiDev = nullptr;
+                    if (SUCCEEDED(srcDev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDev))) && dxgiDev) {
+                        IDXGIAdapter* adapter = nullptr;
+                        const HRESULT adapterHr = dxgiDev->GetAdapter(&adapter);
+                        dxgiDev->Release();
+                        if (SUCCEEDED(adapterHr) && adapter) {
+                            const HRESULT hr = D3D11CreateDevice(
+                                adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                nullptr, 0, D3D11_SDK_VERSION, outDev, &fl, outCtx);
+                            adapter->Release();
+                            if (SUCCEEDED(hr) && *outDev && *outCtx) {
+                                return hr;
+                            }
+                            if (*outCtx) { (*outCtx)->Release(); *outCtx = nullptr; }
+                            if (*outDev) { (*outDev)->Release(); *outDev = nullptr; }
+                        }
+                    }
+                }
+            }
+
+            HRESULT hr = D3D11CreateDevice(
+                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                nullptr, 0, D3D11_SDK_VERSION, outDev, &fl, outCtx);
+            if (SUCCEEDED(hr) && *outDev && *outCtx) {
+                return hr;
+            }
+            if (*outCtx) { (*outCtx)->Release(); *outCtx = nullptr; }
+            if (*outDev) { (*outDev)->Release(); *outDev = nullptr; }
+
+            return D3D11CreateDevice(
+                nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                nullptr, 0, D3D11_SDK_VERSION, outDev, &fl, outCtx);
+        };
+
         // Verify true zero-copy D3D11 QRhiTexture -> Spout2 DXGI shared texture GPU path
         QRhiD3D11InitParams d3dParams;
         std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::D3D11, &d3dParams));
@@ -1064,10 +1109,7 @@ private slots:
         // Open the DXGI shared handle on a SECOND independent D3D11 device (simulating OBS Studio)
         ID3D11Device* rxDevice = nullptr;
         ID3D11DeviceContext* rxContext = nullptr;
-        D3D_FEATURE_LEVEL fl{};
-        HRESULT hr = D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            nullptr, 0, D3D11_SDK_VERSION, &rxDevice, &fl, &rxContext);
+        HRESULT hr = createReceiverD3D11Device(rhi.get(), &rxDevice, &rxContext);
         QVERIFY(SUCCEEDED(hr) && rxDevice && rxContext);
 
         ID3D11Texture2D* openedTex = nullptr;
@@ -1199,10 +1241,7 @@ private slots:
 
             ID3D11Device* verifyDev = nullptr;
             ID3D11DeviceContext* verifyCtx = nullptr;
-            D3D_FEATURE_LEVEL vfl{};
-            QVERIFY(SUCCEEDED(D3D11CreateDevice(
-                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                nullptr, 0, D3D11_SDK_VERSION, &verifyDev, &vfl, &verifyCtx)));
+            QVERIFY(SUCCEEDED(createReceiverD3D11Device(rcRhi, &verifyDev, &verifyCtx)));
             ID3D11Texture2D* verifyShared = nullptr;
             QVERIFY(SUCCEEDED(verifyDev->OpenSharedResource(
                 rcHandle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&verifyShared))));
@@ -5544,6 +5583,36 @@ private slots:
             QVERIFY(rxContent.contains("total > 1024"));
             QVERIFY(!rxContent.contains("this.canvasEl.style.isolation = \"isolate\""));
         }
+    }
+
+    void testWindowsGpuAndHwVideoFallbackGuard() {
+        // 1. Verify Qt 6's "," empty-list sentinel keeps QT_FFMPEG_DECODING_HW_DEVICE_TYPES set
+        // (unlike "" which _putenv_s deletes on Windows CRT) and parses to zero HW device types.
+        const bool hadPrev = qEnvironmentVariableIsSet("QT_FFMPEG_DECODING_HW_DEVICE_TYPES");
+        const QByteArray prevVal = qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES");
+        const auto restoreEnv = qScopeGuard([&]() {
+            if (hadPrev) {
+                qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", prevVal);
+            } else {
+                qunsetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES");
+            }
+        });
+
+        qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",");
+        QVERIFY(qEnvironmentVariableIsSet("QT_FFMPEG_DECODING_HW_DEVICE_TYPES"));
+        const QString envVal = QString::fromUtf8(qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES"));
+        QCOMPARE(envVal, QStringLiteral(","));
+        const QStringList parsedDevices = envVal.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        QVERIFY(parsedDevices.isEmpty());
+
+        // 2. Verify main.cpp uses "," for disableHwVideo and exports Windows discrete-GPU affinity symbols
+        QFile mainFile(QString(QT_TESTCASE_SOURCEDIR) + "/src/main.cpp");
+        QVERIFY(mainFile.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString mainContent = QString::fromUtf8(mainFile.readAll());
+        QVERIFY(mainContent.contains("qputenv(\"QT_FFMPEG_DECODING_HW_DEVICE_TYPES\", \",\")"));
+        QVERIFY(!mainContent.contains("qputenv(\"QT_FFMPEG_DECODING_HW_DEVICE_TYPES\", \"\")"));
+        QVERIFY(mainContent.contains("NvOptimusEnablement = 0x00000001"));
+        QVERIFY(mainContent.contains("AmdPowerXpressRequestHighPerformance = 1"));
     }
 };
 

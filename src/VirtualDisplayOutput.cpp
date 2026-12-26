@@ -219,7 +219,16 @@ void VirtualDisplayOutput::renderNextFrame(bool forceRender) {
         m_renderControl->sync();
         m_renderControl->render();
 
-        const bool needCpuReadback = (!m_sink || m_sink->requiresCpuReadback());
+        bool needCpuReadback = (!m_sink || m_sink->requiresCpuReadback());
+#if defined(Q_OS_WIN)
+        if (m_rhi->backend() != QRhi::D3D11) {
+            needCpuReadback = true;
+        }
+#elif defined(Q_OS_MACOS)
+        if (m_rhi->backend() != QRhi::Metal) {
+            needCpuReadback = true;
+        }
+#endif
         QRhiReadbackResult readback;
         if (needCpuReadback) {
             QRhiResourceUpdateBatch* batch = m_rhi->nextResourceUpdateBatch();

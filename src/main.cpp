@@ -31,6 +31,17 @@
 #include "ChromecastDiscovery.h"
 #include "WebStageServer.h"
 
+#if defined(Q_OS_WIN)
+// Request the high-performance discrete GPU by default on hybrid Windows laptops
+// (NVIDIA Optimus / AMD PowerXpress) so FOHMedia runs on the same DXGI adapter as
+// OBS Studio (required for zero-copy Spout2 OpenSharedResource) and gets full GPU
+// throughput for 4K outputs, shader transitions, and D3D11VA video decoding.
+extern "C" {
+    __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 int main(int argc, char *argv[]) {
     // Suppress noisy FFmpeg, Qt Multimedia (including av_dump_format), and Wayland text input logs
     // Must be set before any Qt call initializes QLoggingRegistry.
@@ -132,8 +143,10 @@ int main(int argc, char *argv[]) {
     }
     
     if (disableHwVideo) {
-        // Disable hardware acceleration for video decoding (fixes DXVA2 initialization errors on Windows VMs)
-        qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "");
+        // Disable hardware acceleration for video decoding (fixes D3D11VA/DXVA2 probe errors on Windows VMs).
+        // Use "," (Qt 6's empty-list sentinel) instead of "": on Windows CRT, qputenv(var, "") calls
+        // _putenv_s(var, ""), which deletes/unsets the variable instead of setting an empty list.
+        qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",");
     } else if (qEnvironmentVariableIsEmpty("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")) {
 #if defined(Q_OS_LINUX)
         // Prefer modern VA-API / CUDA / DRM / Vulkan hardware video decoding on Linux and skip legacy VDPAU probing
