@@ -21,6 +21,9 @@ const QColor kDuplicateHeaderBg(0xFF, 0x6B, 0x6B, 40);   // Subtle crimson tint
 const QColor kDuplicateBodyColor(0x7E, 0x6B, 0x70);      // Muted rose-gray (#7E6B70)
 const QColor kMalformedTagColor(0xFF, 0xAB, 0x40);       // Warning orange (#FFAB40)
 const QColor kMalformedTagBg(0xFF, 0xAB, 0x40, 32);      // Subtle warning tint
+const QColor kBlankLineEvenColor(0x7C, 0x8B, 0xA1);      // Muted cool slate for even-slide ~ marker
+const QColor kBlankLineOddColor(0x64, 0x78, 0x94);       // Slightly cooler slate-blue for odd-slide ~ marker
+const QColor kBlankLineMarkerBg(0x7C, 0x8B, 0xA1, 28);   // Subtle badge tint behind ~ marker
 } // namespace
 
 LyricsSyntaxHighlighter::LyricsSyntaxHighlighter(QObject* parent)
@@ -328,12 +331,22 @@ void LyricsSyntaxHighlighter::highlightBlock(const QString& text) {
         return;
     }
 
-    // 6. Regular lyric line inside a valid component
+    // 6. Regular lyric line (or standalone '~' intentional blank-line marker) inside a valid component
     int nextState = StateInComponentEven;
     if (prevState == StateAfterHeader || prevState == StateInComponentEven || prevState == StateInComponentOddBreak) {
         nextState = StateInComponentEven;
     } else if (prevState == StateInComponentEvenBreak || prevState == StateInComponentOdd) {
         nextState = StateInComponentOdd;
+    }
+
+    if (trimmed == QLatin1String("~")) {
+        QTextCharFormat blankMarkerFmt;
+        blankMarkerFmt.setForeground(nextState == StateInComponentEven ? kBlankLineEvenColor : kBlankLineOddColor);
+        blankMarkerFmt.setBackground(kBlankLineMarkerBg);
+        blankMarkerFmt.setFontWeight(QFont::Bold);
+        setFormat(trimStart, trimLen, blankMarkerFmt);
+        setCurrentBlockState(nextState);
+        return;
     }
 
     QTextCharFormat lyricFmt;

@@ -583,20 +583,36 @@ void LyricsEditorViewModel::updateRawTextFromDeck() {
     if (!m_currentDeck) return;
     
     QString text;
+    const auto& compsMap = m_currentDeck->components();
     for (const QString& compName : m_currentDeck->componentOrder()) {
-        text += "[" + compName + "]\n";
+        text += QLatin1Char('[') + compName + QStringLiteral("]\n");
         
-        const auto& slides = m_currentDeck->components().value(compName);
-        for (int i = 0; i < slides.size(); ++i) {
-            const auto& slide = slides[i];
-            for (const QString& line : slide.lines) {
-                text += line + "\n";
-            }
-            if (i < slides.size() - 1) {
-                text += "\n"; // double newline for slide break
+        const auto& slides = compsMap.value(compName);
+        const bool isSingleEmptyComponentSlide =
+            (slides.size() == 1) &&
+            (slides.first().lines.isEmpty() ||
+             (slides.first().lines.size() == 1 && slides.first().lines.first().isEmpty()));
+
+        if (!isSingleEmptyComponentSlide) {
+            for (int i = 0; i < slides.size(); ++i) {
+                const auto& slide = slides[i];
+                if (slide.lines.isEmpty()) {
+                    text += QStringLiteral("~\n");
+                } else {
+                    for (const QString& line : slide.lines) {
+                        if (line.isEmpty()) {
+                            text += QStringLiteral("~\n");
+                        } else {
+                            text += line + QLatin1Char('\n');
+                        }
+                    }
+                }
+                if (i < slides.size() - 1) {
+                    text += QLatin1Char('\n'); // blank line for slide break
+                }
             }
         }
-        text += "\n"; // space between components
+        text += QLatin1Char('\n'); // space between components
     }
     
     setRawLyricsText(text.trimmed());
@@ -650,7 +666,11 @@ void LyricsEditorViewModel::updateDeckFromRawText() {
             }
         } else {
             if (!parsingDuplicate) {
-                currentLines.append(line);
+                if (line == QLatin1String("~")) {
+                    currentLines.append(QString());
+                } else {
+                    currentLines.append(line);
+                }
             }
         }
     }

@@ -817,7 +817,7 @@
             const txt = stateMsg.slideText || "";
             if (record.lastRenderedText !== txt) {
               record.lastRenderedText = txt;
-              record.innerEl.textContent = txt;
+              record.innerEl.textContent = txt.endsWith("\n") ? (txt + "\u200B") : txt;
             }
             break;
           }
@@ -825,7 +825,7 @@
             const txt = clearFg ? "" : (stateMsg.nextSlideText || "");
             if (record.lastRenderedText !== txt) {
               record.lastRenderedText = txt;
-              record.innerEl.textContent = txt;
+              record.innerEl.textContent = txt.endsWith("\n") ? (txt + "\u200B") : txt;
             }
             record.el.style.visibility = (!clearFg && txt) ? "visible" : "hidden";
             break;

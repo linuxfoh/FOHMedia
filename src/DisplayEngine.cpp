@@ -964,7 +964,9 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
         }
 
         // 3. Match by same slide lines across any component
-        if (bestMatchIndex == -1 && !oldSlide.lines.isEmpty() && !oldSlide.lines.first().isEmpty()) {
+        const bool oldHasText = std::any_of(oldSlide.lines.cbegin(), oldSlide.lines.cend(),
+                                            [](const QString& l) { return !l.isEmpty(); });
+        if (bestMatchIndex == -1 && oldHasText) {
             for (int i = 0; i < m_deck.size(); ++i) {
                 if (m_deck[i].lines == oldSlide.lines) {
                     int dist = std::abs(i - oldIndex);

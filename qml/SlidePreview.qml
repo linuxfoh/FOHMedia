@@ -374,13 +374,14 @@ Rectangle {
 
         Text {
             id: textDisplayItem
+            objectName: "textDisplayItem"
             visible: root.renderText && !root.clearForeground && !root.quickEditEnabled && (!layoutProps || layoutProps.hasMainText !== false)
             z: (layoutProps && layoutProps.mainTextZOrder !== undefined) ? layoutProps.mainTextZOrder : 1
             x: layoutProps.textBoundsX !== undefined ? layoutProps.textBoundsX : 0
             y: layoutProps.textBoundsY !== undefined ? layoutProps.textBoundsY : 0
             width: layoutProps.textBoundsWidth !== undefined ? layoutProps.textBoundsWidth : layoutContainer.width
             height: layoutProps.textBoundsHeight !== undefined ? layoutProps.textBoundsHeight : layoutContainer.height
-            text: visible ? root.slideText : ""
+            text: visible ? (root.slideText.endsWith("\n") ? (root.slideText + "\u200B") : root.slideText) : ""
             color: layoutProps.fontColor ? layoutProps.fontColor : "#ffffff"
             font.family: layoutProps.fontFamily ? layoutProps.fontFamily : "Bebas Neue"
             font.pixelSize: layoutProps.fontSize ? layoutProps.fontSize : 90
@@ -406,7 +407,7 @@ Rectangle {
             width: layoutProps.nextTextBoundsWidth !== undefined ? layoutProps.nextTextBoundsWidth : layoutContainer.width
             height: layoutProps.nextTextBoundsHeight !== undefined ? layoutProps.nextTextBoundsHeight : layoutContainer.height / 2
 
-            text: visible ? root.nextSlideText : ""
+            text: visible ? (root.nextSlideText.endsWith("\n") ? (root.nextSlideText + "\u200B") : root.nextSlideText) : ""
             color: layoutProps.nextFontColor ? layoutProps.nextFontColor : "#ffffff"
             font.family: layoutProps.nextFontFamily ? layoutProps.nextFontFamily : "Bebas Neue"
             font.pixelSize: layoutProps.nextFontSize ? layoutProps.nextFontSize : 60

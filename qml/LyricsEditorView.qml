@@ -743,6 +743,10 @@ Item {
                                 if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
                                     continue;
                                 }
+                                if (trimmed === "~") {
+                                    lines[i] = "~";
+                                    continue;
+                                }
                                 lines[i] = lines[i].replace(punctRegex, "");
                             }
                             lyricsEditor.text = lines.join('\n');
@@ -837,11 +841,19 @@ Item {
                             color: "#EAECEF"
                             selectionColor: "#4DFF8C00"
                             selectedTextColor: "#FFFFFF"
-                            placeholderText: "[Verse 1]\nEnter lyrics here...\n\nSeparate slides with a blank line"
+                            placeholderText: "[Verse 1]\nEnter lyrics here...\n\nSeparate slides with a blank line\nUse ~ on its own line for a blank line on a slide"
                             placeholderTextColor: "#5C6370"
                             wrapMode: TextArea.Wrap
                             selectByMouse: true
                             background: null // Remove default background
+
+                            Keys.onPressed: (event) => {
+                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) &&
+                                    (event.modifiers & Qt.ShiftModifier)) {
+                                    lyricsEditor.insert(lyricsEditor.cursorPosition, "\n~")
+                                    event.accepted = true
+                                }
+                            }
 
                             Component.onCompleted: {
                                 AppContext.lyricsModel.attachSyntaxHighlighter(lyricsEditor.textDocument)

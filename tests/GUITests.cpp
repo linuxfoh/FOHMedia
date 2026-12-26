@@ -5614,6 +5614,159 @@ private slots:
         QVERIFY(mainContent.contains("NvOptimusEnablement = 0x00000001"));
         QVERIFY(mainContent.contains("AmdPowerXpressRequestHighPerformance = 1"));
     }
+
+    void testTildeBlankLinesInSlideDecksRoundTripHighlighterAndRendering() {
+        Library::ensureDirectories();
+
+        // ── 1. Trailing blank line ("Alone\n~") and empty [Intro] round-trip ──
+        {
+            LyricsEditorViewModel lvm;
+            lvm.newDeck();
+            const QString songTitle = QStringLiteral("__TestMoonlitHill_%1").arg(QDateTime::currentMSecsSinceEpoch());
+            lvm.setCurrentTitle(songTitle);
+            lvm.setRawLyricsText(QStringLiteral(
+                "[Intro]\n\n\n"
+                "[Verse 1]\n"
+                "My world's standin' still\n"
+                "On this moonlit hill\n\n"
+                "Alone\n"
+                "~\n\n"
+                "The stars fill my eyes\n"
+                "A strange and beautiful sight"
+            ));
+            lvm.saveDeck(true);
+            const QString savedFilename = lvm.currentDeck()->sourceFile();
+            QVERIFY(!savedFilename.isEmpty());
+            const auto cleanup = qScopeGuard([&]() {
+                QFile::remove(QDir(Library::slidedecksDir()).filePath(savedFilename));
+            });
+
+            const auto& comps = lvm.currentDeck()->components();
+            QVERIFY(comps.contains(QStringLiteral("Intro")));
+            QCOMPARE(comps.value(QStringLiteral("Intro")).size(), 1);
+            QVERIFY(comps.contains(QStringLiteral("Verse 1")));
+            const QList<SlideData>& v1 = comps.value(QStringLiteral("Verse 1"));
+            QCOMPARE(v1.size(), 3);
+            QCOMPARE(v1[0].lines, (QStringList{QStringLiteral("My world's standin' still"), QStringLiteral("On this moonlit hill")}));
+            QCOMPARE(v1[1].lines, (QStringList{QStringLiteral("Alone"), QString()}));
+            QCOMPARE(v1[2].lines, (QStringList{QStringLiteral("The stars fill my eyes"), QStringLiteral("A strange and beautiful sight")}));
+
+            // Reload from .fohd on disk into a fresh LyricsEditorViewModel -> raw text preserves ~ ONLY where needed (no ~ under empty [Intro])
+            LyricsEditorViewModel reloaded;
+            reloaded.loadFromLibrary(savedFilename);
+            const QString raw = reloaded.rawLyricsText();
+            QVERIFY(raw.startsWith(QStringLiteral("[Intro]\n\n[Verse 1]\n")));
+            QVERIFY(raw.contains(QStringLiteral("\n\nAlone\n~\n\nThe stars fill my eyes")));
+
+            // Re-parsing the generated raw text must yield identical SlideData.lines
+            reloaded.updateDeckFromRawText();
+            const QList<SlideData>& v1Reparsed = reloaded.currentDeck()->components().value(QStringLiteral("Verse 1"));
+            QCOMPARE(v1Reparsed.size(), 3);
+            QCOMPARE(v1Reparsed[1].lines, (QStringList{QStringLiteral("Alone"), QString()}));
+        }
+
+        // ── 2. Leading blank line ("~\nMaking you feel..."), middle blank line, and standalone blank slide ──
+        {
+            LyricsEditorViewModel lvm;
+            lvm.newDeck();
+            lvm.setRawLyricsText(QStringLiteral(
+                "[Verse 1]\n"
+                "There is a moonlit day\n"
+                "Making you feel so far away\n\n"
+                "~\n"
+                "Making you feel so far away\n\n"
+                "Sing Hallelujah\n"
+                "~\n"
+                "Echo Hallelujah\n\n"
+                "~"
+            ));
+            lvm.updateDeckFromRawText();
+
+            const QList<SlideData>& v1 = lvm.currentDeck()->components().value(QStringLiteral("Verse 1"));
+            QCOMPARE(v1.size(), 4);
+            QCOMPARE(v1[0].lines, (QStringList{QStringLiteral("There is a moonlit day"), QStringLiteral("Making you feel so far away")}));
+            QCOMPARE(v1[1].lines, (QStringList{QString(), QStringLiteral("Making you feel so far away")}));
+            QCOMPARE(v1[2].lines, (QStringList{QStringLiteral("Sing Hallelujah"), QString(), QStringLiteral("Echo Hallelujah")}));
+            QCOMPARE(v1[3].lines, (QStringList{QString()}));
+
+            auto* previewVm = qobject_cast<SlideDeckViewModel*>(lvm.previewDeckModel());
+            QVERIFY(previewVm != nullptr);
+            QCOMPARE(previewVm->slideCount(), 4);
+            QCOMPARE(previewVm->slideAt(1)->plainText(), QStringLiteral("\nMaking you feel so far away"));
+            QCOMPARE(previewVm->slideAt(2)->plainText(), QStringLiteral("Sing Hallelujah\n\nEcho Hallelujah"));
+            QCOMPARE(previewVm->slideAt(3)->plainText(), QString());
+        }
+
+        // ── 3. LyricsSyntaxHighlighter groups ~ with its owning slide and styles it as a blank-line marker ──
+        {
+            QTextDocument doc;
+            LyricsSyntaxHighlighter highlighter(&doc);
+            doc.setPlainText(QStringLiteral(
+                "[Verse 1]\n"
+                "Alone\n"
+                "~\n"
+                "\n"
+                "~\n"
+                "Making you feel so far away"
+            ));
+            highlighter.rehighlight();
+
+            const QTextBlock bAlone = doc.findBlockByNumber(1);
+            const QTextBlock bTildeBottom = doc.findBlockByNumber(2);
+            const QTextBlock bTildeTop = doc.findBlockByNumber(4);
+            const QTextBlock bMaking = doc.findBlockByNumber(5);
+
+            QCOMPARE(bAlone.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentEven));
+            QCOMPARE(bTildeBottom.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentEven));
+            QCOMPARE(bTildeTop.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentOdd));
+            QCOMPARE(bMaking.userState(), static_cast<int>(LyricsSyntaxHighlighter::StateInComponentOdd));
+
+            const auto ranges = bTildeBottom.layout()->formats();
+            QVERIFY(!ranges.isEmpty());
+            QCOMPARE(ranges.first().format.fontWeight(), static_cast<int>(QFont::Bold));
+        }
+
+        // ── 4. SlidePreview QQuickText preserves exact 2-line height for BOTH trailing ("Alone\n") and leading ("\nAlone") blank lines ──
+        {
+            QQmlEngine qmlEngine;
+            qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
+            AppContext appCtx(&qmlEngine);
+            qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+            qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+            QQmlComponent comp(&qmlEngine, QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"));
+            QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+            std::unique_ptr<QQuickItem> preview(qobject_cast<QQuickItem*>(comp.create(qmlEngine.rootContext())));
+            QVERIFY(preview != nullptr);
+            preview->setWidth(1920);
+            preview->setHeight(1080);
+            preview->setProperty("layoutName", QStringLiteral("Default"));
+
+            QQuickItem* txtItem = preview->findChild<QQuickItem*>(QStringLiteral("textDisplayItem"));
+            QVERIFY(txtItem != nullptr);
+
+            preview->setProperty("slideText", QStringLiteral("Alone"));
+            const qreal h1 = txtItem->property("contentHeight").toReal();
+            QVERIFY(h1 > 20.0);
+
+            preview->setProperty("slideText", QStringLiteral("Alone\n"));
+            const qreal hTrailingBlank = txtItem->property("contentHeight").toReal();
+
+            preview->setProperty("slideText", QStringLiteral("\nAlone"));
+            const qreal hLeadingBlank = txtItem->property("contentHeight").toReal();
+
+            preview->setProperty("slideText", QStringLiteral("Alone\n\n"));
+            const qreal hTwoTrailingBlanks = txtItem->property("contentHeight").toReal();
+
+            QVERIFY2(qAbs(hTrailingBlank - 2.0 * h1) < 2.0,
+                     qPrintable(QStringLiteral("Expected 2-line height (%1), got %2").arg(2.0 * h1).arg(hTrailingBlank)));
+            QVERIFY2(qAbs(hLeadingBlank - hTrailingBlank) < 1.0,
+                     qPrintable(QStringLiteral("Leading (%1) vs Trailing (%2) blank line height mismatch").arg(hLeadingBlank).arg(hTrailingBlank)));
+            QVERIFY2(qAbs(hTwoTrailingBlanks - 3.0 * h1) < 3.0,
+                     qPrintable(QStringLiteral("Expected 3-line height (%1), got %2").arg(3.0 * h1).arg(hTwoTrailingBlanks)));
+        }
+    }
 };
 
 QTEST_MAIN(GUITests)
