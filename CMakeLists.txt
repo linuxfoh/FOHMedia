@@ -306,7 +306,53 @@ qt6_add_shaders(FOHMedia "fohmedia_shaders"
         shaders/rounded_clip.frag
 )
 
-# Copy the resource files after compilation
+# --- Bitfocus Companion Module Packaging ---
+set(COMPANION_MODULE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/companion-module-fohmedia")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${COMPANION_MODULE_DIR}/package.json"
+    "${COMPANION_MODULE_DIR}/companion/manifest.json"
+)
+file(READ "${COMPANION_MODULE_DIR}/companion/manifest.json" COMPANION_MANIFEST_JSON)
+file(READ "${COMPANION_MODULE_DIR}/package.json" COMPANION_PACKAGE_JSON)
+string(JSON COMPANION_MODULE_ID GET "${COMPANION_MANIFEST_JSON}" "id")
+string(JSON COMPANION_MODULE_VERSION GET "${COMPANION_PACKAGE_JSON}" "version")
+string(REGEX REPLACE "[^a-zA-Z0-9.-]" "-" COMPANION_MODULE_SAFE_STEM "${COMPANION_MODULE_ID}-${COMPANION_MODULE_VERSION}")
+string(REGEX REPLACE "-+" "-" COMPANION_MODULE_SAFE_STEM "${COMPANION_MODULE_SAFE_STEM}")
+set(COMPANION_MODULE_TGZ_NAME "${COMPANION_MODULE_SAFE_STEM}.tgz")
+set(COMPANION_BUILT_TGZ "${CMAKE_BINARY_DIR}/companion-module/${COMPANION_MODULE_TGZ_NAME}")
+
+file(GLOB_RECURSE COMPANION_MODULE_SOURCES CONFIGURE_DEPENDS
+    "${COMPANION_MODULE_DIR}/src/*.ts"
+    "${COMPANION_MODULE_DIR}/companion/*"
+)
+
+add_custom_command(
+    OUTPUT "${COMPANION_BUILT_TGZ}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DCOMPANION_SOURCE_DIR=${COMPANION_MODULE_DIR}"
+        "-DOUTPUT_TGZ=${COMPANION_BUILT_TGZ}"
+        "-DEXPECTED_TGZ_NAME=${COMPANION_MODULE_TGZ_NAME}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_companion_module.cmake"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_companion_module.cmake"
+        "${COMPANION_MODULE_DIR}/package.json"
+        "${COMPANION_MODULE_DIR}/package-lock.json"
+        "${COMPANION_MODULE_DIR}/tsconfig.json"
+        ${COMPANION_MODULE_SOURCES}
+    COMMENT "Building and packaging Bitfocus Companion module (${COMPANION_MODULE_TGZ_NAME})..."
+    VERBATIM
+)
+
+add_custom_target(companion_module ALL DEPENDS "${COMPANION_BUILT_TGZ}")
+add_dependencies(FOHMedia companion_module)
+
+if (APPLE)
+    set(FOHMEDIA_COMPANION_STAGE_DIR "$<TARGET_BUNDLE_DIR:FOHMedia>/Contents/Resources/companion")
+else()
+    set(FOHMEDIA_COMPANION_STAGE_DIR "$<TARGET_FILE_DIR:FOHMedia>/companion")
+endif()
+
+# Copy the resource files and packaged Companion module after compilation
 if (APPLE)
     add_custom_command(TARGET FOHMedia POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:FOHMedia>/Contents/Resources"
@@ -315,6 +361,11 @@ if (APPLE)
             "${CMAKE_CURRENT_SOURCE_DIR}/Media/logo0.png"
             "${CMAKE_CURRENT_SOURCE_DIR}/Media/BebasNeue-Regular.ttf"
             "$<TARGET_BUNDLE_DIR:FOHMedia>/Contents/Resources"
+            COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOHMEDIA_COMPANION_STAGE_DIR}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${FOHMEDIA_COMPANION_STAGE_DIR}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${COMPANION_BUILT_TGZ}"
+            "${FOHMEDIA_COMPANION_STAGE_DIR}/${COMPANION_MODULE_TGZ_NAME}"
     )
 else()
     add_custom_command(TARGET FOHMedia POST_BUILD
@@ -322,8 +373,29 @@ else()
             "${CMAKE_CURRENT_SOURCE_DIR}/Media/logo0.png"
             "${CMAKE_CURRENT_SOURCE_DIR}/Media/BebasNeue-Regular.ttf"
             $<TARGET_FILE_DIR:FOHMedia>
+            COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOHMEDIA_COMPANION_STAGE_DIR}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${FOHMEDIA_COMPANION_STAGE_DIR}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${COMPANION_BUILT_TGZ}"
+            "${FOHMEDIA_COMPANION_STAGE_DIR}/${COMPANION_MODULE_TGZ_NAME}"
     )
 endif()
+
+# Keep staged Companion .tgz up-to-date even when only Companion TypeScript/manifest files change
+set(COMPANION_STAGE_STAMP "${CMAKE_BINARY_DIR}/companion-module/.staged-$<CONFIG>.stamp")
+add_custom_command(
+    OUTPUT "${COMPANION_STAGE_STAMP}"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOHMEDIA_COMPANION_STAGE_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${FOHMEDIA_COMPANION_STAGE_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${COMPANION_BUILT_TGZ}"
+        "${FOHMEDIA_COMPANION_STAGE_DIR}/${COMPANION_MODULE_TGZ_NAME}"
+    COMMAND ${CMAKE_COMMAND} -E touch "${COMPANION_STAGE_STAMP}"
+    DEPENDS FOHMedia "${COMPANION_BUILT_TGZ}"
+    COMMENT "Staging Companion module package (${COMPANION_MODULE_TGZ_NAME}) into application output..."
+    VERBATIM
+)
+add_custom_target(stage_companion_module ALL DEPENDS "${COMPANION_STAGE_STAMP}")
 
 if (WIN32)
     # Find and run windeployqt to automatically copy all required Qt DLLs next to the executable
@@ -348,18 +420,19 @@ if (APPLE)
     if (MACDEPLOYQT_EXECUTABLE)
         set(MAC_DEPLOY_LIBPATHS -libpath=/opt/homebrew/opt/abseil/lib -libpath=/opt/homebrew/opt/protobuf/lib)
         add_custom_target(deploy_mac
-            DEPENDS FOHMedia
+            DEPENDS FOHMedia stage_companion_module
             COMMAND "${MACDEPLOYQT_EXECUTABLE}" "$<TARGET_BUNDLE_DIR:FOHMedia>" -qmldir="${CMAKE_CURRENT_SOURCE_DIR}/qml" ${MAC_DEPLOY_LIBPATHS} -always-overwrite -appstore-compliant -codesign=-
             COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_DIR:FOHMedia>/Contents/PlugIns/sqldrivers"
             COMMENT "Running macdeployqt to bundle Qt frameworks and plugins..."
         )
         add_custom_target(create_dmg
-            DEPENDS deploy_mac
+            DEPENDS deploy_mac stage_companion_module
             COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/scripts/package_macos_dmg.sh"
                     "$<TARGET_BUNDLE_DIR:FOHMedia>"
                     "${CMAKE_BINARY_DIR}/FOHMedia.dmg"
                     "${CMAKE_CURRENT_SOURCE_DIR}/Media/FOHMedia.icns"
                     "FOHMedia"
+                    "${COMPANION_BUILT_TGZ}"
             COMMENT "Creating standard macOS Drag-and-Drop DMG installer package with custom icon..."
         )
     endif()
@@ -374,12 +447,13 @@ if(UNIX AND NOT APPLE)
 
     # Add custom target for generating tar.gz using linuxdeployqt
     add_custom_target(create_tar_gz
-        DEPENDS FOHMedia
+        DEPENDS FOHMedia stage_companion_module
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/scripts/linux/package_linux_tar_gz.sh"
                 "$<TARGET_FILE:FOHMedia>"
                 "${CMAKE_BINARY_DIR}/FOHMedia-1.0.0-linux.tar.gz"
                 "${CMAKE_CURRENT_SOURCE_DIR}"
                 "${QMAKE_EXECUTABLE}"
+                "${COMPANION_BUILT_TGZ}"
         COMMENT "Creating standalone tar.gz for Linux with linuxdeployqt..."
     )
 endif()
@@ -400,12 +474,17 @@ add_test(NAME GUITests COMMAND FOHMedia_GUITest)
 
 # --- Installation & Packaging ---
 install(TARGETS FOHMedia DESTINATION .)
-install(FILES 
-    "$<TARGET_RUNTIME_DLLS:FOHMedia>"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Media/logo0.png"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Media/BebasNeue-Regular.ttf"
-    DESTINATION .
-)
+if (APPLE)
+    install(FILES "${COMPANION_BUILT_TGZ}" DESTINATION "Companion")
+else()
+    install(FILES
+        "$<TARGET_RUNTIME_DLLS:FOHMedia>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Media/logo0.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Media/BebasNeue-Regular.ttf"
+        DESTINATION .
+    )
+    install(FILES "${COMPANION_BUILT_TGZ}" DESTINATION "companion")
+endif()
 
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.txt")
 
@@ -433,7 +512,7 @@ if (WIN32)
     
     # Explicit custom target for CPack so it appears in IDE target lists
     add_custom_target(create_installer
-        DEPENDS FOHMedia
+        DEPENDS FOHMedia stage_companion_module
         COMMAND ${CMAKE_CPACK_COMMAND} -G NSIS
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         COMMENT "Generating Windows Installer via CPack..."

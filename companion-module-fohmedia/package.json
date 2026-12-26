@@ -8,6 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -w -p tsconfig.json",
+    "prepackage": "npm run build",
     "package": "companion-module-build",
     "test:e2e": "node scripts/e2e-test.mjs"
   },

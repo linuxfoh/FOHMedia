@@ -56,6 +56,13 @@ jobs:
       with:
         python-version: '3.x'
 
+    - name: Set up Node.js (for Companion module)
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: 'npm'
+        cache-dependency-path: companion-module-fohmedia/package-lock.json
+
     - name: Install aqtinstall
       run: |
         python -m pip install --upgrade pip

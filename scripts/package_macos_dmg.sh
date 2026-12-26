@@ -5,9 +5,19 @@ APP_BUNDLE="${1:-}"
 OUTPUT_DMG="${2:-}"
 ICON_PATH="${3:-}"
 VOL_NAME="${4:-FOHMedia}"
+COMPANION_TGZ="${5:-}"
+COMPANION_TGZ_EXPLICIT=false
+if [ -n "$COMPANION_TGZ" ]; then
+    COMPANION_TGZ_EXPLICIT=true
+fi
 
 if [ -z "$APP_BUNDLE" ] || [ -z "$OUTPUT_DMG" ]; then
-    echo "Usage: $0 <AppBundlePath> <OutputDmgPath> [IconPath] [VolumeName]"
+    echo "Usage: $0 <AppBundlePath> <OutputDmgPath> [IconPath] [VolumeName] [CompanionTgzPath]"
+    exit 1
+fi
+
+if [ "$COMPANION_TGZ_EXPLICIT" = true ] && [ ! -f "$COMPANION_TGZ" ]; then
+    echo "Error: Companion module package not found at $COMPANION_TGZ"
     exit 1
 fi
 
@@ -19,6 +29,31 @@ STAGING_APP="$STAGING_DIR/$(basename "$APP_BUNDLE")"
 echo "Staging DMG contents at $STAGING_DIR..."
 cp -R "$APP_BUNDLE" "$STAGING_APP"
 ln -s /Applications "$STAGING_DIR/Applications"
+
+# Auto-detect Companion .tgz inside app bundle Resources/companion if not explicitly passed
+if [ -z "$COMPANION_TGZ" ]; then
+    for candidate in "$APP_BUNDLE"/Contents/Resources/companion/*.tgz; do
+        if [ -f "$candidate" ]; then
+            COMPANION_TGZ="$candidate"
+            break
+        fi
+    done
+fi
+
+# Bundle Companion .tgz both inside FOHMedia.app/Contents/Resources/companion/ (permanent installation)
+# and in a top-level Companion/ folder on the DMG (directly selectable in browser file dialogs)
+if [ -n "$COMPANION_TGZ" ] && [ -f "$COMPANION_TGZ" ]; then
+    TGZ_BASENAME="$(basename "$COMPANION_TGZ")"
+    echo "Bundling Bitfocus Companion module package ($TGZ_BASENAME)..."
+    rm -rf "$STAGING_APP/Contents/Resources/companion"
+    mkdir -p "$STAGING_APP/Contents/Resources/companion"
+    cp "$COMPANION_TGZ" "$STAGING_APP/Contents/Resources/companion/$TGZ_BASENAME"
+    chmod 644 "$STAGING_APP/Contents/Resources/companion/$TGZ_BASENAME"
+
+    mkdir -p "$STAGING_DIR/Companion"
+    cp "$COMPANION_TGZ" "$STAGING_DIR/Companion/$TGZ_BASENAME"
+    chmod 644 "$STAGING_DIR/Companion/$TGZ_BASENAME"
+fi
 
 # Ensure PkgInfo and Bundle attribute are set on the application
 echo -n "APPL????" > "$STAGING_APP/Contents/PkgInfo"

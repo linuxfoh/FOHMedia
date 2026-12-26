@@ -5,9 +5,19 @@ EXE_PATH="${1:-}"
 OUTPUT_TAR="${2:-}"
 SOURCE_DIR="${3:-}"
 QMAKE_PATH="${4:-}"
+COMPANION_TGZ="${5:-}"
+COMPANION_TGZ_EXPLICIT=false
+if [ -n "$COMPANION_TGZ" ]; then
+    COMPANION_TGZ_EXPLICIT=true
+fi
 
 if [ -z "$EXE_PATH" ] || [ -z "$OUTPUT_TAR" ] || [ -z "$SOURCE_DIR" ]; then
-    echo "Usage: $0 <ExecutablePath> <OutputTarGzPath> <SourceDir> [QMakePath]"
+    echo "Usage: $0 <ExecutablePath> <OutputTarGzPath> <SourceDir> [QMakePath] [CompanionTgzPath]"
+    exit 1
+fi
+
+if [ "$COMPANION_TGZ_EXPLICIT" = true ] && [ ! -f "$COMPANION_TGZ" ]; then
+    echo "Error: Companion module package not found at $COMPANION_TGZ"
     exit 1
 fi
 
@@ -134,6 +144,24 @@ linuxdeploy --appdir "$APP_DIR" \
     -d "$APP_DIR/usr/share/applications/FOHMedia.desktop" \
     -i "$APP_DIR/usr/share/icons/hicolor/192x192/apps/FOHMedia.png" \
     --plugin qt
+
+if [ -z "$COMPANION_TGZ" ]; then
+    for candidate in "${EXE_PATH%/*}"/companion/*.tgz; do
+        if [ -f "$candidate" ]; then
+            COMPANION_TGZ="$candidate"
+            break
+        fi
+    done
+fi
+
+if [ -n "$COMPANION_TGZ" ] && [ -f "$COMPANION_TGZ" ]; then
+    TGZ_BASENAME="$(basename "$COMPANION_TGZ")"
+    echo "Bundling Bitfocus Companion module package ($TGZ_BASENAME)..."
+    mkdir -p "$APP_DIR/companion" "$APP_DIR/usr/share/fohmedia/companion"
+    cp "$COMPANION_TGZ" "$APP_DIR/companion/$TGZ_BASENAME"
+    cp "$COMPANION_TGZ" "$APP_DIR/usr/share/fohmedia/companion/$TGZ_BASENAME"
+    chmod 644 "$APP_DIR/companion/$TGZ_BASENAME" "$APP_DIR/usr/share/fohmedia/companion/$TGZ_BASENAME"
+fi
 
 echo "Creating compressed tar.gz at $OUTPUT_TAR..."
 rm -f "$OUTPUT_TAR"
