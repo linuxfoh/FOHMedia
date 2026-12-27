@@ -288,6 +288,7 @@ qt_add_qml_module(FOHMedia
         qml/LayoutLayersPanel.qml
         qml/ResizableCanvasItem.qml
         qml/SlidePreview.qml
+        qml/TextDropShadow.qml
         qml/TimerControlCard.qml
         qml/LiveOutputWindow.qml
         qml/DisplaysView.qml
@@ -304,6 +305,8 @@ qt6_add_shaders(FOHMedia "fohmedia_shaders"
     FILES
         shaders/cross_dissolve.frag
         shaders/rounded_clip.frag
+        shaders/drop_shadow_h.frag
+        shaders/drop_shadow.frag
 )
 
 # --- Bitfocus Companion Module Packaging ---
@@ -461,11 +464,18 @@ endif()
 # --- Testing ---
 add_executable(FOHMedia_GUITest tests/GUITests.cpp)
 target_link_libraries(FOHMedia_GUITest PRIVATE fohmedia_core Qt6::Test)
+qt_add_resources(FOHMedia_GUITest "fohmedia_test_qml"
+    PREFIX "/fohmedia"
+    FILES
+        qml/TextDropShadow.qml
+)
 qt6_add_shaders(FOHMedia_GUITest "fohmedia_test_shaders"
     PREFIX "/fohmedia"
     FILES
         shaders/cross_dissolve.frag
         shaders/rounded_clip.frag
+        shaders/drop_shadow_h.frag
+        shaders/drop_shadow.frag
 )
 add_test(NAME GUITests COMMAND FOHMedia_GUITest)
 

@@ -120,6 +120,11 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
             w[QStringLiteral("italic")] = layout.isItalic;
             w[QStringLiteral("allCaps")] = layout.allCaps;
             w[QStringLiteral("alignment")] = static_cast<int>(layout.alignment);
+            w[QStringLiteral("shadowEnabled")] = layout.shadowEnabled;
+            w[QStringLiteral("shadowColor")] = toCssColor(layout.shadowColor);
+            w[QStringLiteral("shadowBlur")] = layout.shadowBlur;
+            w[QStringLiteral("shadowOffsetX")] = layout.shadowOffsetX;
+            w[QStringLiteral("shadowOffsetY")] = layout.shadowOffsetY;
             widgets.append(w);
         }
 
@@ -143,6 +148,11 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
             w[QStringLiteral("italic")] = layout.nextIsItalic;
             w[QStringLiteral("allCaps")] = layout.nextAllCaps;
             w[QStringLiteral("alignment")] = static_cast<int>(layout.nextAlignment);
+            w[QStringLiteral("shadowEnabled")] = layout.nextShadowEnabled;
+            w[QStringLiteral("shadowColor")] = toCssColor(layout.nextShadowColor);
+            w[QStringLiteral("shadowBlur")] = layout.nextShadowBlur;
+            w[QStringLiteral("shadowOffsetX")] = layout.nextShadowOffsetX;
+            w[QStringLiteral("shadowOffsetY")] = layout.nextShadowOffsetY;
             widgets.append(w);
         }
 
@@ -167,6 +177,11 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
             w[QStringLiteral("bold")] = t.isBold;
             w[QStringLiteral("italic")] = t.isItalic;
             w[QStringLiteral("alignment")] = static_cast<int>(t.alignment);
+            w[QStringLiteral("shadowEnabled")] = t.shadowEnabled;
+            w[QStringLiteral("shadowColor")] = toCssColor(t.shadowColor);
+            w[QStringLiteral("shadowBlur")] = t.shadowBlur;
+            w[QStringLiteral("shadowOffsetX")] = t.shadowOffsetX;
+            w[QStringLiteral("shadowOffsetY")] = t.shadowOffsetY;
             widgets.append(w);
         }
 
@@ -194,6 +209,11 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
                 w[QStringLiteral("italic")] = el.isItalic;
                 w[QStringLiteral("allCaps")] = el.allCaps;
                 w[QStringLiteral("alignment")] = static_cast<int>(el.alignment);
+                w[QStringLiteral("shadowEnabled")] = el.shadowEnabled;
+                w[QStringLiteral("shadowColor")] = toCssColor(el.shadowColor);
+                w[QStringLiteral("shadowBlur")] = el.shadowBlur;
+                w[QStringLiteral("shadowOffsetX")] = el.shadowOffsetX;
+                w[QStringLiteral("shadowOffsetY")] = el.shadowOffsetY;
             }
             widgets.append(w);
         }

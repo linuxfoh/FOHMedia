@@ -34,6 +34,11 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(bool selectedIsItalic READ selectedIsItalic WRITE setSelectedIsItalic NOTIFY selectedStyleChanged)
     Q_PROPERTY(bool selectedAllCaps READ selectedAllCaps WRITE setSelectedAllCaps NOTIFY selectedStyleChanged)
     Q_PROPERTY(int selectedAlignment READ selectedAlignment WRITE setSelectedAlignment NOTIFY selectedStyleChanged)
+    Q_PROPERTY(bool selectedShadowEnabled READ selectedShadowEnabled WRITE setSelectedShadowEnabled NOTIFY selectedStyleChanged)
+    Q_PROPERTY(QColor selectedShadowColor READ selectedShadowColor WRITE setSelectedShadowColor NOTIFY selectedStyleChanged)
+    Q_PROPERTY(int selectedShadowBlur READ selectedShadowBlur WRITE setSelectedShadowBlur NOTIFY selectedStyleChanged)
+    Q_PROPERTY(int selectedShadowOffsetX READ selectedShadowOffsetX WRITE setSelectedShadowOffsetX NOTIFY selectedStyleChanged)
+    Q_PROPERTY(int selectedShadowOffsetY READ selectedShadowOffsetY WRITE setSelectedShadowOffsetY NOTIFY selectedStyleChanged)
 
     // Canvas properties
     Q_PROPERTY(int canvasWidth READ canvasWidth WRITE setCanvasWidth NOTIFY activeLayoutChanged)
@@ -52,6 +57,11 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(bool isItalic READ isItalic WRITE setIsItalic NOTIFY activeLayoutChanged)
     Q_PROPERTY(bool allCaps READ allCaps WRITE setAllCaps NOTIFY activeLayoutChanged)
     Q_PROPERTY(int alignment READ alignment WRITE setAlignment NOTIFY activeLayoutChanged)
+    Q_PROPERTY(bool shadowEnabled READ shadowEnabled WRITE setShadowEnabled NOTIFY activeLayoutChanged)
+    Q_PROPERTY(QColor shadowColor READ shadowColor WRITE setShadowColor NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int shadowBlur READ shadowBlur WRITE setShadowBlur NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int shadowOffsetX READ shadowOffsetX WRITE setShadowOffsetX NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int shadowOffsetY READ shadowOffsetY WRITE setShadowOffsetY NOTIFY activeLayoutChanged)
     Q_PROPERTY(int mainTextZOrder READ mainTextZOrder NOTIFY layersChanged)
     Q_PROPERTY(bool mainTextLocked READ mainTextLocked NOTIFY layersChanged)
 
@@ -65,6 +75,11 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(bool nextIsItalic READ nextIsItalic WRITE setNextIsItalic NOTIFY activeLayoutChanged)
     Q_PROPERTY(bool nextAllCaps READ nextAllCaps WRITE setNextAllCaps NOTIFY activeLayoutChanged)
     Q_PROPERTY(int nextAlignment READ nextAlignment WRITE setNextAlignment NOTIFY activeLayoutChanged)
+    Q_PROPERTY(bool nextShadowEnabled READ nextShadowEnabled WRITE setNextShadowEnabled NOTIFY activeLayoutChanged)
+    Q_PROPERTY(QColor nextShadowColor READ nextShadowColor WRITE setNextShadowColor NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int nextShadowBlur READ nextShadowBlur WRITE setNextShadowBlur NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int nextShadowOffsetX READ nextShadowOffsetX WRITE setNextShadowOffsetX NOTIFY activeLayoutChanged)
+    Q_PROPERTY(int nextShadowOffsetY READ nextShadowOffsetY WRITE setNextShadowOffsetY NOTIFY activeLayoutChanged)
     Q_PROPERTY(int nextTextZOrder READ nextTextZOrder NOTIFY layersChanged)
     Q_PROPERTY(bool nextTextLocked READ nextTextLocked NOTIFY layersChanged)
 
@@ -157,6 +172,11 @@ public:
     bool selectedIsItalic() const;
     bool selectedAllCaps() const;
     int selectedAlignment() const;
+    bool selectedShadowEnabled() const;
+    QColor selectedShadowColor() const;
+    int selectedShadowBlur() const;
+    int selectedShadowOffsetX() const;
+    int selectedShadowOffsetY() const;
     int canvasWidth() const;
     int canvasHeight() const;
     QColor backgroundColor() const;
@@ -172,6 +192,11 @@ public:
     bool isItalic() const;
     bool allCaps() const;
     int alignment() const;
+    bool shadowEnabled() const;
+    QColor shadowColor() const;
+    int shadowBlur() const;
+    int shadowOffsetX() const;
+    int shadowOffsetY() const;
     int mainTextZOrder() const;
     bool mainTextLocked() const;
 
@@ -184,6 +209,11 @@ public:
     bool nextIsItalic() const;
     bool nextAllCaps() const;
     int nextAlignment() const;
+    bool nextShadowEnabled() const;
+    QColor nextShadowColor() const;
+    int nextShadowBlur() const;
+    int nextShadowOffsetX() const;
+    int nextShadowOffsetY() const;
     int nextTextZOrder() const;
     bool nextTextLocked() const;
 
@@ -217,6 +247,11 @@ public:
     void setSelectedIsItalic(bool italic);
     void setSelectedAllCaps(bool caps);
     void setSelectedAlignment(int align);
+    void setSelectedShadowEnabled(bool enabled);
+    void setSelectedShadowColor(const QColor& color);
+    void setSelectedShadowBlur(int blur);
+    void setSelectedShadowOffsetX(int offsetX);
+    void setSelectedShadowOffsetY(int offsetY);
     void setCanvasWidth(int width);
     void setCanvasHeight(int height);
     void setBackgroundColor(const QColor& color);
@@ -231,6 +266,11 @@ public:
     void setIsItalic(bool italic);
     void setAllCaps(bool caps);
     void setAlignment(int align);
+    void setShadowEnabled(bool enabled);
+    void setShadowColor(const QColor& color);
+    void setShadowBlur(int blur);
+    void setShadowOffsetX(int offsetX);
+    void setShadowOffsetY(int offsetY);
 
     void setHasNextText(bool hasNext);
     void setNextTextBounds(const QRect& bounds);
@@ -241,6 +281,11 @@ public:
     void setNextIsItalic(bool italic);
     void setNextAllCaps(bool caps);
     void setNextAlignment(int align);
+    void setNextShadowEnabled(bool enabled);
+    void setNextShadowColor(const QColor& color);
+    void setNextShadowBlur(int blur);
+    void setNextShadowOffsetX(int offsetX);
+    void setNextShadowOffsetY(int offsetY);
 
     void setHasSlideImage(bool hasImg);
     void setSlideImageBounds(const QRect& bounds);

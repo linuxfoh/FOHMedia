@@ -298,6 +298,11 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
     map["isBold"] = layout.isBold;
     map["isItalic"] = layout.isItalic;
     map["allCaps"] = layout.allCaps;
+    map["shadowEnabled"] = layout.shadowEnabled;
+    map["shadowColor"] = layout.shadowColor.name(QColor::HexArgb);
+    map["shadowBlur"] = layout.shadowBlur;
+    map["shadowOffsetX"] = layout.shadowOffsetX;
+    map["shadowOffsetY"] = layout.shadowOffsetY;
     map["backgroundColor"] = layout.backgroundColor.name(QColor::HexArgb);
     map["alignment"] = static_cast<int>(layout.alignment);
     map["hasNextText"] = layout.hasNextText;
@@ -317,6 +322,11 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
     map["nextIsItalic"] = layout.nextIsItalic;
     map["nextAllCaps"] = layout.nextAllCaps;
     map["nextAlignment"] = static_cast<int>(layout.nextAlignment);
+    map["nextShadowEnabled"] = layout.nextShadowEnabled;
+    map["nextShadowColor"] = layout.nextShadowColor.name(QColor::HexArgb);
+    map["nextShadowBlur"] = layout.nextShadowBlur;
+    map["nextShadowOffsetX"] = layout.nextShadowOffsetX;
+    map["nextShadowOffsetY"] = layout.nextShadowOffsetY;
     map["backgroundImage"] = layout.backgroundImage;
 
     map["hasSlideImage"] = layout.hasSlideImage;

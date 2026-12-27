@@ -6147,6 +6147,375 @@ private slots:
             QCOMPARE(leContent.count("if (!AppContext.settingsManager.arrangementPrefixEnabled)"), 1);
         }
     }
+
+    void testLayoutDropShadowEndToEnd() {
+        // 1. SlideLayout, SlideLayoutTimer, and SlideLayoutElement JSON round-trip (including explicit 0 blur/offset & legacy defaults)
+        {
+            SlideLayout src;
+            src.name = QStringLiteral("OverlayShadowTest");
+            src.backgroundColor = QColor(0, 0, 0, 0);
+            src.shadowEnabled = true;
+            src.shadowColor = QColor(10, 20, 30, 210);
+            src.shadowBlur = 14;
+            src.shadowOffsetX = -4;
+            src.shadowOffsetY = 6;
+
+            src.hasNextText = true;
+            src.nextShadowEnabled = true;
+            src.nextShadowColor = QColor(0, 0, 0, 180);
+            src.nextShadowBlur = 0; // Explicit hard shadow (0 blur) must preserve 0, not fall back to default 8
+            src.nextShadowOffsetX = 0;
+            src.nextShadowOffsetY = 0;
+
+            SlideLayoutTimer tmr;
+            tmr.timerId = QStringLiteral("countdown1");
+            tmr.shadowEnabled = true;
+            tmr.shadowColor = QColor(0, 0, 0, 230);
+            tmr.shadowBlur = 12;
+            tmr.shadowOffsetX = 5;
+            tmr.shadowOffsetY = 5;
+            src.timers.append(tmr);
+
+            SlideLayoutElement customEl;
+            customEl.elementId = QStringLiteral("ComponentName_1");
+            customEl.shadowEnabled = true;
+            customEl.shadowColor = QColor(5, 10, 15, 195);
+            customEl.shadowBlur = 6;
+            customEl.shadowOffsetX = 2;
+            customEl.shadowOffsetY = 4;
+            src.customElements.append(customEl);
+
+            const SlideLayout loaded = SlideLayout::fromJson(src.toJson());
+            QCOMPARE(loaded.shadowEnabled, true);
+            QCOMPARE(loaded.shadowColor, QColor(10, 20, 30, 210));
+            QCOMPARE(loaded.shadowBlur, 14);
+            QCOMPARE(loaded.shadowOffsetX, -4);
+            QCOMPARE(loaded.shadowOffsetY, 6);
+
+            QCOMPARE(loaded.nextShadowEnabled, true);
+            QCOMPARE(loaded.nextShadowColor, QColor(0, 0, 0, 180));
+            QCOMPARE(loaded.nextShadowBlur, 0);
+            QCOMPARE(loaded.nextShadowOffsetX, 0);
+            QCOMPARE(loaded.nextShadowOffsetY, 0);
+
+            QCOMPARE(loaded.timers.size(), 1);
+            QCOMPARE(loaded.timers[0].shadowEnabled, true);
+            QCOMPARE(loaded.timers[0].shadowColor, QColor(0, 0, 0, 230));
+            QCOMPARE(loaded.timers[0].shadowBlur, 12);
+            QCOMPARE(loaded.timers[0].shadowOffsetX, 5);
+            QCOMPARE(loaded.timers[0].shadowOffsetY, 5);
+
+            QCOMPARE(loaded.customElements.size(), 1);
+            QCOMPARE(loaded.customElements[0].shadowEnabled, true);
+            QCOMPARE(loaded.customElements[0].shadowColor, QColor(5, 10, 15, 195));
+            QCOMPARE(loaded.customElements[0].shadowBlur, 6);
+            QCOMPARE(loaded.customElements[0].shadowOffsetX, 2);
+            QCOMPARE(loaded.customElements[0].shadowOffsetY, 4);
+
+            // Legacy JSON without shadow keys: disabled by default, ready-to-use defaults when toggled on
+            QJsonObject legacyObj;
+            legacyObj[QStringLiteral("name")] = QStringLiteral("LegacyNoShadow");
+            const SlideLayout legacy = SlideLayout::fromJson(legacyObj);
+            QCOMPARE(legacy.shadowEnabled, false);
+            QCOMPARE(legacy.shadowColor, QColor(0, 0, 0, 200));
+            QCOMPARE(legacy.shadowBlur, 8);
+            QCOMPARE(legacy.shadowOffsetX, 3);
+            QCOMPARE(legacy.shadowOffsetY, 3);
+            QCOMPARE(legacy.nextShadowEnabled, false);
+
+            // StageProtocol serialization check for Chromecast & WebStageServer
+            const StageProtocol::LayoutPayload payload = StageProtocol::buildLayoutPayload(src, QStringLiteral("OverlayShadowTest"), false);
+            QVERIFY(payload.isValid());
+            const QJsonArray widgets = QJsonDocument::fromJson(payload.compactJsonUtf8).object()[QStringLiteral("widgets")].toArray();
+            QCOMPARE(widgets.size(), 4);
+            bool checkedMain = false, checkedNext = false, checkedTimer = false, checkedCustom = false;
+            for (const QJsonValue& v : widgets) {
+                const QJsonObject w = v.toObject();
+                const QString kind = w[QStringLiteral("kind")].toString();
+                if (kind == QLatin1String("mainText")) {
+                    checkedMain = true;
+                    QCOMPARE(w[QStringLiteral("shadowEnabled")].toBool(), true);
+                    QCOMPARE(w[QStringLiteral("shadowBlur")].toInt(), 14);
+                    QCOMPARE(w[QStringLiteral("shadowOffsetX")].toInt(), -4);
+                    QCOMPARE(w[QStringLiteral("shadowOffsetY")].toInt(), 6);
+                    QVERIFY(w[QStringLiteral("shadowColor")].toString().startsWith(QLatin1String("rgba(10, 20, 30,")));
+                } else if (kind == QLatin1String("nextText")) {
+                    checkedNext = true;
+                    QCOMPARE(w[QStringLiteral("shadowEnabled")].toBool(), true);
+                    QCOMPARE(w[QStringLiteral("shadowBlur")].toInt(), 0);
+                } else if (kind == QLatin1String("timer")) {
+                    checkedTimer = true;
+                    QCOMPARE(w[QStringLiteral("shadowEnabled")].toBool(), true);
+                    QCOMPARE(w[QStringLiteral("shadowBlur")].toInt(), 12);
+                } else if (kind == QLatin1String("ComponentName")) {
+                    checkedCustom = true;
+                    QCOMPARE(w[QStringLiteral("shadowEnabled")].toBool(), true);
+                    QCOMPARE(w[QStringLiteral("shadowBlur")].toInt(), 6);
+                }
+            }
+            QVERIFY(checkedMain && checkedNext && checkedTimer && checkedCustom);
+        }
+
+        // 2. LayoutEditorViewModel unified selection proxies, undo/redo, and Library::getLayoutProperties cache
+        {
+            LayoutEditorViewModel vm;
+            const QString testName = QStringLiteral("__TestDropShadow_%1").arg(QDateTime::currentMSecsSinceEpoch());
+            vm.createNewLayout(testName, 1920, 1080, QStringLiteral("confidence"));
+            QVERIFY(vm.hasActiveLayout());
+            const QString createdName = vm.layoutName();
+            const auto cleanup = qScopeGuard([&]() {
+                if (vm.hasActiveLayout() && vm.layoutName() == createdName) {
+                    vm.removeActiveLayout();
+                } else {
+                    const QString path = QDir(Library::layoutsDir()).filePath(createdName + QStringLiteral(".fohl"));
+                    QFile::remove(path);
+                    Library::invalidateLayoutCache(createdName);
+                }
+            });
+
+            // Main Text selection proxy & undo/redo
+            vm.setSelectedElementId(QStringLiteral("mainText"));
+            QCOMPARE(vm.selectedShadowEnabled(), false);
+            vm.setSelectedShadowEnabled(true);
+            QCOMPARE(vm.shadowEnabled(), true);
+            QCOMPARE(vm.selectedShadowEnabled(), true);
+            vm.setSelectedShadowColor(QColor(0, 0, 0, 220));
+            vm.setSelectedShadowBlur(16);
+            vm.setSelectedShadowOffsetX(5);
+            vm.setSelectedShadowOffsetY(7);
+            QCOMPARE(vm.shadowBlur(), 16);
+            QCOMPARE(vm.shadowOffsetX(), 5);
+            QCOMPARE(vm.shadowOffsetY(), 7);
+
+            // Timer & Custom element proxies
+            vm.addTimerToLayout(QStringLiteral("tmrA"));
+            vm.setSelectedElementId(QStringLiteral("timer_tmrA"));
+            vm.setSelectedShadowEnabled(true);
+            vm.setSelectedShadowBlur(10);
+            QCOMPARE(vm.selectedShadowEnabled(), true);
+            QCOMPARE(vm.selectedShadowBlur(), 10);
+
+            vm.addCustomElementToLayout(QStringLiteral("SlideCount_99"));
+            vm.setSelectedElementId(QStringLiteral("SlideCount_99"));
+            vm.setSelectedShadowEnabled(true);
+            vm.setSelectedShadowOffsetX(-3);
+            QCOMPARE(vm.selectedShadowEnabled(), true);
+            QCOMPARE(vm.selectedShadowOffsetX(), -3);
+
+            vm.flushPendingSave();
+            const QVariantMap props = Library::getLayoutProperties(createdName);
+            QCOMPARE(props.value(QStringLiteral("shadowEnabled")).toBool(), true);
+            QCOMPARE(props.value(QStringLiteral("shadowBlur")).toInt(), 16);
+            QCOMPARE(props.value(QStringLiteral("shadowOffsetX")).toInt(), 5);
+            QCOMPARE(props.value(QStringLiteral("shadowOffsetY")).toInt(), 7);
+
+            // Undo/Redo restores shadow properties cleanly
+            vm.setSelectedElementId(QStringLiteral("mainText"));
+            vm.setSelectedShadowEnabled(false);
+            QCOMPARE(vm.shadowEnabled(), false);
+            vm.undo();
+            QCOMPARE(vm.shadowEnabled(), true);
+            vm.redo();
+            QCOMPARE(vm.shadowEnabled(), false);
+        }
+
+        // 3. LayoutEditorView.qml & receiver.js wiring checks
+        {
+            QFile leFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LayoutEditorView.qml");
+            QVERIFY(leFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString leSrc = QString::fromUtf8(leFile.readAll());
+            QVERIFY(leSrc.contains(QStringLiteral("title: \"Drop Shadow\"")));
+            QVERIFY(leSrc.contains(QStringLiteral("id: shadowColorDialog")));
+            QVERIFY(leSrc.contains(QStringLiteral("shadowColorDialog.visible")));
+            QVERIFY(leSrc.contains(QStringLiteral("selectedShadowEnabled")));
+
+            QFile rxFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/receiver.js");
+            QVERIFY(rxFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString rxSrc = QString::fromUtf8(rxFile.readAll());
+            QVERIFY(rxSrc.contains(QStringLiteral("el.style.textShadow")));
+        }
+
+        // 4. Real GPU RHI pixel verification: white text over pure white background & transparent overlay
+        {
+            const int kW = 320;
+            const int kH = 180;
+            QQuickRenderControl renderControl;
+            QQuickWindow quickWindow(&renderControl);
+            quickWindow.setColor(QColor(0, 0, 0, 0));
+            quickWindow.setGeometry(0, 0, kW, kH);
+            if (!renderControl.initialize()) {
+                QSKIP("Headless QQuickRenderControl RHI backend unavailable in this environment");
+            }
+
+            QRhi* rhi = renderControl.rhi();
+            QVERIFY(rhi != nullptr);
+            std::unique_ptr<QRhiTexture> colorTex(rhi->newTexture(
+                QRhiTexture::RGBA8, QSize(kW, kH), 1,
+                QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+            QVERIFY(colorTex->create());
+            std::unique_ptr<QRhiRenderBuffer> dsBuf(rhi->newRenderBuffer(
+                QRhiRenderBuffer::DepthStencil, QSize(kW, kH), 1));
+            QVERIFY(dsBuf->create());
+            QRhiTextureRenderTargetDescription rtDesc(QRhiColorAttachment(colorTex.get()));
+            rtDesc.setDepthStencilBuffer(dsBuf.get());
+            std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget(rtDesc));
+            std::unique_ptr<QRhiRenderPassDescriptor> rp(rt->newCompatibleRenderPassDescriptor());
+            rt->setRenderPassDescriptor(rp.get());
+            QVERIFY(rt->create());
+            QQuickRenderTarget qrt = QQuickRenderTarget::fromRhiRenderTarget(rt.get());
+            if (rhi->isYUpInFramebuffer()) {
+                qrt.setMirrorVertically(true);
+            }
+            quickWindow.setRenderTarget(qrt);
+
+            auto renderFrame = [&](QImage& outImg) {
+                renderControl.polishItems();
+                renderControl.beginFrame();
+                renderControl.sync();
+                renderControl.render();
+                QRhiReadbackResult rb;
+                QRhiResourceUpdateBatch* batch = rhi->nextResourceUpdateBatch();
+                batch->readBackTexture(QRhiReadbackDescription(colorTex.get()), &rb);
+                renderControl.commandBuffer()->resourceUpdate(batch);
+                renderControl.endFrame();
+                if (!rb.data.isEmpty()) {
+                    outImg = QImage(reinterpret_cast<const uchar*>(rb.data.constData()),
+                                    rb.pixelSize.width(), rb.pixelSize.height(),
+                                    rb.pixelSize.width() * 4, QImage::Format_RGBA8888_Premultiplied).copy();
+                }
+            };
+
+            QQmlEngine qmlEngine;
+            qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
+            AppContext appCtx(&qmlEngine);
+            qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+            qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+            QQmlComponent comp(&qmlEngine, QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"));
+            QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+            std::unique_ptr<QQuickItem> preview(qobject_cast<QQuickItem*>(comp.create(qmlEngine.rootContext())));
+            QVERIFY(preview != nullptr);
+            preview->setParentItem(quickWindow.contentItem());
+            preview->setWidth(kW);
+            preview->setHeight(kH);
+            preview->setProperty("layoutName", QStringLiteral("OverlayWhiteTest"));
+            preview->setProperty("showBackground", true);
+            preview->setProperty("renderBackground", true);
+            preview->setProperty("renderText", true);
+            preview->setProperty("slideText", QStringLiteral("WHITE OVERLAY"));
+
+            QVariantMap whiteBgProps;
+            whiteBgProps[QStringLiteral("width")] = 320;
+            whiteBgProps[QStringLiteral("height")] = 180;
+            whiteBgProps[QStringLiteral("backgroundColor")] = QStringLiteral("#ffffffff"); // Pure white background
+            whiteBgProps[QStringLiteral("hasMainText")] = true;
+            whiteBgProps[QStringLiteral("textBoundsX")] = 10;
+            whiteBgProps[QStringLiteral("textBoundsY")] = 10;
+            whiteBgProps[QStringLiteral("textBoundsWidth")] = 300;
+            whiteBgProps[QStringLiteral("textBoundsHeight")] = 160;
+            whiteBgProps[QStringLiteral("fontFamily")] = QStringLiteral("Bebas Neue");
+            whiteBgProps[QStringLiteral("fontSize")] = 56;
+            whiteBgProps[QStringLiteral("fontColor")] = QStringLiteral("#ffffffff"); // Pure white text
+            whiteBgProps[QStringLiteral("shadowEnabled")] = false;
+            whiteBgProps[QStringLiteral("shadowColor")] = QStringLiteral("#e0000000");
+            whiteBgProps[QStringLiteral("shadowBlur")] = 10;
+            whiteBgProps[QStringLiteral("shadowOffsetX")] = 4;
+            whiteBgProps[QStringLiteral("shadowOffsetY")] = 4;
+            preview->setProperty("sharedLayoutProps", whiteBgProps);
+
+            auto countDarkPixels = [](const QImage& img) {
+                int dark = 0;
+                for (int y = 0; y < img.height(); ++y) {
+                    for (int x = 0; x < img.width(); ++x) {
+                        const QColor c = img.pixelColor(x, y);
+                        if (c.red() < 225 || c.green() < 225 || c.blue() < 225) {
+                            ++dark;
+                        }
+                    }
+                }
+                return dark;
+            };
+
+            // 4a. Without drop shadow: zero TextDropShadow objects instantiated & white text disappears into pure white background
+            QCOMPARE(preview->findChild<QObject*>(QStringLiteral("mainTextShadow")), nullptr);
+            QImage noShadowImg;
+            renderFrame(noShadowImg);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+            renderFrame(noShadowImg);
+            QVERIFY(!noShadowImg.isNull());
+            QCOMPARE(countDarkPixels(noShadowImg), 0);
+
+            // 4b. With 2-pass separable blurred drop shadow enabled: both RHI shaders compile cleanly and render dark shadow halo
+            whiteBgProps[QStringLiteral("shadowEnabled")] = true;
+            preview->setProperty("sharedLayoutProps", whiteBgProps);
+            QImage blurredShadowImg;
+            renderFrame(blurredShadowImg);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+            renderFrame(blurredShadowImg);
+            QVERIFY(preview->findChild<QObject*>(QStringLiteral("mainTextShadow")) != nullptr);
+            QObject* horizFx = preview->findChild<QObject*>(QStringLiteral("dropShadowHorizShaderEffect"));
+            QObject* shaderFx = preview->findChild<QObject*>(QStringLiteral("dropShadowShaderEffect"));
+            QVERIFY(horizFx != nullptr);
+            QVERIFY(shaderFx != nullptr);
+            QVERIFY2(horizFx->property("status").toInt() == 0,
+                     qPrintable(QStringLiteral("drop_shadow_h.frag shader error: %1").arg(horizFx->property("log").toString())));
+            QVERIFY2(shaderFx->property("status").toInt() == 0,
+                     qPrintable(QStringLiteral("drop_shadow.frag shader error: %1").arg(shaderFx->property("log").toString())));
+            const int blurredDarkCount = countDarkPixels(blurredShadowImg);
+            QVERIFY2(blurredDarkCount > 200,
+                     qPrintable(QStringLiteral("Expected visible blurred drop shadow pixels on white background, got %1").arg(blurredDarkCount)));
+
+            // 4c. Hard drop shadow (blur == 0) fast path also renders crisp dark shadow pixels with zero FBO shader active
+            whiteBgProps[QStringLiteral("shadowBlur")] = 0;
+            preview->setProperty("sharedLayoutProps", whiteBgProps);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QImage hardShadowImg;
+            renderFrame(hardShadowImg);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            renderFrame(hardShadowImg);
+            QCOMPARE(preview->findChild<QObject*>(QStringLiteral("dropShadowShaderEffect")), nullptr);
+            const int hardDarkCount = countDarkPixels(hardShadowImg);
+            QVERIFY2(hardDarkCount > 100,
+                     qPrintable(QStringLiteral("Expected visible hard drop shadow pixels on white background, got %1").arg(hardDarkCount)));
+
+            // 4d. Transparent broadcast overlay (#00000000): preserves 0-alpha background & exact premultiplied black shadow halo
+            QVariantMap overlayProps = whiteBgProps;
+            overlayProps[QStringLiteral("backgroundColor")] = QStringLiteral("#00000000");
+            overlayProps[QStringLiteral("shadowBlur")] = 10;
+            preview->setProperty("sharedLayoutProps", overlayProps);
+            QImage overlayImg;
+            renderFrame(overlayImg);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+            renderFrame(overlayImg);
+            QVERIFY(!overlayImg.isNull());
+            // Corner pixel stays 100% transparent
+            QCOMPARE(overlayImg.pixelColor(0, 0).alpha(), 0);
+            int translucentBlackShadowPixels = 0;
+            int opaqueWhiteGlyphPixels = 0;
+            for (int y = 0; y < overlayImg.height(); ++y) {
+                for (int x = 0; x < overlayImg.width(); ++x) {
+                    const QRgb px = overlayImg.pixel(x, y); // Format_RGBA8888_Premultiplied -> QRgb ARGB premul
+                    const int a = qAlpha(px);
+                    const int r = qRed(px);
+                    const int g = qGreen(px);
+                    const int b = qBlue(px);
+                    if (a > 20 && a < 220 && r == 0 && g == 0 && b == 0) {
+                        ++translucentBlackShadowPixels;
+                    } else if (a == 255 && r > 250 && g > 250 && b > 250) {
+                        ++opaqueWhiteGlyphPixels;
+                    }
+                }
+            }
+            QVERIFY2(translucentBlackShadowPixels > 100,
+                     qPrintable(QStringLiteral("Expected premultiplied translucent black shadow halo pixels on transparent overlay, got %1")
+                                    .arg(translucentBlackShadowPixels)));
+            QVERIFY2(opaqueWhiteGlyphPixels > 50,
+                     qPrintable(QStringLiteral("Expected crisp opaque white foreground glyph pixels, got %1")
+                                    .arg(opaqueWhiteGlyphPixels)));
+        }
+    }
 };
 
 QTEST_MAIN(GUITests)

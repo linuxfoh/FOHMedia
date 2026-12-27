@@ -158,6 +158,7 @@ Rectangle {
         anchors.centerIn: parent
         // Scale to fit the bounds of the SlidePreview while preserving aspect ratio
         readonly property real layoutScale: Math.min(root.width / Math.max(1, layoutContainer.width), root.height / Math.max(1, layoutContainer.height))
+        readonly property real effectiveDisplayScale: Math.max(0.05, layoutScale * root.dpr)
         transform: Scale {
             origin.x: layoutContainer.width / 2
             origin.y: layoutContainer.height / 2
@@ -361,6 +362,43 @@ Rectangle {
             smooth: true
         }
 
+        // Lazy-gated: zero TextDropShadow QQuickItems or bindings instantiated when shadowEnabled is false or slide text is empty
+        Loader {
+            id: mainTextShadowLoader
+            active: Boolean(layoutProps && layoutProps.shadowEnabled) &&
+                    root.renderText && !root.clearForeground &&
+                    (!layoutProps || layoutProps.hasMainText !== false) &&
+                    ((root.quickEditEnabled && textEditLoader.item) ? textEditLoader.item.text !== "" : root.slideText !== "")
+            z: (layoutProps && layoutProps.mainTextZOrder !== undefined) ? layoutProps.mainTextZOrder : 1
+            x: layoutProps.textBoundsX !== undefined ? layoutProps.textBoundsX : 0
+            y: layoutProps.textBoundsY !== undefined ? layoutProps.textBoundsY : 0
+            width: layoutProps.textBoundsWidth !== undefined ? layoutProps.textBoundsWidth : layoutContainer.width
+            height: layoutProps.textBoundsHeight !== undefined ? layoutProps.textBoundsHeight : layoutContainer.height
+            sourceComponent: TextDropShadow {
+                objectName: "mainTextShadow"
+                anchors.fill: parent
+                text: {
+                    let raw = (root.quickEditEnabled && textEditLoader.item) ? textEditLoader.item.text : root.slideText;
+                    return raw.endsWith("\n") ? (raw + "\u200B") : raw;
+                }
+                shadowEnabled: true
+                shadowColor: (layoutProps && layoutProps.shadowColor) ? layoutProps.shadowColor : "#c8000000"
+                shadowBlur: (layoutProps && layoutProps.shadowBlur !== undefined) ? layoutProps.shadowBlur : 8
+                shadowOffsetX: (layoutProps && layoutProps.shadowOffsetX !== undefined) ? layoutProps.shadowOffsetX : 3
+                shadowOffsetY: (layoutProps && layoutProps.shadowOffsetY !== undefined) ? layoutProps.shadowOffsetY : 3
+                fontFamily: layoutProps.fontFamily ? layoutProps.fontFamily : "Bebas Neue"
+                fontSize: layoutProps.fontSize ? layoutProps.fontSize : 90
+                isBold: layoutProps.isBold ? true : false
+                isItalic: layoutProps.isItalic ? true : false
+                allCaps: layoutProps.allCaps ? true : false
+                horizontalAlignment: root.getHAlign(layoutProps.alignment)
+                verticalAlignment: root.getVAlign(layoutProps.alignment)
+                textRenderType: root.textRenderType
+                textRenderQuality: root.textRenderQuality
+                displayScale: layoutContainer.effectiveDisplayScale
+            }
+        }
+
         Loader {
             id: textEditLoader
             active: root.quickEditEnabled && root.renderText && (!layoutProps || layoutProps.hasMainText !== false)
@@ -397,6 +435,35 @@ Rectangle {
             renderType: root.textRenderType
             renderTypeQuality: root.textRenderQuality
         }
+
+        Loader {
+            id: nextTextShadowLoader
+            active: Boolean(layoutProps && layoutProps.nextShadowEnabled) && nextTextEditItem.visible
+            z: nextTextEditItem.z
+            x: nextTextEditItem.x
+            y: nextTextEditItem.y
+            width: nextTextEditItem.width
+            height: nextTextEditItem.height
+            sourceComponent: TextDropShadow {
+                anchors.fill: parent
+                text: nextTextEditItem.text
+                shadowEnabled: true
+                shadowColor: (layoutProps && layoutProps.nextShadowColor) ? layoutProps.nextShadowColor : "#c8000000"
+                shadowBlur: (layoutProps && layoutProps.nextShadowBlur !== undefined) ? layoutProps.nextShadowBlur : 8
+                shadowOffsetX: (layoutProps && layoutProps.nextShadowOffsetX !== undefined) ? layoutProps.nextShadowOffsetX : 3
+                shadowOffsetY: (layoutProps && layoutProps.nextShadowOffsetY !== undefined) ? layoutProps.nextShadowOffsetY : 3
+                fontFamily: layoutProps.nextFontFamily ? layoutProps.nextFontFamily : "Bebas Neue"
+                fontSize: layoutProps.nextFontSize ? layoutProps.nextFontSize : 60
+                isBold: layoutProps.nextIsBold ? true : false
+                isItalic: layoutProps.nextIsItalic ? true : false
+                allCaps: layoutProps.nextAllCaps ? true : false
+                horizontalAlignment: root.getHAlign(layoutProps.nextAlignment)
+                verticalAlignment: root.getVAlign(layoutProps.nextAlignment)
+                textRenderType: root.textRenderType
+                textRenderQuality: root.textRenderQuality
+                displayScale: layoutContainer.effectiveDisplayScale
+            }
+        }
         
         Text {
             id: nextTextEditItem
@@ -429,8 +496,10 @@ Rectangle {
         Repeater {
             model: (root.renderTimers && layoutProps && layoutProps.timers) ? layoutProps.timers : []
             
-            delegate: Text {
+            delegate: Item {
+                id: timerDelegate
                 property var timerData: modelData
+                property string timerString: AppContext.timerManager.getTimerString(timerData.timerId)
                 
                 visible: root.renderTimers
                 z: (timerData.zOrder !== undefined) ? timerData.zOrder : 10
@@ -439,33 +508,58 @@ Rectangle {
                 width: timerData.bounds ? timerData.bounds.width : 0
                 height: timerData.bounds ? timerData.bounds.height : 0
                 
-                text: AppContext.timerManager.getTimerString(timerData.timerId)
-                
                 Connections {
                     target: AppContext.timerManager
                     enabled: root.visible && root.renderTimers
                     function onTimerTicked() {
-                        text = AppContext.timerManager.getTimerString(timerData.timerId)
+                        timerDelegate.timerString = AppContext.timerManager.getTimerString(timerDelegate.timerData.timerId)
                     }
                     function onTimersChanged() {
-                        text = AppContext.timerManager.getTimerString(timerData.timerId)
+                        timerDelegate.timerString = AppContext.timerManager.getTimerString(timerDelegate.timerData.timerId)
                     }
                 }
-                
-                color: timerData.fontColor ? timerData.fontColor : "#ffffff"
-                font.family: timerData.fontFamily ? timerData.fontFamily : "Bebas Neue"
-                font.pixelSize: timerData.fontSize ? timerData.fontSize : 60
-                font.bold: timerData.isBold ? true : false
-                font.italic: timerData.isItalic ? true : false
-                
-                horizontalAlignment: root.getHAlign(timerData.alignment)
-                verticalAlignment: root.getVAlign(timerData.alignment)
-                wrapMode: Text.WordWrap
-                textFormat: Text.PlainText
-                lineHeight: 1.0
-                lineHeightMode: Text.ProportionalHeight
-                renderType: root.textRenderType
-                renderTypeQuality: root.textRenderQuality
+
+                Loader {
+                    anchors.fill: parent
+                    active: Boolean(timerDelegate.timerData && timerDelegate.timerData.shadowEnabled) &&
+                            timerDelegate.visible && timerDelegate.timerString !== ""
+                    sourceComponent: TextDropShadow {
+                        anchors.fill: parent
+                        text: timerDelegate.timerString
+                        shadowEnabled: true
+                        shadowColor: (timerDelegate.timerData && timerDelegate.timerData.shadowColor) ? timerDelegate.timerData.shadowColor : "#c8000000"
+                        shadowBlur: (timerDelegate.timerData && timerDelegate.timerData.shadowBlur !== undefined) ? timerDelegate.timerData.shadowBlur : 8
+                        shadowOffsetX: (timerDelegate.timerData && timerDelegate.timerData.shadowOffsetX !== undefined) ? timerDelegate.timerData.shadowOffsetX : 3
+                        shadowOffsetY: (timerDelegate.timerData && timerDelegate.timerData.shadowOffsetY !== undefined) ? timerDelegate.timerData.shadowOffsetY : 3
+                        fontFamily: timerDelegate.timerData.fontFamily ? timerDelegate.timerData.fontFamily : "Bebas Neue"
+                        fontSize: timerDelegate.timerData.fontSize ? timerDelegate.timerData.fontSize : 60
+                        isBold: timerDelegate.timerData.isBold ? true : false
+                        isItalic: timerDelegate.timerData.isItalic ? true : false
+                        horizontalAlignment: root.getHAlign(timerDelegate.timerData.alignment)
+                        verticalAlignment: root.getVAlign(timerDelegate.timerData.alignment)
+                        textRenderType: root.textRenderType
+                        textRenderQuality: root.textRenderQuality
+                        displayScale: layoutContainer.effectiveDisplayScale
+                    }
+                }
+
+                Text {
+                    anchors.fill: parent
+                    text: timerDelegate.timerString
+                    color: timerDelegate.timerData.fontColor ? timerDelegate.timerData.fontColor : "#ffffff"
+                    font.family: timerDelegate.timerData.fontFamily ? timerDelegate.timerData.fontFamily : "Bebas Neue"
+                    font.pixelSize: timerDelegate.timerData.fontSize ? timerDelegate.timerData.fontSize : 60
+                    font.bold: timerDelegate.timerData.isBold ? true : false
+                    font.italic: timerDelegate.timerData.isItalic ? true : false
+                    horizontalAlignment: root.getHAlign(timerDelegate.timerData.alignment)
+                    verticalAlignment: root.getVAlign(timerDelegate.timerData.alignment)
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    lineHeight: 1.0
+                    lineHeightMode: Text.ProportionalHeight
+                    renderType: root.textRenderType
+                    renderTypeQuality: root.textRenderQuality
+                }
             }
         }
         
@@ -576,11 +670,12 @@ Rectangle {
 
     Component {
         id: textComponent
-        Text {
+        Item {
+            id: customTextWrap
             anchors.fill: parent
             readonly property var elData: parent ? parent.elementData : null
             readonly property string elType: parent ? parent.elementType : ""
-            text: {
+            readonly property string resolvedText: {
                 let type = elType
                 if (root.useExplicitMetadata) {
                     if (type === "SlideCount") return root.slideCountText
@@ -600,21 +695,50 @@ Rectangle {
                 return ""
             }
 
-            color: (elData && elData.fontColor) ? elData.fontColor : "#ffffff"
-            font.family: (elData && elData.fontFamily) ? elData.fontFamily : "Bebas Neue"
-            font.pixelSize: (elData && elData.fontSize) ? elData.fontSize : 60
-            font.bold: (elData && elData.isBold) ? true : false
-            font.italic: (elData && elData.isItalic) ? true : false
-            font.capitalization: (elData && elData.allCaps) ? Font.AllUppercase : Font.MixedCase
+            Loader {
+                anchors.fill: parent
+                active: Boolean(customTextWrap.elData && customTextWrap.elData.shadowEnabled) &&
+                        customTextWrap.resolvedText !== ""
+                sourceComponent: TextDropShadow {
+                    anchors.fill: parent
+                    text: customTextWrap.resolvedText
+                    shadowEnabled: true
+                    shadowColor: (customTextWrap.elData && customTextWrap.elData.shadowColor) ? customTextWrap.elData.shadowColor : "#c8000000"
+                    shadowBlur: (customTextWrap.elData && customTextWrap.elData.shadowBlur !== undefined) ? customTextWrap.elData.shadowBlur : 8
+                    shadowOffsetX: (customTextWrap.elData && customTextWrap.elData.shadowOffsetX !== undefined) ? customTextWrap.elData.shadowOffsetX : 3
+                    shadowOffsetY: (customTextWrap.elData && customTextWrap.elData.shadowOffsetY !== undefined) ? customTextWrap.elData.shadowOffsetY : 3
+                    fontFamily: (customTextWrap.elData && customTextWrap.elData.fontFamily) ? customTextWrap.elData.fontFamily : "Bebas Neue"
+                    fontSize: (customTextWrap.elData && customTextWrap.elData.fontSize) ? customTextWrap.elData.fontSize : 60
+                    isBold: (customTextWrap.elData && customTextWrap.elData.isBold) ? true : false
+                    isItalic: (customTextWrap.elData && customTextWrap.elData.isItalic) ? true : false
+                    allCaps: (customTextWrap.elData && customTextWrap.elData.allCaps) ? true : false
+                    horizontalAlignment: root.getHAlign(customTextWrap.elData ? customTextWrap.elData.alignment : 0)
+                    verticalAlignment: root.getVAlign(customTextWrap.elData ? customTextWrap.elData.alignment : 0)
+                    textFormat: (customTextWrap.elType === "ShowProgress") ? Text.RichText : Text.PlainText
+                    textRenderType: root.textRenderType
+                    textRenderQuality: root.textRenderQuality
+                    displayScale: layoutContainer.effectiveDisplayScale
+                }
+            }
 
-            horizontalAlignment: root.getHAlign(elData ? elData.alignment : 0)
-            verticalAlignment: root.getVAlign(elData ? elData.alignment : 0)
-            wrapMode: Text.WordWrap
-            textFormat: (elType === "ShowProgress") ? Text.RichText : Text.PlainText
-            lineHeight: 1.0
-            lineHeightMode: Text.ProportionalHeight
-            renderType: root.textRenderType
-            renderTypeQuality: root.textRenderQuality
+            Text {
+                anchors.fill: parent
+                text: customTextWrap.resolvedText
+                color: (customTextWrap.elData && customTextWrap.elData.fontColor) ? customTextWrap.elData.fontColor : "#ffffff"
+                font.family: (customTextWrap.elData && customTextWrap.elData.fontFamily) ? customTextWrap.elData.fontFamily : "Bebas Neue"
+                font.pixelSize: (customTextWrap.elData && customTextWrap.elData.fontSize) ? customTextWrap.elData.fontSize : 60
+                font.bold: (customTextWrap.elData && customTextWrap.elData.isBold) ? true : false
+                font.italic: (customTextWrap.elData && customTextWrap.elData.isItalic) ? true : false
+                font.capitalization: (customTextWrap.elData && customTextWrap.elData.allCaps) ? Font.AllUppercase : Font.MixedCase
+                horizontalAlignment: root.getHAlign(customTextWrap.elData ? customTextWrap.elData.alignment : 0)
+                verticalAlignment: root.getVAlign(customTextWrap.elData ? customTextWrap.elData.alignment : 0)
+                wrapMode: Text.WordWrap
+                textFormat: (customTextWrap.elType === "ShowProgress") ? Text.RichText : Text.PlainText
+                lineHeight: 1.0
+                lineHeightMode: Text.ProportionalHeight
+                renderType: root.textRenderType
+                renderTypeQuality: root.textRenderQuality
+            }
         }
     }
 

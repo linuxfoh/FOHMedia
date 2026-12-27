@@ -704,6 +704,15 @@
         el.style.fontWeight = w.bold ? "700" : "400";
         el.style.fontStyle = w.italic ? "italic" : "normal";
         el.style.textTransform = w.allCaps ? "uppercase" : "none";
+        if (w.shadowEnabled) {
+          const ox = scaledPx(w.shadowOffsetX || 0);
+          const oy = scaledPx(w.shadowOffsetY || 0);
+          const blur = scaledPx(Math.max(0, w.shadowBlur || 0));
+          const col = w.shadowColor || "rgba(0, 0, 0, 0.7843)";
+          el.style.textShadow = `${ox} ${oy} ${blur} ${col}`;
+        } else {
+          el.style.textShadow = "none";
+        }
         applyQtAlignment(el, w.alignment);
 
         const inner = document.createElement("div");

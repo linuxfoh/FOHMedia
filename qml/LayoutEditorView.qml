@@ -18,6 +18,7 @@ Item {
         bgImageDialog.visible ||
         bgColorDialog.visible ||
         mainFontColorDialog.visible ||
+        shadowColorDialog.visible ||
         slideImageBorderColorDialog.visible
 
     // Single source of truth for element selection (eliminates dual mutual Binding cycles)
@@ -798,6 +799,7 @@ Item {
                     readonly property real fitScale: Math.max(0.05, Math.min((canvasViewport.width - 96) / Math.max(1, targetWidth),
                                                                              (canvasViewport.height - 96) / Math.max(1, targetHeight)))
                     readonly property real effectiveScale: root.fitToView ? fitScale : root.manualZoom
+                    readonly property real effectiveDisplayScale: Math.max(0.05, effectiveScale * ((Screen.devicePixelRatio > 0) ? Screen.devicePixelRatio : 1.0))
 
                     width: targetWidth
                     height: targetHeight
@@ -1012,8 +1014,32 @@ Item {
                                 }
                             }
 
-                            Label {
+                            Loader {
                                 anchors.fill: parent
+                                active: AppContext.layoutEditorModel.hasActiveLayout && AppContext.layoutEditorModel.shadowEnabled
+                                sourceComponent: TextDropShadow {
+                                    anchors.fill: parent
+                                    text: "Main Text Box"
+                                    shadowEnabled: true
+                                    shadowColor: AppContext.layoutEditorModel.shadowColor
+                                    shadowBlur: AppContext.layoutEditorModel.shadowBlur
+                                    shadowOffsetX: AppContext.layoutEditorModel.shadowOffsetX
+                                    shadowOffsetY: AppContext.layoutEditorModel.shadowOffsetY
+                                    fontFamily: AppContext.layoutEditorModel.fontFamily
+                                    fontSize: AppContext.layoutEditorModel.fontSize
+                                    isBold: AppContext.layoutEditorModel.isBold
+                                    isItalic: AppContext.layoutEditorModel.isItalic
+                                    allCaps: AppContext.layoutEditorModel.allCaps
+                                    horizontalAlignment: mainTextPreviewLabel.horizontalAlignment
+                                    verticalAlignment: mainTextPreviewLabel.verticalAlignment
+                                    displayScale: canvasContainer.effectiveDisplayScale
+                                }
+                            }
+
+                            Label {
+                                id: mainTextPreviewLabel
+                                anchors.fill: parent
+                                padding: 0
                                 text: "Main Text Box"
                                 color: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.fontColor : "white"
                                 font.family: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.fontFamily : Qt.application.font.family
@@ -1024,6 +1050,8 @@ Item {
                                 horizontalAlignment: AppContext.layoutEditorModel.hasActiveLayout ? (AppContext.layoutEditorModel.alignment & (Qt.AlignLeft | Qt.AlignHCenter | Qt.AlignRight) || Text.AlignHCenter) : Text.AlignHCenter
                                 verticalAlignment: AppContext.layoutEditorModel.hasActiveLayout ? (AppContext.layoutEditorModel.alignment & (Qt.AlignTop | Qt.AlignVCenter | Qt.AlignBottom) || Text.AlignVCenter) : Text.AlignVCenter
                                 wrapMode: Text.WordWrap
+                                lineHeight: 1.0
+                                lineHeightMode: Text.ProportionalHeight
                             }
                         }
 
@@ -1067,8 +1095,32 @@ Item {
                                 }
                             }
 
-                            Label {
+                            Loader {
                                 anchors.fill: parent
+                                active: AppContext.layoutEditorModel.hasActiveLayout && AppContext.layoutEditorModel.nextShadowEnabled
+                                sourceComponent: TextDropShadow {
+                                    anchors.fill: parent
+                                    text: "Next Text Box"
+                                    shadowEnabled: true
+                                    shadowColor: AppContext.layoutEditorModel.nextShadowColor
+                                    shadowBlur: AppContext.layoutEditorModel.nextShadowBlur
+                                    shadowOffsetX: AppContext.layoutEditorModel.nextShadowOffsetX
+                                    shadowOffsetY: AppContext.layoutEditorModel.nextShadowOffsetY
+                                    fontFamily: AppContext.layoutEditorModel.nextFontFamily
+                                    fontSize: AppContext.layoutEditorModel.nextFontSize
+                                    isBold: AppContext.layoutEditorModel.nextIsBold
+                                    isItalic: AppContext.layoutEditorModel.nextIsItalic
+                                    allCaps: AppContext.layoutEditorModel.nextAllCaps
+                                    horizontalAlignment: nextTextPreviewLabel.horizontalAlignment
+                                    verticalAlignment: nextTextPreviewLabel.verticalAlignment
+                                    displayScale: canvasContainer.effectiveDisplayScale
+                                }
+                            }
+
+                            Label {
+                                id: nextTextPreviewLabel
+                                anchors.fill: parent
+                                padding: 0
                                 text: "Next Text Box"
                                 color: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.nextFontColor : "white"
                                 font.family: AppContext.layoutEditorModel.hasActiveLayout ? AppContext.layoutEditorModel.nextFontFamily : Qt.application.font.family
@@ -1079,6 +1131,8 @@ Item {
                                 horizontalAlignment: AppContext.layoutEditorModel.hasActiveLayout ? (AppContext.layoutEditorModel.nextAlignment & (Qt.AlignLeft | Qt.AlignHCenter | Qt.AlignRight) || Text.AlignHCenter) : Text.AlignHCenter
                                 verticalAlignment: AppContext.layoutEditorModel.hasActiveLayout ? (AppContext.layoutEditorModel.nextAlignment & (Qt.AlignTop | Qt.AlignVCenter | Qt.AlignBottom) || Text.AlignVCenter) : Text.AlignVCenter
                                 wrapMode: Text.WordWrap
+                                lineHeight: 1.0
+                                lineHeightMode: Text.ProportionalHeight
                             }
                         }
 
@@ -1118,8 +1172,31 @@ Item {
                                     AppContext.layoutEditorModel.updateTimerBounds(timerData.timerId, nx, ny, nw, nh)
                                 }
 
-                                Label {
+                                Loader {
                                     anchors.fill: parent
+                                    active: Boolean(timerData && timerData.shadowEnabled)
+                                    sourceComponent: TextDropShadow {
+                                        anchors.fill: parent
+                                        text: timerResizer.resolvedTimerName
+                                        shadowEnabled: true
+                                        shadowColor: (timerData && timerData.shadowColor) ? timerData.shadowColor : "#c8000000"
+                                        shadowBlur: (timerData && timerData.shadowBlur !== undefined) ? timerData.shadowBlur : 8
+                                        shadowOffsetX: (timerData && timerData.shadowOffsetX !== undefined) ? timerData.shadowOffsetX : 3
+                                        shadowOffsetY: (timerData && timerData.shadowOffsetY !== undefined) ? timerData.shadowOffsetY : 3
+                                        fontFamily: timerData.fontFamily
+                                        fontSize: timerData.fontSize
+                                        isBold: timerData.isBold
+                                        isItalic: timerData.isItalic
+                                        horizontalAlignment: timerPreviewLabel.horizontalAlignment
+                                        verticalAlignment: timerPreviewLabel.verticalAlignment
+                                        displayScale: canvasContainer.effectiveDisplayScale
+                                    }
+                                }
+
+                                Label {
+                                    id: timerPreviewLabel
+                                    anchors.fill: parent
+                                    padding: 0
                                     text: timerResizer.resolvedTimerName
                                     color: timerData.fontColor
                                     font.family: timerData.fontFamily
@@ -1129,6 +1206,8 @@ Item {
                                     horizontalAlignment: (timerData.alignment & (Qt.AlignLeft | Qt.AlignHCenter | Qt.AlignRight)) || Text.AlignHCenter
                                     verticalAlignment: (timerData.alignment & (Qt.AlignTop | Qt.AlignVCenter | Qt.AlignBottom)) || Text.AlignVCenter
                                     wrapMode: Text.WordWrap
+                                    lineHeight: 1.0
+                                    lineHeightMode: Text.ProportionalHeight
                                 }
                             }
                         }
@@ -1168,8 +1247,33 @@ Item {
                                     AppContext.layoutEditorModel.updateCustomElementBounds(elementId, nx, ny, nw, nh)
                                 }
 
-                                Label {
+                                Loader {
                                     anchors.fill: parent
+                                    active: Boolean(elementData && elementData.shadowEnabled) &&
+                                            customElementResizer.elementId.split("_")[0] !== "Minimap"
+                                    sourceComponent: TextDropShadow {
+                                        anchors.fill: parent
+                                        text: customElementPreviewLabel.text
+                                        shadowEnabled: true
+                                        shadowColor: (elementData && elementData.shadowColor) ? elementData.shadowColor : "#c8000000"
+                                        shadowBlur: (elementData && elementData.shadowBlur !== undefined) ? elementData.shadowBlur : 8
+                                        shadowOffsetX: (elementData && elementData.shadowOffsetX !== undefined) ? elementData.shadowOffsetX : 3
+                                        shadowOffsetY: (elementData && elementData.shadowOffsetY !== undefined) ? elementData.shadowOffsetY : 3
+                                        fontFamily: elementData.fontFamily
+                                        fontSize: elementData.fontSize
+                                        isBold: elementData.isBold
+                                        isItalic: elementData.isItalic
+                                        allCaps: Boolean(elementData.allCaps)
+                                        horizontalAlignment: customElementPreviewLabel.horizontalAlignment
+                                        verticalAlignment: customElementPreviewLabel.verticalAlignment
+                                        displayScale: canvasContainer.effectiveDisplayScale
+                                    }
+                                }
+
+                                Label {
+                                    id: customElementPreviewLabel
+                                    anchors.fill: parent
+                                    padding: 0
                                     text: {
                                         let type = customElementResizer.elementId.split("_")[0]
                                         if (type === "SlideCount") return "Slide 1 / 10"
@@ -1190,6 +1294,8 @@ Item {
                                     horizontalAlignment: (elementData.alignment & (Qt.AlignLeft | Qt.AlignHCenter | Qt.AlignRight)) || Text.AlignHCenter
                                     verticalAlignment: (elementData.alignment & (Qt.AlignTop | Qt.AlignVCenter | Qt.AlignBottom)) || Text.AlignVCenter
                                     wrapMode: Text.WordWrap
+                                    lineHeight: 1.0
+                                    lineHeightMode: Text.ProportionalHeight
                                 }
                             }
                         }
@@ -1585,6 +1691,89 @@ Item {
                                     }
                                 }
                             }
+
+                            // ── DROP SHADOW SECTION (Text / Timer / Custom Text) ──
+                            LayoutInspectorSection {
+                                title: "Drop Shadow"
+                                visible: AppContext.layoutEditorModel.selectedElementType !== "slideImage" &&
+                                         AppContext.layoutEditorModel.selectedElementType !== "none" &&
+                                         !root.selectedItemId.startsWith("Minimap_")
+
+                                StudioToolBtn {
+                                    Layout.fillWidth: true
+                                    text: AppContext.layoutEditorModel.selectedShadowEnabled ? "Drop Shadow Enabled" : "Enable Drop Shadow"
+                                    active: AppContext.layoutEditorModel.selectedShadowEnabled
+                                    tip: "Render a drop shadow behind text to keep light text readable on bright backgrounds and overlays"
+                                    onClicked: AppContext.layoutEditorModel.selectedShadowEnabled = !AppContext.layoutEditorModel.selectedShadowEnabled
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    visible: AppContext.layoutEditorModel.selectedShadowEnabled
+
+                                    Label { text: "Shadow Color"; color: "#8b8b98"; font.pixelSize: 11 }
+                                    ColorSwatchButton {
+                                        swatchColor: AppContext.layoutEditorModel.selectedShadowColor
+                                        onClicked: {
+                                            shadowColorDialog.selectedColor = AppContext.layoutEditorModel.selectedShadowColor
+                                            shadowColorDialog.open()
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Label { text: "Opacity (%)"; color: "#8b8b98"; font.pixelSize: 11; Layout.fillWidth: true }
+                                        SpinBox {
+                                            from: 0; to: 100; editable: true
+                                            value: Math.round(AppContext.layoutEditorModel.selectedShadowColor.a * 100)
+                                            onValueModified: {
+                                                let c = AppContext.layoutEditorModel.selectedShadowColor
+                                                AppContext.layoutEditorModel.selectedShadowColor = Qt.rgba(c.r, c.g, c.b, value / 100.0)
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Label { text: "Blur"; color: "#8b8b98"; font.pixelSize: 11; Layout.fillWidth: true }
+                                        SpinBox {
+                                            from: 0; to: 100; editable: true
+                                            value: AppContext.layoutEditorModel.selectedShadowBlur
+                                            onValueModified: AppContext.layoutEditorModel.selectedShadowBlur = value
+                                        }
+                                    }
+
+                                    Label { text: "Offset"; color: "#8b8b98"; font.pixelSize: 11 }
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        columns: 2
+                                        rowSpacing: 6
+                                        columnSpacing: 6
+
+                                        RowLayout {
+                                            Layout.fillWidth: true; spacing: 4
+                                            Label { text: "X"; color: "#8b8b98"; font.pixelSize: 11; Layout.preferredWidth: 14 }
+                                            SpinBox {
+                                                Layout.fillWidth: true; from: -200; to: 200; editable: true
+                                                value: AppContext.layoutEditorModel.selectedShadowOffsetX
+                                                onValueModified: AppContext.layoutEditorModel.selectedShadowOffsetX = value
+                                            }
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true; spacing: 4
+                                            Label { text: "Y"; color: "#8b8b98"; font.pixelSize: 11; Layout.preferredWidth: 14 }
+                                            SpinBox {
+                                                Layout.fillWidth: true; from: -200; to: 200; editable: true
+                                                value: AppContext.layoutEditorModel.selectedShadowOffsetY
+                                                onValueModified: AppContext.layoutEditorModel.selectedShadowOffsetY = value
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // ═══════════════════════════════════════════════════
@@ -1939,6 +2128,13 @@ Item {
         title: "Select Text Color"
         options: ColorDialog.ShowAlphaChannel
         onAccepted: AppContext.layoutEditorModel.selectedFontColor = selectedColor
+    }
+
+    ColorDialog {
+        id: shadowColorDialog
+        title: "Select Drop Shadow Color"
+        options: ColorDialog.ShowAlphaChannel
+        onAccepted: AppContext.layoutEditorModel.selectedShadowColor = selectedColor
     }
 
     ColorDialog {

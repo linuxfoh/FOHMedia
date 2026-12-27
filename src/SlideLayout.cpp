@@ -1,5 +1,17 @@
 #include "../inc/SlideLayout.h"
 
+namespace {
+QColor parseShadowColorOrDefault(const QJsonObject& obj, QLatin1String key) {
+    if (obj.contains(key)) {
+        const QColor c(obj[key].toString());
+        if (c.isValid()) {
+            return c;
+        }
+    }
+    return QColor(0, 0, 0, 200);
+}
+} // namespace
+
 SlideLayout::SlideLayout()
     : name("New Layout")
     , width(1920)
@@ -16,6 +28,11 @@ SlideLayout::SlideLayout()
     , alignment(Qt::AlignCenter)
     , mainTextZOrder(1)
     , mainTextLocked(false)
+    , shadowEnabled(false)
+    , shadowColor(0, 0, 0, 200)
+    , shadowBlur(8)
+    , shadowOffsetX(3)
+    , shadowOffsetY(3)
     , hasNextText(false)
     , nextTextBounds(100, 800, 1720, 200)
     , nextFontFamily("Arial")
@@ -27,6 +44,11 @@ SlideLayout::SlideLayout()
     , nextAlignment(Qt::AlignCenter)
     , nextTextZOrder(2)
     , nextTextLocked(false)
+    , nextShadowEnabled(false)
+    , nextShadowColor(0, 0, 0, 200)
+    , nextShadowBlur(8)
+    , nextShadowOffsetX(3)
+    , nextShadowOffsetY(3)
     , hasSlideImage(false)
     , slideImageBounds(0, 0, 1920, 1080)
     , slideImageFitMode("fit")
@@ -57,6 +79,11 @@ QJsonObject SlideLayoutTimer::toJson() const {
     json["alignment"] = static_cast<int>(alignment);
     json["zOrder"] = zOrder;
     json["locked"] = locked;
+    json["shadowEnabled"] = shadowEnabled;
+    json["shadowColor"] = shadowColor.name(QColor::HexArgb);
+    json["shadowBlur"] = shadowBlur;
+    json["shadowOffsetX"] = shadowOffsetX;
+    json["shadowOffsetY"] = shadowOffsetY;
     
     return json;
 }
@@ -83,6 +110,11 @@ SlideLayoutTimer SlideLayoutTimer::fromJson(const QJsonObject& json) {
     timer.alignment = static_cast<Qt::Alignment>(json["alignment"].toInt(Qt::AlignCenter));
     timer.zOrder = json["zOrder"].toInt(10);
     timer.locked = json["locked"].toBool(false);
+    timer.shadowEnabled = json["shadowEnabled"].toBool(false);
+    timer.shadowColor = parseShadowColorOrDefault(json, QLatin1String("shadowColor"));
+    timer.shadowBlur = qBound(0, json["shadowBlur"].toInt(8), 100);
+    timer.shadowOffsetX = qBound(-200, json["shadowOffsetX"].toInt(3), 200);
+    timer.shadowOffsetY = qBound(-200, json["shadowOffsetY"].toInt(3), 200);
     
     return timer;
 }
@@ -107,6 +139,11 @@ QJsonObject SlideLayoutElement::toJson() const {
     json["alignment"] = static_cast<int>(alignment);
     json["zOrder"] = zOrder;
     json["locked"] = locked;
+    json["shadowEnabled"] = shadowEnabled;
+    json["shadowColor"] = shadowColor.name(QColor::HexArgb);
+    json["shadowBlur"] = shadowBlur;
+    json["shadowOffsetX"] = shadowOffsetX;
+    json["shadowOffsetY"] = shadowOffsetY;
     
     return json;
 }
@@ -134,6 +171,11 @@ SlideLayoutElement SlideLayoutElement::fromJson(const QJsonObject& json) {
     element.alignment = static_cast<Qt::Alignment>(json["alignment"].toInt(Qt::AlignCenter));
     element.zOrder = json["zOrder"].toInt(11);
     element.locked = json["locked"].toBool(false);
+    element.shadowEnabled = json["shadowEnabled"].toBool(false);
+    element.shadowColor = parseShadowColorOrDefault(json, QLatin1String("shadowColor"));
+    element.shadowBlur = qBound(0, json["shadowBlur"].toInt(8), 100);
+    element.shadowOffsetX = qBound(-200, json["shadowOffsetX"].toInt(3), 200);
+    element.shadowOffsetY = qBound(-200, json["shadowOffsetY"].toInt(3), 200);
     
     return element;
 }
@@ -167,6 +209,11 @@ QJsonObject SlideLayout::toJson() const {
     json["font"] = font;
 
     json["alignment"] = static_cast<int>(alignment);
+    json["shadowEnabled"] = shadowEnabled;
+    json["shadowColor"] = shadowColor.name(QColor::HexArgb);
+    json["shadowBlur"] = shadowBlur;
+    json["shadowOffsetX"] = shadowOffsetX;
+    json["shadowOffsetY"] = shadowOffsetY;
     
     json["hasNextText"] = hasNextText;
     json["nextTextZOrder"] = nextTextZOrder;
@@ -191,6 +238,11 @@ QJsonObject SlideLayout::toJson() const {
     json["nextIsItalic"] = nextIsItalic;
     json["nextAllCaps"] = nextAllCaps;
     json["nextAlignment"] = static_cast<int>(nextAlignment);
+    json["nextShadowEnabled"] = nextShadowEnabled;
+    json["nextShadowColor"] = nextShadowColor.name(QColor::HexArgb);
+    json["nextShadowBlur"] = nextShadowBlur;
+    json["nextShadowOffsetX"] = nextShadowOffsetX;
+    json["nextShadowOffsetY"] = nextShadowOffsetY;
 
     json["hasSlideImage"] = hasSlideImage;
     QJsonObject imgBounds;
@@ -252,6 +304,11 @@ SlideLayout SlideLayout::fromJson(const QJsonObject& json) {
     if (json.contains("alignment")) {
         layout.alignment = static_cast<Qt::Alignment>(json["alignment"].toInt(static_cast<int>(Qt::AlignCenter)));
     }
+    layout.shadowEnabled = json["shadowEnabled"].toBool(false);
+    layout.shadowColor = parseShadowColorOrDefault(json, QLatin1String("shadowColor"));
+    layout.shadowBlur = qBound(0, json["shadowBlur"].toInt(8), 100);
+    layout.shadowOffsetX = qBound(-200, json["shadowOffsetX"].toInt(3), 200);
+    layout.shadowOffsetY = qBound(-200, json["shadowOffsetY"].toInt(3), 200);
     
     layout.hasNextText = json["hasNextText"].toBool(false);
     layout.nextTextZOrder = json["nextTextZOrder"].toInt(2);
@@ -276,6 +333,11 @@ SlideLayout SlideLayout::fromJson(const QJsonObject& json) {
     if (json.contains("nextAlignment")) {
         layout.nextAlignment = static_cast<Qt::Alignment>(json["nextAlignment"].toInt(static_cast<int>(Qt::AlignCenter)));
     }
+    layout.nextShadowEnabled = json["nextShadowEnabled"].toBool(false);
+    layout.nextShadowColor = parseShadowColorOrDefault(json, QLatin1String("nextShadowColor"));
+    layout.nextShadowBlur = qBound(0, json["nextShadowBlur"].toInt(8), 100);
+    layout.nextShadowOffsetX = qBound(-200, json["nextShadowOffsetX"].toInt(3), 200);
+    layout.nextShadowOffsetY = qBound(-200, json["nextShadowOffsetY"].toInt(3), 200);
 
     layout.hasSlideImage = json["hasSlideImage"].toBool(false);
     if (json.contains("slideImageBounds") && json["slideImageBounds"].isObject()) {

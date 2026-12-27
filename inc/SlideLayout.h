@@ -22,6 +22,11 @@ struct SlideLayoutTimer {
     Qt::Alignment alignment = Qt::AlignCenter;
     int zOrder = 10;
     bool locked = false;
+    bool shadowEnabled = false;
+    QColor shadowColor = QColor(0, 0, 0, 200);
+    int shadowBlur = 8;
+    int shadowOffsetX = 3;
+    int shadowOffsetY = 3;
     
     QJsonObject toJson() const;
     static SlideLayoutTimer fromJson(const QJsonObject& json);
@@ -39,6 +44,11 @@ struct SlideLayoutElement {
     Qt::Alignment alignment = Qt::AlignCenter;
     int zOrder = 11;
     bool locked = false;
+    bool shadowEnabled = false;
+    QColor shadowColor = QColor(0, 0, 0, 200);
+    int shadowBlur = 8;
+    int shadowOffsetX = 3;
+    int shadowOffsetY = 3;
     
     QJsonObject toJson() const;
     static SlideLayoutElement fromJson(const QJsonObject& json);
@@ -67,6 +77,11 @@ public:
     Qt::Alignment alignment;
     int mainTextZOrder;
     bool mainTextLocked;
+    bool shadowEnabled;
+    QColor shadowColor;
+    int shadowBlur;
+    int shadowOffsetX;
+    int shadowOffsetY;
 
     // Next text attributes
     bool hasNextText;
@@ -80,6 +95,11 @@ public:
     Qt::Alignment nextAlignment;
     int nextTextZOrder;
     bool nextTextLocked;
+    bool nextShadowEnabled;
+    QColor nextShadowColor;
+    int nextShadowBlur;
+    int nextShadowOffsetX;
+    int nextShadowOffsetY;
 
     // Slide Image bounding box attributes
     bool hasSlideImage;

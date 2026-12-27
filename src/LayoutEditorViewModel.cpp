@@ -562,6 +562,11 @@ bool LayoutEditorViewModel::isBold() const { return m_activeLayout.isBold; }
 bool LayoutEditorViewModel::isItalic() const { return m_activeLayout.isItalic; }
 bool LayoutEditorViewModel::allCaps() const { return m_activeLayout.allCaps; }
 int LayoutEditorViewModel::alignment() const { return static_cast<int>(m_activeLayout.alignment); }
+bool LayoutEditorViewModel::shadowEnabled() const { return m_activeLayout.shadowEnabled; }
+QColor LayoutEditorViewModel::shadowColor() const { return m_activeLayout.shadowColor; }
+int LayoutEditorViewModel::shadowBlur() const { return m_activeLayout.shadowBlur; }
+int LayoutEditorViewModel::shadowOffsetX() const { return m_activeLayout.shadowOffsetX; }
+int LayoutEditorViewModel::shadowOffsetY() const { return m_activeLayout.shadowOffsetY; }
 int LayoutEditorViewModel::mainTextZOrder() const { return m_activeLayout.mainTextZOrder; }
 bool LayoutEditorViewModel::mainTextLocked() const { return m_activeLayout.mainTextLocked; }
 
@@ -574,6 +579,11 @@ bool LayoutEditorViewModel::nextIsBold() const { return m_activeLayout.nextIsBol
 bool LayoutEditorViewModel::nextIsItalic() const { return m_activeLayout.nextIsItalic; }
 bool LayoutEditorViewModel::nextAllCaps() const { return m_activeLayout.nextAllCaps; }
 int LayoutEditorViewModel::nextAlignment() const { return static_cast<int>(m_activeLayout.nextAlignment); }
+bool LayoutEditorViewModel::nextShadowEnabled() const { return m_activeLayout.nextShadowEnabled; }
+QColor LayoutEditorViewModel::nextShadowColor() const { return m_activeLayout.nextShadowColor; }
+int LayoutEditorViewModel::nextShadowBlur() const { return m_activeLayout.nextShadowBlur; }
+int LayoutEditorViewModel::nextShadowOffsetX() const { return m_activeLayout.nextShadowOffsetX; }
+int LayoutEditorViewModel::nextShadowOffsetY() const { return m_activeLayout.nextShadowOffsetY; }
 int LayoutEditorViewModel::nextTextZOrder() const { return m_activeLayout.nextTextZOrder; }
 bool LayoutEditorViewModel::nextTextLocked() const { return m_activeLayout.nextTextLocked; }
 
@@ -758,6 +768,59 @@ void LayoutEditorViewModel::setAlignment(int align) {
         scheduleSave();
     }
 }
+void LayoutEditorViewModel::setShadowEnabled(bool enabled) {
+    if (!hasActiveLayout()) return;
+    if (m_activeLayout.shadowEnabled != enabled) {
+        pushUndoState();
+        m_activeLayout.shadowEnabled = enabled;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setShadowColor(const QColor& color) {
+    if (!hasActiveLayout() || !color.isValid()) return;
+    if (m_activeLayout.shadowColor != color) {
+        pushUndoState(QStringLiteral("shadowColor_mainText"));
+        m_activeLayout.shadowColor = color;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setShadowBlur(int blur) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(0, blur, 100);
+    if (m_activeLayout.shadowBlur != clamped) {
+        pushUndoState(QStringLiteral("shadowBlur_mainText"));
+        m_activeLayout.shadowBlur = clamped;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setShadowOffsetX(int offsetX) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(-200, offsetX, 200);
+    if (m_activeLayout.shadowOffsetX != clamped) {
+        pushUndoState(QStringLiteral("shadowOffX_mainText"));
+        m_activeLayout.shadowOffsetX = clamped;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setShadowOffsetY(int offsetY) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(-200, offsetY, 200);
+    if (m_activeLayout.shadowOffsetY != clamped) {
+        pushUndoState(QStringLiteral("shadowOffY_mainText"));
+        m_activeLayout.shadowOffsetY = clamped;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("mainText")) emit selectedStyleChanged();
+    }
+}
 
 void LayoutEditorViewModel::setHasNextText(bool hasNext) {
     if (!hasActiveLayout()) return;
@@ -858,6 +921,59 @@ void LayoutEditorViewModel::setNextAlignment(int align) {
     if (static_cast<int>(m_activeLayout.nextAlignment) != align) {
         pushUndoState();
         m_activeLayout.nextAlignment = static_cast<Qt::Alignment>(align);
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setNextShadowEnabled(bool enabled) {
+    if (!hasActiveLayout()) return;
+    if (m_activeLayout.nextShadowEnabled != enabled) {
+        pushUndoState();
+        m_activeLayout.nextShadowEnabled = enabled;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setNextShadowColor(const QColor& color) {
+    if (!hasActiveLayout() || !color.isValid()) return;
+    if (m_activeLayout.nextShadowColor != color) {
+        pushUndoState(QStringLiteral("shadowColor_nextText"));
+        m_activeLayout.nextShadowColor = color;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setNextShadowBlur(int blur) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(0, blur, 100);
+    if (m_activeLayout.nextShadowBlur != clamped) {
+        pushUndoState(QStringLiteral("shadowBlur_nextText"));
+        m_activeLayout.nextShadowBlur = clamped;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setNextShadowOffsetX(int offsetX) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(-200, offsetX, 200);
+    if (m_activeLayout.nextShadowOffsetX != clamped) {
+        pushUndoState(QStringLiteral("shadowOffX_nextText"));
+        m_activeLayout.nextShadowOffsetX = clamped;
+        scheduleSave();
+        emit activeLayoutChanged();
+        if (m_selectedElementId == QLatin1String("nextText")) emit selectedStyleChanged();
+    }
+}
+void LayoutEditorViewModel::setNextShadowOffsetY(int offsetY) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(-200, offsetY, 200);
+    if (m_activeLayout.nextShadowOffsetY != clamped) {
+        pushUndoState(QStringLiteral("shadowOffY_nextText"));
+        m_activeLayout.nextShadowOffsetY = clamped;
         scheduleSave();
         emit activeLayoutChanged();
         if (m_selectedElementId == QLatin1String("nextText")) emit selectedStyleChanged();
@@ -1666,6 +1782,154 @@ void LayoutEditorViewModel::setSelectedAlignment(int val) {
     } else {
         for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && static_cast<int>(e.alignment) != val) {
             pushUndoState(); e.alignment = static_cast<Qt::Alignment>(val); scheduleSave(); emit customElementsChanged(); emit selectedStyleChanged(); break;
+        }
+    }
+}
+
+bool LayoutEditorViewModel::selectedShadowEnabled() const {
+    if (!hasActiveLayout()) return false;
+    if (m_selectedElementId == QLatin1String("mainText") && m_activeLayout.hasMainText) return shadowEnabled();
+    if (m_selectedElementId == QLatin1String("nextText") && m_activeLayout.hasNextText) return nextShadowEnabled();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.shadowEnabled;
+    } else {
+        for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.shadowEnabled;
+    }
+    return false;
+}
+
+void LayoutEditorViewModel::setSelectedShadowEnabled(bool enabled) {
+    if (!hasActiveLayout()) return;
+    if (m_selectedElementId == QLatin1String("mainText")) { setShadowEnabled(enabled); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextShadowEnabled(enabled); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.shadowEnabled != enabled) {
+            pushUndoState(); t.shadowEnabled = enabled; scheduleSave(); emit timersChanged(); emit selectedStyleChanged(); break;
+        }
+    } else {
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.shadowEnabled != enabled) {
+            pushUndoState(); e.shadowEnabled = enabled; scheduleSave(); emit customElementsChanged(); emit selectedStyleChanged(); break;
+        }
+    }
+}
+
+QColor LayoutEditorViewModel::selectedShadowColor() const {
+    if (!hasActiveLayout()) return QColor(0, 0, 0, 200);
+    if (m_selectedElementId == QLatin1String("mainText") && m_activeLayout.hasMainText) return shadowColor();
+    if (m_selectedElementId == QLatin1String("nextText") && m_activeLayout.hasNextText) return nextShadowColor();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.shadowColor;
+    } else {
+        for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.shadowColor;
+    }
+    return QColor(0, 0, 0, 200);
+}
+
+void LayoutEditorViewModel::setSelectedShadowColor(const QColor& color) {
+    if (!hasActiveLayout() || !color.isValid()) return;
+    if (m_selectedElementId == QLatin1String("mainText")) { setShadowColor(color); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextShadowColor(color); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.shadowColor != color) {
+            pushUndoState(QStringLiteral("shadowColor_timer_") + id); t.shadowColor = color; scheduleSave(); emit timersChanged(); emit selectedStyleChanged(); break;
+        }
+    } else {
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.shadowColor != color) {
+            pushUndoState(QStringLiteral("shadowColor_") + e.elementId); e.shadowColor = color; scheduleSave(); emit customElementsChanged(); emit selectedStyleChanged(); break;
+        }
+    }
+}
+
+int LayoutEditorViewModel::selectedShadowBlur() const {
+    if (!hasActiveLayout()) return 8;
+    if (m_selectedElementId == QLatin1String("mainText") && m_activeLayout.hasMainText) return shadowBlur();
+    if (m_selectedElementId == QLatin1String("nextText") && m_activeLayout.hasNextText) return nextShadowBlur();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.shadowBlur;
+    } else {
+        for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.shadowBlur;
+    }
+    return 8;
+}
+
+void LayoutEditorViewModel::setSelectedShadowBlur(int blur) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(0, blur, 100);
+    if (m_selectedElementId == QLatin1String("mainText")) { setShadowBlur(clamped); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextShadowBlur(clamped); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.shadowBlur != clamped) {
+            pushUndoState(QStringLiteral("shadowBlur_timer_") + id); t.shadowBlur = clamped; scheduleSave(); emit timersChanged(); emit selectedStyleChanged(); break;
+        }
+    } else {
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.shadowBlur != clamped) {
+            pushUndoState(QStringLiteral("shadowBlur_") + e.elementId); e.shadowBlur = clamped; scheduleSave(); emit customElementsChanged(); emit selectedStyleChanged(); break;
+        }
+    }
+}
+
+int LayoutEditorViewModel::selectedShadowOffsetX() const {
+    if (!hasActiveLayout()) return 3;
+    if (m_selectedElementId == QLatin1String("mainText") && m_activeLayout.hasMainText) return shadowOffsetX();
+    if (m_selectedElementId == QLatin1String("nextText") && m_activeLayout.hasNextText) return nextShadowOffsetX();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.shadowOffsetX;
+    } else {
+        for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.shadowOffsetX;
+    }
+    return 3;
+}
+
+void LayoutEditorViewModel::setSelectedShadowOffsetX(int offsetX) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(-200, offsetX, 200);
+    if (m_selectedElementId == QLatin1String("mainText")) { setShadowOffsetX(clamped); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextShadowOffsetX(clamped); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.shadowOffsetX != clamped) {
+            pushUndoState(QStringLiteral("shadowOffX_timer_") + id); t.shadowOffsetX = clamped; scheduleSave(); emit timersChanged(); emit selectedStyleChanged(); break;
+        }
+    } else {
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.shadowOffsetX != clamped) {
+            pushUndoState(QStringLiteral("shadowOffX_") + e.elementId); e.shadowOffsetX = clamped; scheduleSave(); emit customElementsChanged(); emit selectedStyleChanged(); break;
+        }
+    }
+}
+
+int LayoutEditorViewModel::selectedShadowOffsetY() const {
+    if (!hasActiveLayout()) return 3;
+    if (m_selectedElementId == QLatin1String("mainText") && m_activeLayout.hasMainText) return shadowOffsetY();
+    if (m_selectedElementId == QLatin1String("nextText") && m_activeLayout.hasNextText) return nextShadowOffsetY();
+    if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (const auto& t : m_activeLayout.timers) if (t.timerId == id) return t.shadowOffsetY;
+    } else {
+        for (const auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId) return e.shadowOffsetY;
+    }
+    return 3;
+}
+
+void LayoutEditorViewModel::setSelectedShadowOffsetY(int offsetY) {
+    if (!hasActiveLayout()) return;
+    const int clamped = qBound(-200, offsetY, 200);
+    if (m_selectedElementId == QLatin1String("mainText")) { setShadowOffsetY(clamped); }
+    else if (m_selectedElementId == QLatin1String("nextText")) { setNextShadowOffsetY(clamped); }
+    else if (m_selectedElementId.startsWith(QLatin1String("timer_"))) {
+        const QString id = m_selectedElementId.mid(6);
+        for (auto& t : m_activeLayout.timers) if (t.timerId == id && t.shadowOffsetY != clamped) {
+            pushUndoState(QStringLiteral("shadowOffY_timer_") + id); t.shadowOffsetY = clamped; scheduleSave(); emit timersChanged(); emit selectedStyleChanged(); break;
+        }
+    } else {
+        for (auto& e : m_activeLayout.customElements) if (e.elementId == m_selectedElementId && e.shadowOffsetY != clamped) {
+            pushUndoState(QStringLiteral("shadowOffY_") + e.elementId); e.shadowOffsetY = clamped; scheduleSave(); emit customElementsChanged(); emit selectedStyleChanged(); break;
         }
     }
 }
