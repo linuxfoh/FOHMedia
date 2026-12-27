@@ -16,6 +16,12 @@ SplitView {
     property bool isEditingArrangement: false
     property int activeInsertIndex: -1
 
+    Binding {
+        target: AppContext.slideDeckModel
+        property: "editingArrangement"
+        value: servicesView.isEditingArrangement
+    }
+
     // Reusable Display & Slide Cards layout indicator pills bar (shown in both normal and Arrangement Editor views)
     component DeckLayoutPills : RowLayout {
         id: pillsBarRoot
@@ -194,6 +200,7 @@ SplitView {
         confirmRemoveDeckDialog.visible ||
         renameDialog.visible ||
         cloneDialog.visible ||
+        (componentConflictDialogLoader.item ? componentConflictDialogLoader.item.visible : false) ||
         (displayLayoutsDialogLoader.item ? displayLayoutsDialogLoader.item.anyPopupOpen : false) ||
         deleteTimerDialog.visible ||
         serviceFileDialog.visible ||
@@ -206,6 +213,45 @@ SplitView {
         if (!hasOpenDialog && servicesView.visible) {
             Qt.callLater(servicesView.forceSlideGridFocus)
         }
+    }
+
+    function applyComponentChange(slideIdx, targetComp) {
+        const prevContentY = slideGrid.contentY
+        AppContext.slideDeckModel.splitComponentGroup(slideIdx, targetComp)
+        const targetIdx = AppContext.slideDeckModel.selectedSlideIndex
+        if (targetIdx >= 0 && slideGrid.currentIndex !== targetIdx) {
+            slideGrid.currentIndex = targetIdx
+        }
+        const maxScrollY = Math.max(0, slideGrid.contentHeight - slideGrid.height)
+        const clampedY = Math.max(0, Math.min(prevContentY, maxScrollY))
+        if (Math.abs(slideGrid.contentY - clampedY) > 0.5) {
+            slideGrid.contentY = clampedY
+        }
+        Qt.callLater(servicesView.forceSlideGridFocus)
+    }
+
+    function requestChangeComponent(slideIdx, targetComp) {
+        if (slideIdx < 0 || !targetComp || targetComp === "") return
+        let check = AppContext.slideDeckModel.checkComponentAssignment(slideIdx, targetComp)
+        if (!check || check.status === "noop") {
+            return
+        }
+        if (check.status === "conflict") {
+            componentConflictDialogLoader.active = true
+            if (componentConflictDialogLoader.item) {
+                let dlg = componentConflictDialogLoader.item
+                dlg.targetSlideIndex = slideIdx
+                dlg.oldComponent = check.oldComponent || ""
+                dlg.newComponent = check.newComponent || targetComp
+                dlg.currentPreview = check.currentPreview || ""
+                dlg.existingPreview = check.existingPreview || ""
+                dlg.currentSlideCount = check.currentSlideCount || 1
+                dlg.existingSlideCount = check.existingSlideCount || 1
+                dlg.open()
+            }
+            return
+        }
+        servicesView.applyComponentChange(slideIdx, targetComp)
     }
 
     function openNewServiceDialog() {
@@ -393,6 +439,9 @@ SplitView {
     }
 
     Component.onDestruction: {
+        if (AppContext.slideDeckModel) {
+            AppContext.slideDeckModel.editingArrangement = false
+        }
         if (autoSaveTimer.running) {
             autoSaveTimer.stop()
             if (AppContext.slideDeckModel.deck) AppContext.slideDeckModel.saveDeck()
@@ -2621,7 +2670,10 @@ SplitView {
                             implicitWidth: chgCompRow.implicitWidth + 16
                             enabled: slideGrid.currentIndex >= 0
                             opacity: enabled ? 1.0 : 0.4
-                            onClicked: changeComponentMenu.open()
+                            onClicked: {
+                                changeCompInstantiator.model = AppContext.slideDeckModel.availableComponentNames
+                                changeComponentMenu.open()
+                            }
 
                             background: Rectangle {
                                 radius: 5
@@ -2663,7 +2715,8 @@ SplitView {
                                 y: changeComponentBtn.height + 2
 
                                 Instantiator {
-                                    model: AppContext.slideDeckModel.availableComponentNames
+                                    id: changeCompInstantiator
+                                    model: []
                                     onObjectAdded: function(index, object) {
                                         changeComponentMenu.insertItem(index, object)
                                     }
@@ -2693,7 +2746,7 @@ SplitView {
                                         onClicked: {
                                             changeComponentMenu.close()
                                             if (slideGrid.currentIndex >= 0) {
-                                                AppContext.slideDeckModel.splitComponentGroup(slideGrid.currentIndex, modelData)
+                                                servicesView.requestChangeComponent(slideGrid.currentIndex, modelData)
                                             }
                                         }
                                     }
@@ -3349,6 +3402,7 @@ SplitView {
                 clip: true
                 focus: true
                 keyNavigationEnabled: false
+                highlightFollowsCurrentItem: !servicesView.isEditingArrangement
                 currentIndex: AppContext.slideDeckModel.selectedSlideIndex
 
                 ScrollBar.vertical: ScrollBar {
@@ -4577,6 +4631,209 @@ SplitView {
                 nameField.forceActiveFocus()
                 nameField.cursorPosition = nameField.text.length
             })
+        }
+    }
+
+    Loader {
+        id: componentConflictDialogLoader
+        active: false
+        sourceComponent: Component {
+            FohDialog {
+                id: componentConflictDialog
+                title: "Component Already Defined"
+                subtitle: "\"" + newComponent + "\" already exists in this slide deck with different slide content"
+                iconName: "component-tag-menu"
+                acceptText: "Use Existing Definition"
+                rejectText: "Cancel"
+                width: 560
+
+                property int targetSlideIndex: -1
+                property string oldComponent: ""
+                property string newComponent: ""
+                property string currentPreview: ""
+                property string existingPreview: ""
+                property int currentSlideCount: 1
+                property int existingSlideCount: 1
+
+                contentItem: ColumnLayout {
+                    spacing: 12
+
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 12
+                        lineHeight: 1.35
+                        color: "#d8dae4"
+                        text: "Each component type shares a single definition across the slide deck. Changing this group to \"" +
+                              componentConflictDialog.newComponent +
+                              "\" will replace its slide text with the existing \"" +
+                              componentConflictDialog.newComponent + "\" definition:"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        // Current Selected Slide Group Preview
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.preferredHeight: 160
+                            radius: 6
+                            color: "#14151a"
+                            border.color: "#2e303c"
+                            border.width: 1
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                spacing: 0
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 28
+                                    topLeftRadius: 5
+                                    topRightRadius: 5
+                                    color: "#1c1d24"
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 9
+                                        anchors.rightMargin: 9
+                                        spacing: 6
+
+                                        Rectangle {
+                                            width: 8
+                                            height: 8
+                                            radius: 2
+                                            color: window.getComponentColor(componentConflictDialog.oldComponent)
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: "SELECTED · " + (componentConflictDialog.oldComponent || "SLIDES")
+                                            font.pixelSize: 9
+                                            font.bold: true
+                                            font.letterSpacing: 0.6
+                                            color: "#9a9ca8"
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            text: componentConflictDialog.currentSlideCount +
+                                                  (componentConflictDialog.currentSlideCount === 1 ? " slide" : " slides")
+                                            font.pixelSize: 10
+                                            color: "#767886"
+                                        }
+                                    }
+                                }
+
+                                Rectangle { Layout.fillWidth: true; height: 1; color: "#262832" }
+
+                                ScrollView {
+                                    id: currentPrevScroll
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    contentWidth: availableWidth
+                                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                                    Label {
+                                        width: currentPrevScroll.availableWidth
+                                        padding: 10
+                                        text: componentConflictDialog.currentPreview
+                                        wrapMode: Text.WordWrap
+                                        font.pixelSize: 12
+                                        color: "#c4c6d4"
+                                    }
+                                }
+                            }
+                        }
+
+                        // Existing Component Definition Preview
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.preferredHeight: 160
+                            radius: 6
+                            color: "#14151a"
+                            border.color: Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.48)
+                            border.width: 1
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                spacing: 0
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 28
+                                    topLeftRadius: 5
+                                    topRightRadius: 5
+                                    color: "#1e1f27"
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 9
+                                        anchors.rightMargin: 9
+                                        spacing: 6
+
+                                        Rectangle {
+                                            width: 8
+                                            height: 8
+                                            radius: 2
+                                            color: window.getComponentColor(componentConflictDialog.newComponent)
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: "EXISTING · " + componentConflictDialog.newComponent
+                                            font.pixelSize: 9
+                                            font.bold: true
+                                            font.letterSpacing: 0.6
+                                            color: "#f0f2f8"
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            text: componentConflictDialog.existingSlideCount +
+                                                  (componentConflictDialog.existingSlideCount === 1 ? " slide" : " slides")
+                                            font.pixelSize: 10
+                                            color: "#9a9ca8"
+                                        }
+                                    }
+                                }
+
+                                Rectangle { Layout.fillWidth: true; height: 1; color: "#2b2d38" }
+
+                                ScrollView {
+                                    id: existingPrevScroll
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    contentWidth: availableWidth
+                                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                                    Label {
+                                        width: existingPrevScroll.availableWidth
+                                        padding: 10
+                                        text: componentConflictDialog.existingPreview
+                                        wrapMode: Text.WordWrap
+                                        font.pixelSize: 12
+                                        color: "#eef0f6"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                onAccepted: {
+                    if (targetSlideIndex >= 0 && newComponent !== "") {
+                        servicesView.applyComponentChange(targetSlideIndex, newComponent)
+                    }
+                }
+            }
         }
     }
 }

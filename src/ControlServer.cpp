@@ -1018,8 +1018,8 @@ QJsonObject ControlServer::buildShowStateJson() const {
     obj[QStringLiteral("decks")] = decksArr;
 
     QJsonArray sectionsArr;
-    if (m_deckModel) {
-        const QStringList comps = m_deckModel->availableComponentNames();
+    if (m_deckModel && activeDeck) {
+        const QStringList comps = activeDeck->componentNames();
         for (const QString& comp : comps) {
             const int firstIdx = m_deckModel->firstSlideIndexOfComponent(comp);
             if (firstIdx < 0) continue;
@@ -1271,9 +1271,9 @@ QJsonObject ControlServer::executeCommand(const QString& cmd, const QJsonObject&
             const QString sec = params.value(QStringLiteral("section")).toString().trimmed();
             if (!sec.isEmpty()) {
                 slideIdx = m_deckModel->firstSlideIndexOfComponent(sec);
-                if (slideIdx < 0) {
+                if (slideIdx < 0 && m_deckModel->deck()) {
                     // Case-insensitive match fallback
-                    for (const QString& comp : m_deckModel->availableComponentNames()) {
+                    for (const QString& comp : m_deckModel->deck()->componentNames()) {
                         if (comp.compare(sec, Qt::CaseInsensitive) == 0) {
                             slideIdx = m_deckModel->firstSlideIndexOfComponent(comp);
                             break;
@@ -1291,10 +1291,12 @@ QJsonObject ControlServer::executeCommand(const QString& cmd, const QJsonObject&
     if (c == QLatin1String("slide.jumpBlank")) {
         if (!m_displayEngine || !m_deckModel) return errResp(QStringLiteral("DisplayEngine unavailable"));
         int blankIdx = -1;
-        for (const QString& comp : m_deckModel->availableComponentNames()) {
-            if (comp.compare(QLatin1String("Blank"), Qt::CaseInsensitive) == 0) {
-                blankIdx = m_deckModel->firstSlideIndexOfComponent(comp);
-                break;
+        if (m_deckModel->deck()) {
+            for (const QString& comp : m_deckModel->deck()->componentNames()) {
+                if (comp.compare(QLatin1String("Blank"), Qt::CaseInsensitive) == 0) {
+                    blankIdx = m_deckModel->firstSlideIndexOfComponent(comp);
+                    break;
+                }
             }
         }
         if (blankIdx >= 0) {

@@ -14,6 +14,7 @@
 #include "../inc/Show.h"
 #include "../inc/ShowSerializer.h"
 #include "../inc/ScreenModel.h"
+#include "../inc/SettingsManager.h"
 #include <QJsonObject>
 
 SlideDeckViewModel::SlideDeckViewModel(SlideDeck* deck, QObject* parent)
@@ -398,6 +399,7 @@ void SlideDeckViewModel::buildActiveSlides() {
     
     if (!m_deck) {
         endResetModel();
+        refreshAvailableComponentNames(true);
         emit slidesRebuilt();
         return;
     }
@@ -574,7 +576,7 @@ void SlideDeckViewModel::buildActiveSlides() {
     
     emit slidesRebuilt();
     emitSelectedSlideChanged();
-    emit availableComponentNamesChanged();
+    refreshAvailableComponentNames(true);
 }
 
 void SlideDeckViewModel::flushSlidesToComponents(int lastEditedSlideIndex) {
@@ -760,6 +762,7 @@ void SlideDeckViewModel::insertBlankSlideAfter(int index) {
     }
     m_pendingFlushSlideIndex = -1;
     flushSlidesToComponents(newIndex);
+    setSelectedSlideIndex(newIndex);
     saveDeck();
     emit slideAdded(newIndex);
     emit slidesUpdated();
@@ -773,6 +776,12 @@ void SlideDeckViewModel::removeSlideAndSave(int index) {
     endRemoveRows();
     delete slide;
 
+    if (m_slides.isEmpty()) {
+        setSelectedSlideIndex(0);
+    } else if (m_selectedSlideIndex >= m_slides.size()) {
+        setSelectedSlideIndex(static_cast<int>(m_slides.size()) - 1);
+    }
+
     // Persist immediately (cancel any pending debounced flush first)
     if (m_flushTimer && m_flushTimer->isActive()) {
         m_flushTimer->stop();
@@ -784,91 +793,430 @@ void SlideDeckViewModel::removeSlideAndSave(int index) {
     emit slidesUpdated();
 }
 
-QStringList SlideDeckViewModel::availableComponentNames() const {
+void SlideDeckViewModel::setEditingArrangement(bool editing) {
+    if (m_isEditingArrangement != editing) {
+        m_isEditingArrangement = editing;
+        emit editingArrangementChanged();
+    }
+}
+
+namespace {
+QList<SlideData> extractSlideSlice(const QList<Slide*>& slides, int from, int to) {
+    QList<SlideData> out;
+    if (to <= from) return out;
+    out.reserve(to - from);
+    for (int i = from; i < to; ++i) {
+        SlideData d;
+        d.lines = slides[i]->plainText().split(QLatin1Char('\n'));
+        d.foregroundImage = slides[i]->foregroundImage();
+        out.append(d);
+    }
+    return out;
+}
+
+bool slideDefinitionsMatch(const QList<SlideData>& a, const QList<SlideData>& b) {
+    if (a.size() != b.size()) return false;
+    for (qsizetype i = 0; i < a.size(); ++i) {
+        if (a[i].foregroundImage != b[i].foregroundImage) return false;
+        if (a[i].lines.join(QLatin1Char('\n')) != b[i].lines.join(QLatin1Char('\n'))) return false;
+    }
+    return true;
+}
+
+QString formatSlideDefinitionPreview(const QList<SlideData>& slides) {
+    if (slides.isEmpty()) return QStringLiteral("(No slides)");
+    QStringList blocks;
+    blocks.reserve(slides.size());
+    for (qsizetype i = 0; i < slides.size(); ++i) {
+        QString body = slides[i].lines.join(QLatin1Char('\n'));
+        if (body.trimmed().isEmpty()) {
+            if (!slides[i].foregroundImage.isEmpty()) {
+                body = QStringLiteral("[Image: %1]").arg(QFileInfo(slides[i].foregroundImage).fileName());
+            } else {
+                body = QStringLiteral("(Blank slide)");
+            }
+        }
+        if (slides.size() > 1) {
+            blocks.append(QStringLiteral("Slide %1:\n%2").arg(i + 1).arg(body));
+        } else {
+            blocks.append(body);
+        }
+    }
+    return blocks.join(QStringLiteral("\n\n"));
+}
+} // namespace
+
+QStringList SlideDeckViewModel::computeAvailableComponentNames() const {
     if (!m_deck) return {};
-    
-    QStringList all = {
-        "Verse", "Verse 1", "Verse 2", "Verse 3", "Verse 4", "Verse 5", "Verse 6",
-        "Chorus", "Chorus 1", "Chorus 2", "Chorus 3", "Chorus 4",
-        "Bridge", "Bridge 1", "Bridge 2", "Bridge 3",
-        "PreChorus", "Refrain",
-        "Tag", "Tag 1", "Tag 2",
-        "Intro", "Ending", "Outro",
-        "Interlude", "Instrumental", "Vamp", "Turnaround", "PassThrough",
-        "Blank"
-    };
-    
-    QStringList used = m_deck->components().keys();
-    QStringList available;
-    for (const QString& comp : all) {
-        if (!used.contains(comp)) {
-            available.append(comp);
+
+    QStringList available = m_settingsManager
+        ? m_settingsManager->masterComponentNames()
+        : SettingsManager::defaultMasterComponentNames();
+
+    for (const QString& deckComp : m_deck->componentNames()) {
+        if (deckComp.compare(QLatin1String("Images"), Qt::CaseInsensitive) == 0) {
+            continue;
+        }
+        bool exists = false;
+        for (const QString& item : available) {
+            if (item.compare(deckComp, Qt::CaseInsensitive) == 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            available.append(deckComp);
         }
     }
     return available;
 }
 
+void SlideDeckViewModel::refreshAvailableComponentNames(bool emitIfChanged) {
+    QStringList next = computeAvailableComponentNames();
+    if (m_cachedAvailableComponentNames != next) {
+        m_cachedAvailableComponentNames = std::move(next);
+        if (emitIfChanged) {
+            emit availableComponentNamesChanged();
+        }
+    }
+}
+
+QStringList SlideDeckViewModel::availableComponentNames() const {
+    return m_cachedAvailableComponentNames;
+}
+
+void SlideDeckViewModel::setSettingsManager(SettingsManager* settingsManager) {
+    if (m_settingsManager == settingsManager) return;
+    if (m_settingsManager) {
+        disconnect(m_settingsManager, &SettingsManager::customComponentNamesChanged,
+                   this, nullptr);
+    }
+    m_settingsManager = settingsManager;
+    if (m_settingsManager) {
+        connect(m_settingsManager, &SettingsManager::customComponentNamesChanged,
+                this, [this]() { refreshAvailableComponentNames(true); });
+    }
+    refreshAvailableComponentNames(true);
+}
+
+QVariantMap SlideDeckViewModel::checkComponentAssignment(int slideIndex, const QString& newComponent) {
+    QVariantMap result;
+    if (!m_deck || slideIndex < 0 || slideIndex >= m_slides.size() || newComponent.isEmpty()) {
+        result.insert(QStringLiteral("status"), QStringLiteral("noop"));
+        return result;
+    }
+
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+        const int editedIdx = m_pendingFlushSlideIndex;
+        m_pendingFlushSlideIndex = -1;
+        flushSlidesToComponents(editedIdx);
+    }
+
+    const QString oldComp = m_slides[slideIndex]->property("componentName").toString();
+    const bool replacingEntireGroup = m_slides[slideIndex]->isFirst();
+
+    if (replacingEntireGroup && oldComp == newComponent) {
+        result.insert(QStringLiteral("status"), QStringLiteral("noop"));
+        return result;
+    }
+
+    int groupStart = slideIndex;
+    while (groupStart > 0 && !m_slides[groupStart]->isFirst() &&
+           m_slides[groupStart - 1]->property("componentName").toString() == oldComp) {
+        --groupStart;
+    }
+    int groupEnd = slideIndex + 1;
+    while (groupEnd < m_slides.size() &&
+           !m_slides[groupEnd]->isFirst() &&
+           m_slides[groupEnd]->property("componentName").toString() == oldComp) {
+        ++groupEnd;
+    }
+
+    const auto& comps = m_deck->components();
+    QString existingKey;
+    if (comps.contains(newComponent)) {
+        existingKey = newComponent;
+    } else {
+        for (auto it = comps.constBegin(); it != comps.constEnd(); ++it) {
+            if (it.key().compare(newComponent, Qt::CaseInsensitive) == 0) {
+                if (!(replacingEntireGroup && it.key() == oldComp)) {
+                    existingKey = it.key();
+                }
+                break;
+            }
+        }
+    }
+
+    if (existingKey.isEmpty()) {
+        result.insert(QStringLiteral("status"), QStringLiteral("ok"));
+        return result;
+    }
+
+    const QList<SlideData> candidateSlides = extractSlideSlice(m_slides, slideIndex, groupEnd);
+    const QList<SlideData> existingSlides = (!replacingEntireGroup && existingKey == oldComp)
+        ? extractSlideSlice(m_slides, groupStart, slideIndex)
+        : comps.value(existingKey);
+
+    if (slideDefinitionsMatch(candidateSlides, existingSlides)) {
+        result.insert(QStringLiteral("status"), QStringLiteral("ok"));
+        return result;
+    }
+
+    result.insert(QStringLiteral("status"), QStringLiteral("conflict"));
+    result.insert(QStringLiteral("oldComponent"), oldComp);
+    result.insert(QStringLiteral("newComponent"), existingKey);
+    result.insert(QStringLiteral("currentPreview"), formatSlideDefinitionPreview(candidateSlides));
+    result.insert(QStringLiteral("existingPreview"), formatSlideDefinitionPreview(existingSlides));
+    result.insert(QStringLiteral("currentSlideCount"), static_cast<int>(candidateSlides.size()));
+    result.insert(QStringLiteral("existingSlideCount"), static_cast<int>(existingSlides.size()));
+    return result;
+}
+
 void SlideDeckViewModel::splitComponentGroup(int slideIndex, const QString& newComponent) {
     if (!m_deck || slideIndex < 0 || slideIndex >= m_slides.size() || newComponent.isEmpty()) return;
 
-    QString oldComp = m_slides[slideIndex]->property("componentName").toString();
-    int arrIndex = m_slides[slideIndex]->property("arrangementIndex").toInt();
+    if (m_flushTimer && m_flushTimer->isActive()) {
+        m_flushTimer->stop();
+        const int editedIdx = m_pendingFlushSlideIndex;
+        m_pendingFlushSlideIndex = -1;
+        flushSlidesToComponents(editedIdx);
+    }
 
-    bool replacingEntireGroup = m_slides[slideIndex]->isFirst();
+    const QString oldComp = m_slides[slideIndex]->property("componentName").toString();
+    const int arrIndex = m_slides[slideIndex]->property("arrangementIndex").toInt();
+    const bool replacingEntireGroup = m_slides[slideIndex]->isFirst();
 
-    m_slides[slideIndex]->setProperty("componentName", newComponent);
-    m_slides[slideIndex]->setIsFirst(true);
-    
-    for (int i = slideIndex + 1; i < m_slides.size(); ++i) {
-        if (m_slides[i]->isFirst()) {
-            break; // Start of a new component group, even if it has the same name
-        }
-        if (m_slides[i]->property("componentName").toString() == oldComp) {
-            m_slides[i]->setProperty("componentName", newComponent);
-            m_slides[i]->setIsFirst(false);
-        } else {
-            break; // End of contiguous group
+    if (replacingEntireGroup && oldComp == newComponent) {
+        return;
+    }
+
+    int groupStart = slideIndex;
+    while (groupStart > 0 && !m_slides[groupStart]->isFirst() &&
+           m_slides[groupStart - 1]->property("componentName").toString() == oldComp) {
+        --groupStart;
+    }
+    int groupEnd = slideIndex + 1;
+    while (groupEnd < m_slides.size() &&
+           !m_slides[groupEnd]->isFirst() &&
+           m_slides[groupEnd]->property("componentName").toString() == oldComp) {
+        ++groupEnd;
+    }
+
+    auto comps = m_deck->components();
+
+    QString targetComp = newComponent;
+    bool targetAlreadyDefined = false;
+    if (comps.contains(newComponent)) {
+        targetAlreadyDefined = true;
+    } else {
+        for (auto it = comps.constBegin(); it != comps.constEnd(); ++it) {
+            if (it.key().compare(newComponent, Qt::CaseInsensitive) == 0) {
+                if (!(replacingEntireGroup && it.key() == oldComp)) {
+                    targetComp = it.key();
+                    targetAlreadyDefined = true;
+                }
+                break;
+            }
         }
     }
 
     if (!replacingEntireGroup) {
-        // We are inserting a new component into the arrangement.
-        // Since we disconnected onComponentInserted to avoid duplicating slides,
-        // we MUST manually shift the arrangementIndex for all slides from the split point onwards.
-        for (int i = slideIndex; i < m_slides.size(); ++i) {
-            int currentArrIdx = m_slides[i]->property("arrangementIndex").toInt();
-            m_slides[i]->setProperty("arrangementIndex", currentArrIdx + 1);
+        comps[oldComp] = extractSlideSlice(m_slides, groupStart, slideIndex);
+        if (!targetAlreadyDefined) {
+            comps[targetComp] = extractSlideSlice(m_slides, slideIndex, groupEnd);
+        }
+    } else {
+        if (!targetAlreadyDefined) {
+            comps[targetComp] = extractSlideSlice(m_slides, slideIndex, groupEnd);
         }
     }
 
-    // Emit dataChanged for all modified slides
-    emit dataChanged(index(slideIndex, 0), index(static_cast<int>(m_slides.size()) - 1, 0), {ComponentNameRole, IsFirstRole});
-
-    // Save modified slides to components FIRST, before changing the arrangement
-    if (m_flushTimer && m_flushTimer->isActive()) {
-        m_flushTimer->stop();
+    // Ensure an active arrangement exists before mutating sequence
+    if (!m_activeArr) {
+        if (m_deck->arrangementCount() == 0) {
+            Arrangement* defArr = m_deck->appendArrangement(QStringLiteral("Default"));
+            QStringList initialSeq;
+            for (int i = 0; i < m_slides.size(); ++i) {
+                if (m_slides[i]->isFirst()) {
+                    initialSeq.append(m_slides[i]->property("componentName").toString());
+                }
+            }
+            defArr->setSequence(initialSeq);
+            m_deck->setDefaultArrangement(QStringLiteral("Default"));
+            m_deck->setActiveArrangement(QStringLiteral("Default"));
+        }
+        m_activeArr = m_deck->arrangement(m_deck->activeArrangementName());
     }
-    m_pendingFlushSlideIndex = -1;
-    flushSlidesToComponents(-1);
 
-    // Update the active arrangement
+    const int targetArrIndex = replacingEntireGroup ? arrIndex : (arrIndex + 1);
     if (m_activeArr) {
-        // Disconnect temporarily so SlideDeckViewModel doesn't duplicate the mutation
         disconnect(m_activeArr, &Arrangement::sequenceChanged, this, &SlideDeckViewModel::buildActiveSlides);
         disconnect(m_activeArr, &Arrangement::componentInserted, this, &SlideDeckViewModel::onComponentInserted);
-        
+
         if (replacingEntireGroup) {
-            m_activeArr->replaceComponentAt(arrIndex, newComponent);
+            m_activeArr->replaceComponentAt(arrIndex, targetComp);
         } else {
-            m_activeArr->insertComponentAt(arrIndex + 1, newComponent);
+            m_activeArr->insertComponentAt(arrIndex + 1, targetComp);
         }
-        
+
         connect(m_activeArr, &Arrangement::sequenceChanged, this, &SlideDeckViewModel::buildActiveSlides);
         connect(m_activeArr, &Arrangement::componentInserted, this, &SlideDeckViewModel::onComponentInserted);
     }
 
-    // Save changes to disk
-    emit availableComponentNamesChanged();
+    // Determine whether oldComp is still referenced by any arrangement in the deck
+    bool oldStillUsed = false;
+    if (replacingEntireGroup && oldComp != targetComp) {
+        for (int a = 0; a < m_deck->arrangementCount(); ++a) {
+            if (m_deck->arrangementAt(a)->sequence().contains(oldComp)) {
+                oldStillUsed = true;
+                break;
+            }
+        }
+    } else {
+        oldStillUsed = true;
+    }
+
+    QStringList order = m_deck->componentOrder();
+    if (order.isEmpty()) {
+        for (auto it = m_deck->components().constBegin(); it != m_deck->components().constEnd(); ++it) {
+            order.append(it.key());
+        }
+    }
+
+    if (!order.contains(targetComp)) {
+        const qsizetype oldOrderIdx = order.indexOf(oldComp);
+        if (oldOrderIdx >= 0) {
+            if (!oldStillUsed) {
+                order[oldOrderIdx] = targetComp;
+            } else {
+                order.insert(oldOrderIdx + 1, targetComp);
+            }
+        } else {
+            order.append(targetComp);
+        }
+    }
+    if (!oldStillUsed && oldComp != targetComp) {
+        order.removeAll(oldComp);
+        comps.remove(oldComp);
+    }
+
+    m_deck->setComponentOrder(order);
+
+    // Surgical in-place m_slides update so GridView NEVER resets its scroll position or selection
+    const QList<SlideData> targetSlides = comps.value(targetComp);
+    const int oldCount = groupEnd - slideIndex;
+    const int newCount = static_cast<int>(targetSlides.size());
+    const int commonCount = std::min(oldCount, newCount);
+    bool contentModified = (newCount != oldCount);
+
+    for (int k = 0; k < commonCount; ++k) {
+        Slide* s = m_slides[slideIndex + k];
+        const QString nextText = targetSlides[k].lines.join(QLatin1Char('\n'));
+        if (s->plainText() != nextText) {
+            s->setPlainText(nextText);
+            contentModified = true;
+        }
+        if (s->foregroundImage() != targetSlides[k].foregroundImage) {
+            s->setForegroundImage(targetSlides[k].foregroundImage);
+            contentModified = true;
+        }
+        s->setProperty("componentName", targetComp);
+        s->setIsFirst(k == 0);
+    }
+
+    if (newCount > oldCount) {
+        beginInsertRows(QModelIndex(), slideIndex + oldCount, slideIndex + newCount - 1);
+        for (int k = oldCount; k < newCount; ++k) {
+            const QString slideText = targetSlides[k].lines.join(QLatin1Char('\n'));
+            Slide* s = slideText.isEmpty() ? new Slide(this, k == 0) : new Slide(slideText, this, k == 0);
+            s->setForegroundImage(targetSlides[k].foregroundImage);
+            s->setProperty("componentName", targetComp);
+            s->setProperty("arrangementIndex", targetArrIndex);
+            m_slides.insert(slideIndex + k, s);
+        }
+        endInsertRows();
+    } else if (newCount < oldCount) {
+        beginRemoveRows(QModelIndex(), slideIndex + newCount, slideIndex + oldCount - 1);
+        for (int r = oldCount - 1; r >= newCount; --r) {
+            delete m_slides.takeAt(slideIndex + r);
+        }
+        endRemoveRows();
+    }
+
+    for (int k = 0; k < newCount; ++k) {
+        m_slides[slideIndex + k]->setProperty("arrangementIndex", targetArrIndex);
+    }
+    bool trimmedOtherInstances = false;
+    if (!replacingEntireGroup) {
+        for (int i = slideIndex + newCount; i < m_slides.size(); ++i) {
+            const int curArrIdx = m_slides[i]->property("arrangementIndex").toInt();
+            m_slides[i]->setProperty("arrangementIndex", curArrIdx + 1);
+        }
+
+        // If other instances of oldComp exist in the active arrangement, trim their tail slides in-place too
+        const int keptOldCount = slideIndex - groupStart;
+        if (oldComp != targetComp && keptOldCount > 0) {
+            int i = static_cast<int>(m_slides.size()) - 1;
+            while (i >= 0) {
+                const int instArrIdx = m_slides[i]->property("arrangementIndex").toInt();
+                if (instArrIdx != arrIndex && m_slides[i]->property("componentName").toString() == oldComp) {
+                    int instStart = i;
+                    while (instStart > 0 &&
+                           m_slides[instStart - 1]->property("arrangementIndex").toInt() == instArrIdx &&
+                           m_slides[instStart - 1]->property("componentName").toString() == oldComp) {
+                        --instStart;
+                    }
+                    const int instLen = i - instStart + 1;
+                    if (instLen > keptOldCount) {
+                        const int remStart = instStart + keptOldCount;
+                        beginRemoveRows(QModelIndex(), remStart, i);
+                        for (int r = i; r >= remStart; --r) {
+                            delete m_slides.takeAt(r);
+                        }
+                        endRemoveRows();
+                        trimmedOtherInstances = true;
+                    }
+                    i = instStart - 1;
+                } else {
+                    --i;
+                }
+            }
+        }
+    }
+
+    if (!m_slides.isEmpty() && newCount > 0) {
+        const int lastIdx = static_cast<int>(m_slides.size()) - 1;
+        if (trimmedOtherInstances) {
+            emit dataChanged(
+                index(0, 0),
+                index(lastIdx, 0),
+                {SlideTextRole, ComponentNameRole, IsFirstRole, NextSlideTextRole, CardLayoutRole, ForegroundMediaRole});
+        } else if (contentModified) {
+            const int dirtyFrom = qBound(0, slideIndex - 1, lastIdx);
+            const int dirtyTo = qBound(dirtyFrom, slideIndex + newCount - 1, lastIdx);
+            emit dataChanged(
+                index(dirtyFrom, 0),
+                index(dirtyTo, 0),
+                {SlideTextRole, ComponentNameRole, IsFirstRole, NextSlideTextRole, CardLayoutRole, ForegroundMediaRole});
+        } else {
+            // Common path: only the decorator bar component badge & isFirst flag changed on this single group
+            const int dirtyFrom = qBound(0, slideIndex, lastIdx);
+            const int dirtyTo = qBound(dirtyFrom, slideIndex + newCount - 1, lastIdx);
+            emit dataChanged(index(dirtyFrom, 0), index(dirtyTo, 0), {ComponentNameRole, IsFirstRole});
+        }
+    }
+
+    m_isFlushing = true;
+    m_deck->setComponents(comps);
+    m_isFlushing = false;
+
+    const int newSelectedSlide = firstSlideIndexOfArrangementIndex(targetArrIndex);
+    if (newSelectedSlide >= 0) {
+        setSelectedSlideIndex(newSelectedSlide);
+    }
+
+    refreshAvailableComponentNames(true);
     saveDeck();
     emit slidesUpdated();
 }

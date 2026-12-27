@@ -661,18 +661,11 @@ Item {
                         checked: componentMenu.visible
                         tooltipText: "Insert Component Tag"
                         onClicked: {
-                            let masterComponentList = [
-                                "Verse", "Verse 1", "Verse 2", "Verse 3", "Verse 4", "Verse 5", "Verse 6",
-                                "Chorus", "Chorus 1", "Chorus 2", "Chorus 3", "Chorus 4",
-                                "Bridge", "Bridge 1", "Bridge 2", "Bridge 3",
-                                "PreChorus", "Refrain",
-                                "Tag", "Tag 1", "Tag 2",
-                                "Intro", "Ending", "Outro",
-                                "Interlude", "Instrumental", "Vamp", "Turnaround", "PassThrough",
-                                "Blank"
-                            ]
-                            let currentText = lyricsEditor.text
-                            menuInstantiator.model = masterComponentList.filter(comp => currentText.indexOf("[" + comp + "]") === -1)
+                            let masterComponentList = AppContext.settingsManager.masterComponentNames
+                            let lowerText = lyricsEditor.text.toLowerCase()
+                            menuInstantiator.model = masterComponentList.filter(
+                                comp => lowerText.indexOf("[" + comp.toLowerCase() + "]") === -1
+                            )
                             componentMenu.open()
                         }
 
@@ -697,6 +690,7 @@ Item {
                                         Rectangle {
                                             width: 12
                                             height: 12
+                                            radius: 2
                                             color: window.getComponentColor(modelData)
                                             border.color: "#222"
                                             anchors.verticalCenter: parent.verticalCenter

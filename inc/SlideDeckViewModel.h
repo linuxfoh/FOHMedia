@@ -11,6 +11,7 @@
 #include "SlideDeck.h"
 
 class ScreenModel;
+class SettingsManager;
 
 class SlideDeckViewModel : public QAbstractListModel {
     Q_OBJECT
@@ -21,6 +22,7 @@ class SlideDeckViewModel : public QAbstractListModel {
     Q_PROPERTY(int selectedSlideIndex READ selectedSlideIndex WRITE setSelectedSlideIndex NOTIFY selectedSlideChanged)
     Q_PROPERTY(QString selectedSlideText READ selectedSlideText NOTIFY selectedSlideChanged)
     Q_PROPERTY(QString selectedNextSlideText READ selectedNextSlideText NOTIFY selectedSlideChanged)
+    Q_PROPERTY(bool editingArrangement READ isEditingArrangement WRITE setEditingArrangement NOTIFY editingArrangementChanged)
 
 public:
     enum SlideRoles {
@@ -37,6 +39,7 @@ public:
 
     SlideDeck* deck() const { return m_deck; }
     void setScreenModel(ScreenModel* model);
+    void setSettingsManager(SettingsManager* settingsManager);
     void setDisplayLayouts(const QMap<QString, QString>& layouts, bool emitUpdate = true);
     QMap<QString, QString> effectiveDisplayLayouts() const;
     void setSlideCardLayout(const QString& layoutName, bool emitUpdate = true);
@@ -76,6 +79,7 @@ public slots:
     Q_INVOKABLE QJsonObject getLayoutsForSlide(int index) const;
     Q_INVOKABLE void insertBlankSlideAfter(int index);
     Q_INVOKABLE void removeSlideAndSave(int index);
+    Q_INVOKABLE QVariantMap checkComponentAssignment(int slideIndex, const QString& newComponent);
     Q_INVOKABLE void splitComponentGroup(int slideIndex, const QString& newComponent);
     Q_INVOKABLE void addImagesToDeck(const QVariantList& urls);
     
@@ -97,6 +101,8 @@ public slots:
     void flushSlidesToComponents(int lastEditedSlideIndex = -1);
 
     bool isDeckSwitching() const { return m_isDeckSwitching; }
+    bool isEditingArrangement() const { return m_isEditingArrangement; }
+    void setEditingArrangement(bool editing);
 
 signals:
     void deckChanged();
@@ -109,6 +115,7 @@ signals:
     void slidesRebuilt(); // Emitted when buildActiveSlides finishes
     void slidesUpdated(); // Emitted when existing slides are edited (text or layout)
     void selectedSlideChanged();
+    void editingArrangementChanged();
 
 private slots:
     void onActiveArrangementChanged();
@@ -121,6 +128,8 @@ private slots:
 
 private:
     void clearRenderedSlides();
+    void refreshAvailableComponentNames(bool emitIfChanged = true);
+    QStringList computeAvailableComponentNames() const;
     int calculateSlideOffsetForArrangementIndex(int arrIndex) const;
     void updateArrangementIndices(int startingArrIndex);
     void emitSelectedSlideChanged();
@@ -131,11 +140,14 @@ private:
     QList<Slide*> m_slides;
     bool m_isFlushing = false;
     bool m_isDeckSwitching = false;
+    bool m_isEditingArrangement = false;
     int m_selectedSlideIndex = 0;
     QTimer* m_flushTimer = nullptr;
     int m_pendingFlushSlideIndex = -1;
     QTimer* m_saveTimer = nullptr;
     ScreenModel* m_screenModel = nullptr;
+    QPointer<SettingsManager> m_settingsManager;
+    QStringList m_cachedAvailableComponentNames;
     QMap<QString, QString> m_displayLayouts;
     QString m_slideCardLayout;
     mutable bool m_cardLayoutCacheValid = false;

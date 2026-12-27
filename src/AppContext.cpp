@@ -1,6 +1,16 @@
 #include "Library.h"
+#include "ShowSerializer.h"
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSet>
+#include <QStringView>
 #include <QUrl>
+#include <algorithm>
+#include <cctype>
+#include <memory>
 #include "AppContext.h"
 #include <QQuickWindow>
 #include <QQmlEngine>
@@ -9,45 +19,8 @@
 #include <QFontDatabase>
 
 QColor AppContext::getComponentColor(const QString& name, const QColor& fallbackColor) const {
-    if (name.isEmpty()) return fallbackColor;
-    
-    QString trimmedName = name.trimmed();
-    static const QRegularExpression re("^([a-zA-Z\\-]+)\\s*(\\d*)$");
-    QRegularExpressionMatch match = re.match(trimmedName);
-    
-    QString baseType = trimmedName.toLower();
-    int level = 0;
-    
-    if (match.hasMatch()) {
-        baseType = match.captured(1).toLower();
-        if (!match.captured(2).isEmpty()) {
-            level = match.captured(2).toInt();
-        }
-    }
-    
-    QColor baseColor = fallbackColor;
-    if (baseType == "intro") baseColor = AppContext::settingsManager()->introComponentColor();
-    else if (baseType == "verse") baseColor = AppContext::settingsManager()->verseComponentColor();
-    else if (baseType == "prechorus" || baseType == "pre-chorus") baseColor = AppContext::settingsManager()->prechorusComponentColor();
-    else if (baseType == "chorus") baseColor = AppContext::settingsManager()->chorusComponentColor();
-    else if (baseType == "bridge") baseColor = AppContext::settingsManager()->bridgeComponentColor();
-    else if (baseType == "tag") baseColor = AppContext::settingsManager()->tagComponentColor();
-    else if (baseType == "interlude") baseColor = AppContext::settingsManager()->interludeComponentColor();
-    else if (baseType == "refrain") baseColor = AppContext::settingsManager()->refrainComponentColor();
-    else if (baseType == "instrumental") baseColor = AppContext::settingsManager()->instrumentalComponentColor();
-    else if (baseType == "vamp") baseColor = AppContext::settingsManager()->vampComponentColor();
-    else if (baseType == "turnaround") baseColor = AppContext::settingsManager()->turnaroundComponentColor();
-    else if (baseType == "passthrough") baseColor = AppContext::settingsManager()->passthroughComponentColor();
-    else if (baseType == "ending") baseColor = AppContext::settingsManager()->endingComponentColor();
-    else if (baseType == "outro") baseColor = AppContext::settingsManager()->outroComponentColor();
-    else if (baseType == "blank") baseColor = AppContext::settingsManager()->blankComponentColor();
-
-    if (level > 0) {
-        int darkenFactor = 100 + (std::min(level, 4) * 50);
-        return baseColor.darker(darkenFactor);
-    }
-    
-    return baseColor;
+    if (!m_settingsManager) return fallbackColor;
+    return m_settingsManager->resolveComponentColor(name, fallbackColor);
 }
 
 AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
@@ -60,6 +33,10 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     m_timerManager = new TimerManager(this);
     m_settingsManager = new SettingsManager(this);
     m_settingsManager->loadSettings();
+    m_slideDeckModel->setSettingsManager(m_settingsManager);
+    if (auto* previewDeckModel = qobject_cast<SlideDeckViewModel*>(m_lyricsModel->previewDeckModel())) {
+        previewDeckModel->setSettingsManager(m_settingsManager);
+    }
     
     m_screenModel = new ScreenModel(this);
     QJsonArray screensJson = m_settingsManager->screensJson();
@@ -175,6 +152,10 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     m_lyricsModel->setComponentColorResolver([this](const QString& name, const QColor& fallback) {
         return getComponentColor(name, fallback);
     });
+    QObject::connect(m_settingsManager, &SettingsManager::lyricsColorChanged, this, [this]() {
+        ++m_componentColorRevision;
+        emit componentColorsChanged();
+    });
     QObject::connect(m_settingsManager, &SettingsManager::lyricsColorChanged,
                      m_lyricsModel, &LyricsEditorViewModel::rehighlightLyrics);
     QObject::connect(m_lyricsModel, &LyricsEditorViewModel::deckSaved, m_showModel, &ShowViewModel::reloadDeck);
@@ -219,7 +200,7 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
             m_displayEngine->setSlidesContent(m_slideDeckModel->toSlideDataList());
         } else {
             m_displayEngine->updateSlidesContent(m_slideDeckModel->toSlideDataList());
-            if (m_slideDeckModel->slideCount() > 0) {
+            if (!m_slideDeckModel->isEditingArrangement() && m_slideDeckModel->slideCount() > 0) {
                 m_slideDeckModel->setSelectedSlideIndex(m_displayEngine->currentSlideNumber() - 1);
             }
         }
@@ -227,7 +208,7 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
 
     QObject::connect(m_slideDeckModel, &SlideDeckViewModel::slidesUpdated, [this]() {
         m_displayEngine->updateSlidesContent(m_slideDeckModel->toSlideDataList());
-        if (m_slideDeckModel->slideCount() > 0) {
+        if (!m_slideDeckModel->isEditingArrangement() && m_slideDeckModel->slideCount() > 0) {
             m_slideDeckModel->setSelectedSlideIndex(m_displayEngine->currentSlideNumber() - 1);
         }
     });
@@ -384,4 +365,184 @@ QStringList AppContext::allFontFamilies() const {
         m_allFontsCached = true;
     }
     return m_cachedAllFontFamilies;
+}
+
+namespace {
+bool componentKeyMatchesBase(QStringView candidate, QStringView targetBase) {
+    const QStringView sv = candidate.trimmed();
+    if (sv.isEmpty()) return false;
+    if (sv.compare(targetBase, Qt::CaseInsensitive) == 0) return true;
+    qsizetype digitStart = sv.size();
+    while (digitStart > 0 && sv[digitStart - 1].isDigit()) {
+        --digitStart;
+    }
+    if (digitStart > 0 && digitStart < sv.size()) {
+        return sv.left(digitStart).trimmed().compare(targetBase, Qt::CaseInsensitive) == 0;
+    }
+    return false;
+}
+
+bool rawJsonMayContainComponent(const QByteArray& rawBytes, const QString& targetName) {
+    if (rawBytes.isEmpty() || targetName.isEmpty()) return false;
+    bool isAscii = true;
+    for (QChar ch : targetName) {
+        if (ch.unicode() > 0x7F) {
+            isAscii = false;
+            break;
+        }
+    }
+    if (isAscii) {
+        const QByteArray needle = targetName.toLatin1();
+        const auto it = std::search(
+            rawBytes.cbegin(), rawBytes.cend(),
+            needle.cbegin(), needle.cend(),
+            [](char a, char b) {
+                return std::tolower(static_cast<unsigned char>(a)) ==
+                       std::tolower(static_cast<unsigned char>(b));
+            });
+        return it != rawBytes.cend();
+    }
+    return QString::fromUtf8(rawBytes).contains(targetName, Qt::CaseInsensitive);
+}
+} // namespace
+
+int AppContext::countDecksUsingComponent(const QString& componentName) const {
+    const QString cleaned = SettingsManager::sanitizeComponentName(componentName);
+    if (cleaned.isEmpty()) return 0;
+
+    const QStringView targetSv(cleaned);
+    QSet<QString> matchedIds;
+
+    const QString decksDir = Library::slidedecksDir();
+    for (const QString& filename : Library::listSlidedeckFiles()) {
+        QFile file(QDir(decksDir).filePath(filename));
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+        const QByteArray rawBytes = file.readAll();
+        if (!rawJsonMayContainComponent(rawBytes, cleaned)) {
+            continue;
+        }
+
+        const QJsonDocument doc = QJsonDocument::fromJson(rawBytes);
+        if (!doc.isObject()) continue;
+        const QJsonObject root = doc.object();
+
+        bool found = false;
+        const QJsonObject compsObj = root.value(QStringLiteral("components")).toObject();
+        for (auto it = compsObj.constBegin(); it != compsObj.constEnd(); ++it) {
+            if (componentKeyMatchesBase(it.key(), targetSv)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            const QJsonObject arrsObj = root.value(QStringLiteral("arrangements")).toObject();
+            for (auto it = arrsObj.constBegin(); it != arrsObj.constEnd() && !found; ++it) {
+                const QJsonArray seq = it.value().toArray();
+                for (const QJsonValue& v : seq) {
+                    if (componentKeyMatchesBase(v.toString(), targetSv)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (found) {
+            matchedIds.insert(filename.toLower());
+        }
+    }
+
+    auto recordInMemoryDeck = [&](const SlideDeck* deck) {
+        if (!deck || !deck->usesComponentType(cleaned)) return;
+        const QString src = QFileInfo(deck->sourceFile()).fileName().toLower();
+        if (!src.isEmpty()) {
+            matchedIds.insert(src);
+        } else {
+            matchedIds.insert(QStringLiteral("mem:%1").arg(reinterpret_cast<quintptr>(deck)));
+        }
+    };
+
+    if (m_showModel) {
+        for (QObject* showObj : m_showModel->showsList()) {
+            auto* show = qobject_cast<Show*>(showObj);
+            if (!show) continue;
+            for (int i = 0; i < show->deckCount(); ++i) {
+                recordInMemoryDeck(show->deckAt(i));
+            }
+        }
+    }
+    if (m_lyricsModel && m_lyricsModel->currentDeck()) {
+        recordInMemoryDeck(m_lyricsModel->currentDeck());
+    }
+
+    return static_cast<int>(matchedIds.size());
+}
+
+bool AppContext::renameCustomComponent(const QString& oldName, const QString& newName, bool updateDecks) {
+    if (!m_settingsManager) return false;
+
+    const QString cleanedOld = SettingsManager::sanitizeComponentName(oldName);
+    const QString cleanedNew = SettingsManager::sanitizeComponentName(newName);
+    if (!m_settingsManager->renameCustomComponentType(cleanedOld, cleanedNew)) {
+        return false;
+    }
+
+    if (updateDecks && cleanedOld != cleanedNew) {
+        if (m_slideDeckModel && m_slideDeckModel->deck()) {
+            m_slideDeckModel->saveAllEdits();
+        }
+
+        // 1. Update in-memory loaded Show decks first and record their source filenames so we never double-load/save them
+        QSet<QString> handledDiskFiles;
+        if (m_showModel) {
+            for (QObject* showObj : m_showModel->showsList()) {
+                auto* show = qobject_cast<Show*>(showObj);
+                if (!show) continue;
+                for (int i = 0; i < show->deckCount(); ++i) {
+                    SlideDeck* deck = show->deckAt(i);
+                    if (!deck) continue;
+                    const QString srcFile = QFileInfo(deck->sourceFile()).fileName();
+                    if (!srcFile.isEmpty()) {
+                        handledDiskFiles.insert(srcFile.toLower());
+                    }
+                    if (deck->renameComponentType(cleanedOld, cleanedNew) && !deck->sourceFile().isEmpty()) {
+                        ShowSerializer::saveDeckToFile(deck);
+                    }
+                }
+            }
+        }
+
+        // 2. Scan remaining library files using raw-byte pre-filtering so non-matching songs skip SlideDeck deserialization
+        const QString decksDir = Library::slidedecksDir();
+        for (const QString& filename : Library::listSlidedeckFiles()) {
+            if (handledDiskFiles.contains(filename.toLower())) {
+                continue;
+            }
+            const QString fullPath = QDir(decksDir).filePath(filename);
+            QFile probe(fullPath);
+            if (!probe.open(QIODevice::ReadOnly)) continue;
+            const QByteArray rawBytes = probe.readAll();
+            probe.close();
+            if (!rawJsonMayContainComponent(rawBytes, cleanedOld)) {
+                continue;
+            }
+
+            std::unique_ptr<SlideDeck> diskDeck(ShowSerializer::loadFohdFile(fullPath));
+            if (diskDeck && diskDeck->renameComponentType(cleanedOld, cleanedNew)) {
+                ShowSerializer::saveDeckToFile(diskDeck.get());
+            }
+        }
+
+        // 3. Sync active Slide Decks editor deck
+        if (m_lyricsModel && m_lyricsModel->currentDeck()) {
+            if (!m_lyricsModel->currentDeck()->sourceFile().isEmpty()) {
+                if (m_lyricsModel->currentDeck()->usesComponentType(cleanedOld)) {
+                    m_lyricsModel->reloadCurrentDeck();
+                }
+            } else {
+                m_lyricsModel->renameComponentInCurrentDeck(cleanedOld, cleanedNew);
+            }
+        }
+    }
+
+    return true;
 }

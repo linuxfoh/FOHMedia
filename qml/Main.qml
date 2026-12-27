@@ -108,6 +108,7 @@ ApplicationWindow {
     }
 
     function getComponentColor(name) {
+        void AppContext.componentColorRevision;
         return AppContext.getComponentColor(name, palette.button);
     }
 

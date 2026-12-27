@@ -487,6 +487,21 @@ void LyricsEditorViewModel::reloadCurrentDeck() {
     }
 }
 
+bool LyricsEditorViewModel::renameComponentInCurrentDeck(const QString& oldName, const QString& newName) {
+    if (!m_currentDeck) return false;
+    // Sync any unsaved raw-text edits before renaming so typed lyrics are not lost
+    if (!isCurrentDeckImageDeck() && !m_rawLyricsText.trimmed().isEmpty()) {
+        updateDeckFromRawText();
+    }
+    if (!m_currentDeck->renameComponentType(oldName, newName)) {
+        return false;
+    }
+    updateRawTextFromDeck();
+    syncImageSlidesModelFromDeck();
+    emit availableComponentsChanged();
+    return true;
+}
+
 void LyricsEditorViewModel::importFile(const QString& filePath) {
     QString imported = Library::importSlidedeckFile(filePath);
     if (!imported.isEmpty()) {

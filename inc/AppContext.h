@@ -43,6 +43,7 @@ class AppContext : public QObject {
     Q_PROPERTY(QString fixedFontFamily READ fixedFontFamily CONSTANT)
     Q_PROPERTY(QStringList monospaceFontFamilies READ monospaceFontFamilies CONSTANT)
     Q_PROPERTY(QStringList allFontFamilies READ allFontFamilies CONSTANT)
+    Q_PROPERTY(int componentColorRevision READ componentColorRevision NOTIFY componentColorsChanged)
 
 public:
     // Requires QQmlEngine pointer so DisplayEngine can reuse the main QML engine
@@ -67,12 +68,18 @@ public:
     QString fixedFontFamily() const;
     QStringList monospaceFontFamilies() const;
     QStringList allFontFamilies() const;
+    int componentColorRevision() const { return m_componentColorRevision; }
 
     Q_INVOKABLE QUrl getLocalFileUrl(const QString& path) const;
     Q_INVOKABLE QUrl getImageProviderUrl(const QString& path, bool expandToFill = false) const;
 
     Q_INVOKABLE QColor getComponentColor(const QString& name, const QColor& fallbackColor) const;
+    Q_INVOKABLE int countDecksUsingComponent(const QString& componentName) const;
+    Q_INVOKABLE bool renameCustomComponent(const QString& oldName, const QString& newName, bool updateDecks = true);
     Q_INVOKABLE QString formatShortcut(const QString& sequence) const;
+
+signals:
+    void componentColorsChanged();
 
 private:
     ShowViewModel* m_showModel = nullptr;
@@ -96,4 +103,5 @@ private:
     mutable bool m_monospaceFontsCached = false;
     mutable QStringList m_cachedAllFontFamilies;
     mutable bool m_allFontsCached = false;
+    int m_componentColorRevision = 0;
 };

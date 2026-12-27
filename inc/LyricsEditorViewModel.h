@@ -169,6 +169,7 @@ public:
     Q_INVOKABLE void newImageDeck(const QString& title = QStringLiteral("Untitled Images"));
     Q_INVOKABLE void loadFromLibrary(const QString& filename);
     Q_INVOKABLE void reloadCurrentDeck();
+    bool renameComponentInCurrentDeck(const QString& oldName, const QString& newName);
     Q_INVOKABLE void importFile(const QString& filePath);
     Q_INVOKABLE void importProFiles(const QVariantList& fileUrls);
     Q_INVOKABLE void removeLibraryItem(const QString& filename);

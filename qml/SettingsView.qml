@@ -18,7 +18,8 @@ Item {
         }
     }
 
-    readonly property bool hasOpenDialog: Boolean(compColorDialogLoader.item && compColorDialogLoader.item.visible)
+    readonly property bool hasOpenDialog: Boolean(compColorDialogLoader.item && compColorDialogLoader.item.visible) ||
+                                          Boolean(renameCustomCompDialogLoader.item && renameCustomCompDialogLoader.item.visible)
 
     readonly property int defaultLyricsFontSize: (Qt.platform.os === "osx" || Qt.platform.os === "macos") ? 12 : 14
     readonly property string effectiveLyricsFontFamily: AppContext.settingsManager.lyricsEditorFontFamily !== ""
@@ -46,6 +47,16 @@ Item {
         { label: "Blank",        prop: "blankComponentColor",        def: "#000000" }
     ]
 
+    readonly property var defaultCustomColorCycle: [
+        "#14B8A6", "#F97316", "#06B6D4", "#A855F7", "#EC4899", "#EAB308", "#3B82F6", "#10B981"
+    ]
+    property color draftCustomComponentColor: "#14B8A6"
+
+    function nextSuggestedCustomColor() {
+        let count = AppContext.settingsManager.customComponentCount
+        return root.defaultCustomColorCycle[count % root.defaultCustomColorCycle.length]
+    }
+
     Connections {
         target: AppContext.settingsManager
         function onLyricsColorChanged() {
@@ -62,16 +73,33 @@ Item {
         AppContext.settingsManager.resetComponentColors()
     }
 
-    function openColorDialog(propName, label, currentColor) {
+    function openColorDialog(propName, label, currentColor, mode) {
+        let targetMode = mode || "builtin"
+        compColorDialogLoader.pendingMode = targetMode
         compColorDialogLoader.pendingProp = propName
         compColorDialogLoader.pendingLabel = label
         compColorDialogLoader.pendingColor = currentColor
         compColorDialogLoader.active = true
         if (compColorDialogLoader.item) {
+            compColorDialogLoader.item.targetMode = targetMode
             compColorDialogLoader.item.targetProp = propName
             compColorDialogLoader.item.targetLabel = label
             compColorDialogLoader.item.selectedColor = currentColor
             compColorDialogLoader.item.open()
+        }
+    }
+
+    function openRenameCustomComponentDialog(currentName, currentColor) {
+        let count = AppContext.countDecksUsingComponent(currentName)
+        renameCustomCompDialogLoader.active = true
+        if (renameCustomCompDialogLoader.item) {
+            let dlg = renameCustomCompDialogLoader.item
+            dlg.sourceName = currentName
+            dlg.swatchColor = currentColor
+            dlg.nameInput = currentName
+            dlg.affectedDeckCount = count
+            dlg.updateExistingDecks = true
+            dlg.open()
         }
     }
 
@@ -86,28 +114,190 @@ Item {
         return tmpl.replace("<YYYY>", yyyy).replace("<MM>", mm).replace("<DD>", dd).replace("<LEADER-NAME>", leader).trim()
     }
 
-    // Lazy-loaded single reusable ColorDialog for all 15 component swatches
+    // Lazy-loaded single reusable ColorDialog for all component swatches
     Loader {
         id: compColorDialogLoader
         active: false
+        property string pendingMode: "builtin"
         property string pendingProp: ""
         property string pendingLabel: ""
         property color pendingColor: "#ffffff"
         sourceComponent: Component {
             ColorDialog {
                 id: compColorDialog
+                property string targetMode: compColorDialogLoader.pendingMode
                 property string targetProp: compColorDialogLoader.pendingProp
                 property string targetLabel: compColorDialogLoader.pendingLabel
                 title: "Select " + targetLabel + " Component Color"
                 options: ColorDialog.ShowAlphaChannel
                 onAccepted: {
-                    if (targetProp !== "") {
+                    if (targetMode === "custom") {
+                        AppContext.settingsManager.setCustomComponentColor(targetLabel, selectedColor)
+                    } else if (targetMode === "draft") {
+                        root.draftCustomComponentColor = selectedColor
+                    } else if (targetProp !== "") {
                         AppContext.settingsManager[targetProp] = selectedColor
                     }
                     compColorDialogLoader.active = false
                 }
                 onRejected: {
                     compColorDialogLoader.active = false
+                }
+            }
+        }
+    }
+
+    // Lazy-loaded Rename Custom Component dialog
+    Loader {
+        id: renameCustomCompDialogLoader
+        active: false
+        sourceComponent: Component {
+            FohDialog {
+                id: renameCustomCompDialog
+                title: "Rename Custom Component"
+                subtitle: sourceName !== "" ? ("Renaming: " + sourceName) : "Update custom component name"
+                iconName: "rename"
+                acceptText: "Rename"
+                rejectText: "Cancel"
+                width: 450
+
+                property string sourceName: ""
+                property color swatchColor: "#14B8A6"
+                property int affectedDeckCount: 0
+                property bool updateExistingDecks: true
+                property alias nameInput: renameCompNameField.text
+
+                readonly property string cleanedInput: renameCompNameField.text.replace(/^\[|\]$/g, "").replace(/\s+/g, " ").trim()
+                readonly property string validationError: {
+                    let _ = AppContext.settingsManager.customComponentCount
+                    if (cleanedInput === "" || cleanedInput === sourceName) return ""
+                    return AppContext.settingsManager.validateCustomComponentRename(sourceName, renameCompNameField.text)
+                }
+
+                acceptEnabled: cleanedInput !== "" && cleanedInput !== sourceName && validationError === ""
+
+                contentItem: ColumnLayout {
+                    spacing: 12
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: "COMPONENT NAME"
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 0.8
+                                color: "#8e909e"
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                visible: renameCustomCompDialog.validationError !== ""
+                                text: renameCustomCompDialog.validationError
+                                font.pixelSize: 11
+                                color: "#f59e0b"
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Rectangle {
+                                Layout.preferredWidth: 36
+                                Layout.preferredHeight: 36
+                                radius: 6
+                                color: renameCustomCompDialog.swatchColor
+                                border.color: "#55ffffff"
+                                border.width: 1
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: renameCustomCompDialog.cleanedInput.length > 0
+                                          ? renameCustomCompDialog.cleanedInput.substring(0, 2).toUpperCase()
+                                          : renameCustomCompDialog.sourceName.substring(0, 2).toUpperCase()
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    color: renameCustomCompDialog.swatchColor.hslLightness > 0.5 ? "#121216" : "#ffffff"
+                                }
+                            }
+
+                            FohTextField {
+                                id: renameCompNameField
+                                Layout.fillWidth: true
+                                clearable: true
+                                placeholderText: "Enter component name..."
+                                onAccepted: {
+                                    if (renameCustomCompDialog.acceptEnabled) {
+                                        renameCustomCompDialog.accept()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: renameCustomCompDialog.affectedDeckCount > 0
+                        Layout.fillWidth: true
+                        implicitHeight: updateDecksRow.implicitHeight + 20
+                        radius: 6
+                        color: "#16161c"
+                        border.color: "#2c2e38"
+                        border.width: 1
+
+                        RowLayout {
+                            id: updateDecksRow
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 10
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    text: "Update existing slide decks"
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                    color: "#e6e8f0"
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    font.pixelSize: 11
+                                    color: "#8a8c98"
+                                    text: renameCustomCompDialog.affectedDeckCount === 1
+                                          ? ("Also rename [" + renameCustomCompDialog.sourceName + "] in 1 slide deck that uses it")
+                                          : ("Also rename [" + renameCustomCompDialog.sourceName + "] across " + renameCustomCompDialog.affectedDeckCount + " slide decks")
+                                }
+                            }
+
+                            StudioSwitch {
+                                checked: renameCustomCompDialog.updateExistingDecks
+                                onToggled: renameCustomCompDialog.updateExistingDecks = checked
+                            }
+                        }
+                    }
+                }
+
+                onAccepted: {
+                    if (cleanedInput !== "" && cleanedInput !== sourceName) {
+                        AppContext.renameCustomComponent(
+                            sourceName,
+                            renameCompNameField.text,
+                            affectedDeckCount > 0 && updateExistingDecks)
+                    }
+                }
+
+                onOpened: {
+                    Qt.callLater(function() {
+                        renameCompNameField.forceActiveFocus()
+                        renameCompNameField.selectAll()
+                    })
                 }
             }
         }
@@ -335,7 +525,7 @@ Item {
                             model: [
                                 { idx: 2, label: "Services & Leaders", sub: "Naming prefix & leader roster", icon: "service-new" },
                                 { idx: 3, label: "Lyrics Editor",      sub: "Monospace font & preview",      icon: "text-clean" },
-                                { idx: 4, label: "Component Colors",   sub: "15 song section badges",        icon: "palette" }
+                                { idx: 4, label: "Component Colors",   sub: (root.componentColorDefs.length + AppContext.settingsManager.customComponentCount) + " song section badges", icon: "palette" }
                             ]
                             delegate: AbstractButton {
                                 id: lyricsNavBtn
@@ -2053,8 +2243,31 @@ Item {
     Component {
         id: pageComponentColorsComponent
         ColumnLayout {
+            id: compColorsPageRoot
             width: sectionLoader.width
             spacing: 16
+
+            // Structural model only: depends solely on customComponentNames so editing any color updates in-place in O(1)
+            readonly property var paletteItems: {
+                let items = []
+                for (let i = 0; i < root.componentColorDefs.length; ++i) {
+                    let d = root.componentColorDefs[i]
+                    items.push({
+                        label: d.label,
+                        prop: d.prop,
+                        isCustom: false
+                    })
+                }
+                let customNames = AppContext.settingsManager.customComponentNames
+                for (let j = 0; j < customNames.length; ++j) {
+                    items.push({
+                        label: customNames[j],
+                        prop: "",
+                        isCustom: true
+                    })
+                }
+                return items
+            }
 
                                 Rectangle {
                                     Layout.fillWidth: true
@@ -2094,7 +2307,7 @@ Item {
                                                 iconSize: 16
                                                 implicitWidth: 30
                                                 implicitHeight: 30
-                                                tooltipText: "Reset Component Colors to Defaults"
+                                                tooltipText: "Reset Built-in Component Colors to Defaults"
                                                 onClicked: root.resetComponentColors()
                                             }
                                         }
@@ -2106,70 +2319,223 @@ Item {
                                             rowSpacing: 10
 
                                             Repeater {
-                                                model: root.componentColorDefs
+                                                model: compColorsPageRoot.paletteItems
 
-                                                delegate: AbstractButton {
+                                                delegate: Rectangle {
                                                     id: colorCard
                                                     Layout.fillWidth: true
                                                     implicitHeight: 54
+                                                    radius: 6
+                                                    readonly property color swatchColor: {
+                                                        let _ = root.colorRev
+                                                        return modelData.isCustom
+                                                               ? AppContext.settingsManager.customComponentColor(modelData.label)
+                                                               : AppContext.settingsManager[modelData.prop]
+                                                    }
+                                                    readonly property bool cardHovered: cardMouseArea.containsMouse &&
+                                                                                        !(customActionsLoader.item && customActionsLoader.item.anyButtonHovered)
+
+                                                    color: colorCard.cardHovered ? "#2a2a33" : "#1a1a1f"
+                                                    border.color: colorCard.cardHovered ? palette.highlight : "#2d2d36"
+                                                    border.width: 1
+                                                    Behavior on border.color { ColorAnimation { duration: 100 } }
+
+                                                    MouseArea {
+                                                        id: cardMouseArea
+                                                        anchors.fill: parent
+                                                        hoverEnabled: true
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: {
+                                                            if (modelData.isCustom) {
+                                                                root.openColorDialog("", modelData.label, colorCard.swatchColor, "custom")
+                                                            } else {
+                                                                root.openColorDialog(modelData.prop, modelData.label, colorCard.swatchColor, "builtin")
+                                                            }
+                                                        }
+                                                    }
+
+                                                    RowLayout {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 10
+                                                        anchors.rightMargin: modelData.isCustom ? 6 : 10
+                                                        spacing: 10
+
+                                                        // Live Component Pill Swatch Preview
+                                                        Rectangle {
+                                                            width: 34
+                                                            height: 34
+                                                            radius: 6
+                                                            color: colorCard.swatchColor
+                                                            border.color: "#44ffffff"
+                                                            border.width: 1
+
+                                                            Label {
+                                                                anchors.centerIn: parent
+                                                                text: modelData.label.substring(0, 2).toUpperCase()
+                                                                font.pixelSize: 11
+                                                                font.bold: true
+                                                                color: colorCard.swatchColor.hslLightness > 0.5 ? "#121216" : "#ffffff"
+                                                            }
+                                                        }
+
+                                                        ColumnLayout {
+                                                            Layout.fillWidth: true
+                                                            spacing: 2
+                                                            Label {
+                                                                text: modelData.label
+                                                                font.pixelSize: 12
+                                                                font.bold: true
+                                                                color: "#eceef4"
+                                                                elide: Text.ElideRight
+                                                                Layout.fillWidth: true
+                                                            }
+                                                            Label {
+                                                                text: colorCard.swatchColor.toString().toUpperCase()
+                                                                font.pixelSize: 10
+                                                                font.family: AppContext.fixedFontFamily
+                                                                color: "#808290"
+                                                            }
+                                                        }
+
+                                                        Loader {
+                                                            id: customActionsLoader
+                                                            active: modelData.isCustom
+                                                            visible: active
+                                                            z: 2
+                                                            sourceComponent: RowLayout {
+                                                                spacing: 2
+                                                                readonly property bool anyButtonHovered: renameCustomCompBtn.hovered || deleteCustomCompBtn.hovered
+
+                                                                FohIconButton {
+                                                                    id: renameCustomCompBtn
+                                                                    iconName: "square-pen"
+                                                                    iconSize: 13
+                                                                    implicitWidth: 26
+                                                                    implicitHeight: 26
+                                                                    tooltipText: "Rename " + modelData.label
+                                                                    onClicked: root.openRenameCustomComponentDialog(modelData.label, colorCard.swatchColor)
+                                                                }
+
+                                                                FohIconButton {
+                                                                    id: deleteCustomCompBtn
+                                                                    iconName: "trash"
+                                                                    iconSize: 13
+                                                                    implicitWidth: 26
+                                                                    implicitHeight: 26
+                                                                    destructive: true
+                                                                    tooltipText: "Delete " + modelData.label
+                                                                    onClicked: AppContext.settingsManager.removeCustomComponentType(modelData.label)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            height: 1
+                                            color: "#2d2d36"
+                                        }
+
+                                        ColumnLayout {
+                                            id: addCustomCompCol
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            readonly property string validationError: {
+                                                let _ = AppContext.settingsManager.customComponentCount
+                                                let raw = newCustomCompField.text
+                                                if (raw.trim() === "") return ""
+                                                return AppContext.settingsManager.validateCustomComponentName(raw)
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Label {
+                                                    text: "ADD CUSTOM COMPONENT"
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                    font.letterSpacing: 0.9
+                                                    color: "#8a8c98"
+                                                    Layout.fillWidth: true
+                                                }
+                                                Label {
+                                                    text: addCustomCompCol.validationError !== ""
+                                                          ? addCustomCompCol.validationError
+                                                          : (AppContext.settingsManager.customComponentCount > 0
+                                                             ? (AppContext.settingsManager.customComponentCount + " custom configured")
+                                                             : "Available in Services & Slide Decks")
+                                                    font.pixelSize: 11
+                                                    color: addCustomCompCol.validationError !== "" ? "#f59e0b" : "#808290"
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                AbstractButton {
+                                                    id: draftSwatchBtn
                                                     padding: 0
                                                     focusPolicy: Qt.NoFocus
-
-                                                    readonly property color swatchColor: root.getComponentColorValue(modelData.prop)
-
-                                                    onClicked: root.openColorDialog(modelData.prop, modelData.label, colorCard.swatchColor)
+                                                    implicitWidth: 36
+                                                    implicitHeight: 36
+                                                    onClicked: {
+                                                        let draftLabel = newCustomCompField.text.trim() !== ""
+                                                                         ? newCustomCompField.text.trim()
+                                                                         : "Custom"
+                                                        root.openColorDialog("", draftLabel, root.draftCustomComponentColor, "draft")
+                                                    }
 
                                                     background: Rectangle {
                                                         radius: 6
-                                                        color: colorCard.hovered ? "#2a2a33" : "#1a1a1f"
-                                                        border.color: colorCard.hovered ? palette.highlight : "#2d2d36"
-                                                        border.width: 1
-                                                        Behavior on border.color { ColorAnimation { duration: 100 } }
+                                                        color: root.draftCustomComponentColor
+                                                        border.color: draftSwatchBtn.hovered ? palette.highlight : "#55ffffff"
+                                                        border.width: draftSwatchBtn.hovered ? 2 : 1
                                                     }
 
-                                                    contentItem: Item {
-                                                        RowLayout {
-                                                            anchors.fill: parent
-                                                            anchors.leftMargin: 10
-                                                            anchors.rightMargin: 10
-                                                            spacing: 10
+                                                    contentItem: Label {
+                                                        readonly property string cleanedDraft: newCustomCompField.text.replace(/^\[|\]$/g, "").trim()
+                                                        text: cleanedDraft.length > 0
+                                                              ? cleanedDraft.substring(0, 2).toUpperCase()
+                                                              : "+"
+                                                        font.pixelSize: cleanedDraft.length > 0 ? 11 : 15
+                                                        font.bold: true
+                                                        color: root.draftCustomComponentColor.hslLightness > 0.5 ? "#121216" : "#ffffff"
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        verticalAlignment: Text.AlignVCenter
+                                                    }
 
-                                                            // Live Component Pill Swatch Preview
-                                                            Rectangle {
-                                                                width: 34
-                                                                height: 34
-                                                                radius: 6
-                                                                color: colorCard.swatchColor
-                                                                border.color: "#44ffffff"
-                                                                border.width: 1
+                                                    FohToolTip {
+                                                        visible: draftSwatchBtn.hovered
+                                                        text: "Choose badge color (" + root.draftCustomComponentColor.toString().toUpperCase() + ")"
+                                                    }
+                                                }
 
-                                                                Label {
-                                                                    anchors.centerIn: parent
-                                                                    text: modelData.label.substring(0, 2).toUpperCase()
-                                                                    font.pixelSize: 11
-                                                                    font.bold: true
-                                                                    color: colorCard.swatchColor.hslLightness > 0.5 ? "#121216" : "#ffffff"
-                                                                }
-                                                            }
+                                                FohTextField {
+                                                    id: newCustomCompField
+                                                    Layout.fillWidth: true
+                                                    clearable: true
+                                                    placeholderText: "Add a custom component type (e.g. Solo, Spontaneous, Reading)..."
+                                                    onAccepted: {
+                                                        if (addCustomCompBtn.enabled) {
+                                                            addCustomCompBtn.clicked()
+                                                        }
+                                                    }
+                                                }
 
-                                                            ColumnLayout {
-                                                                Layout.fillWidth: true
-                                                                spacing: 2
-                                                                Label {
-                                                                    text: modelData.label
-                                                                    font.pixelSize: 12
-                                                                    font.bold: true
-                                                                    color: "#eceef4"
-                                                                    elide: Text.ElideRight
-                                                                    Layout.fillWidth: true
-                                                                }
-                                                                Label {
-                                                                    text: colorCard.swatchColor.toString().toUpperCase()
-                                                                    font.pixelSize: 10
-                                                                    font.family: AppContext.fixedFontFamily
-                                                                    color: "#808290"
-                                                                }
-                                                            }
+                                                Button {
+                                                    id: addCustomCompBtn
+                                                    text: "+ Add Component"
+                                                    highlighted: true
+                                                    implicitHeight: 36
+                                                    enabled: newCustomCompField.text.trim() !== "" && addCustomCompCol.validationError === ""
+                                                    onClicked: {
+                                                        if (AppContext.settingsManager.addCustomComponentType(newCustomCompField.text, root.draftCustomComponentColor)) {
+                                                            newCustomCompField.text = ""
+                                                            root.draftCustomComponentColor = root.nextSuggestedCustomColor()
                                                         }
                                                     }
                                                 }

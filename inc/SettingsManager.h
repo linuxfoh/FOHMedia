@@ -1,12 +1,27 @@
 #pragma once
 
 #include <QColor>
+#include <QHash>
+#include <QList>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QTimer>
 #include <QVariantList>
+
+struct CustomComponentType {
+    QString name;
+    QColor color;
+
+    bool operator==(const CustomComponentType& other) const {
+        return name == other.name && color == other.color;
+    }
+    bool operator!=(const CustomComponentType& other) const {
+        return !(*this == other);
+    }
+};
 
 class SettingsManager : public QObject {
     Q_OBJECT
@@ -53,6 +68,10 @@ class SettingsManager : public QObject {
     Q_PROPERTY(QColor endingComponentColor READ endingComponentColor WRITE setEndingComponentColor NOTIFY lyricsColorChanged)
     Q_PROPERTY(QColor outroComponentColor READ outroComponentColor WRITE setOutroComponentColor NOTIFY lyricsColorChanged)
     Q_PROPERTY(QColor blankComponentColor READ blankComponentColor WRITE setBlankComponentColor NOTIFY lyricsColorChanged)
+    Q_PROPERTY(QVariantList customComponentTypes READ customComponentTypes NOTIFY customComponentTypesChanged)
+    Q_PROPERTY(QStringList customComponentNames READ customComponentNames NOTIFY customComponentNamesChanged)
+    Q_PROPERTY(int customComponentCount READ customComponentCount NOTIFY customComponentNamesChanged)
+    Q_PROPERTY(QStringList masterComponentNames READ masterComponentNames NOTIFY customComponentNamesChanged)
 
 
 public:
@@ -195,6 +214,24 @@ public:
     QColor blankComponentColor() const;
     void setBlankComponentColor(const QColor& color);
 
+    QVariantList customComponentTypes() const;
+    const QList<CustomComponentType>& customComponents() const { return m_customComponentTypes; }
+    QStringList customComponentNames() const;
+    int customComponentCount() const { return static_cast<int>(m_customComponentTypes.size()); }
+    QStringList masterComponentNames() const;
+    static const QStringList& defaultMasterComponentNames();
+    static QString sanitizeComponentName(const QString& name);
+    static bool isBuiltInComponentType(const QString& name);
+
+    Q_INVOKABLE QColor customComponentColor(const QString& name) const;
+    Q_INVOKABLE QString validateCustomComponentName(const QString& name) const;
+    Q_INVOKABLE QString validateCustomComponentRename(const QString& oldName, const QString& newName) const;
+    Q_INVOKABLE bool addCustomComponentType(const QString& name, const QColor& color);
+    Q_INVOKABLE bool renameCustomComponentType(const QString& oldName, const QString& newName);
+    Q_INVOKABLE bool setCustomComponentColor(const QString& name, const QColor& color);
+    Q_INVOKABLE bool removeCustomComponentType(const QString& name);
+    QColor resolveComponentColor(const QString& name, const QColor& fallbackColor) const;
+
 
 
 signals:
@@ -225,6 +262,8 @@ signals:
     void lyricsEditorFontSizeChanged();
     void settingsLoaded();
     void lyricsColorChanged();
+    void customComponentTypesChanged();
+    void customComponentNamesChanged();
 
 private:
     QString getSettingsFilePath() const;
@@ -276,4 +315,6 @@ private:
     QColor m_endingComponentColor = QColor("#BDB76B");
     QColor m_outroComponentColor = QColor("#777132");
     QColor m_blankComponentColor = QColor("#000000");
+    QList<CustomComponentType> m_customComponentTypes;
+    mutable QHash<QString, QColor> m_resolvedColorCache;
 };

@@ -636,7 +636,10 @@ Rectangle {
                     width: (parent.width - ((minimapRepeater.count - 1) * parent.spacing)) / Math.max(1, minimapRepeater.count)
                     height: parent.height
 
-                    color: AppContext.getComponentColor(modelData || "", "#2d2d2d")
+                    color: {
+                        void AppContext.componentColorRevision;
+                        return AppContext.getComponentColor(modelData || "", "#2d2d2d");
+                    }
                     border.color: "white"
                     border.width: isActive ? 2 : 0
                     opacity: isActive ? 1.0 : 0.6

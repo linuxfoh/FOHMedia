@@ -7,7 +7,11 @@
 #include <QScopeGuard>
 #include <QJsonDocument>
 #include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QStringView>
+#include <QVariantMap>
 #include <QDebug>
+#include <algorithm>
 
 namespace {
 constexpr int kSaveDebounceMs = 300;
@@ -78,6 +82,8 @@ void SettingsManager::applyDefaults() {
     m_controlServerAuthToken.clear();
     m_lyricsEditorFontFamily.clear();
     m_lyricsEditorFontSize = 0;
+    m_customComponentTypes.clear();
+    m_resolvedColorCache.clear();
 }
 
 void SettingsManager::loadSettings() {
@@ -214,6 +220,49 @@ void SettingsManager::loadSettings() {
         loadColor("lyricsEndingComponentColor", [this](const QColor& c){ setEndingComponentColor(c); });
         loadColor("lyricsOutroComponentColor", [this](const QColor& c){ setOutroComponentColor(c); });
         loadColor("lyricsBlankComponentColor", [this](const QColor& c){ setBlankComponentColor(c); });
+        if (root.contains("customComponentTypes") && root["customComponentTypes"].isArray()) {
+            QList<CustomComponentType> loadedCustom;
+            const QJsonArray arr = root["customComponentTypes"].toArray();
+            for (const QJsonValue& val : arr) {
+                if (!val.isObject()) continue;
+                const QJsonObject obj = val.toObject();
+                const QString cleaned = sanitizeComponentName(obj.value(QStringLiteral("name")).toString());
+                if (cleaned.isEmpty() ||
+                    cleaned.contains(QLatin1Char('[')) ||
+                    cleaned.contains(QLatin1Char(']')) ||
+                    isBuiltInComponentType(cleaned) ||
+                    cleaned.compare(QLatin1String("Images"), Qt::CaseInsensitive) == 0) {
+                    continue;
+                }
+                bool dup = false;
+                for (const CustomComponentType& existing : loadedCustom) {
+                    if (existing.name.compare(cleaned, Qt::CaseInsensitive) == 0) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+                QColor c(obj.value(QStringLiteral("color")).toString());
+                if (!c.isValid()) c = QColor("#14B8A6");
+                loadedCustom.append({cleaned, c});
+            }
+            if (m_customComponentTypes != loadedCustom) {
+                QStringList oldNames;
+                oldNames.reserve(m_customComponentTypes.size());
+                for (const CustomComponentType& item : m_customComponentTypes) oldNames.append(item.name);
+                QStringList newNames;
+                newNames.reserve(loadedCustom.size());
+                for (const CustomComponentType& item : loadedCustom) newNames.append(item.name);
+
+                m_customComponentTypes = std::move(loadedCustom);
+                m_resolvedColorCache.clear();
+                emit customComponentTypesChanged();
+                if (oldNames != newNames) {
+                    emit customComponentNamesChanged();
+                }
+                emit lyricsColorChanged();
+            }
+        }
         if (root.contains("activeControllers") && root["activeControllers"].isArray()) {
             QVariantList controllers;
             QJsonArray arr = root["activeControllers"].toArray();
@@ -283,6 +332,15 @@ void SettingsManager::saveSettings() {
     root["lyricsEndingComponentColor"] = m_endingComponentColor.name(QColor::HexArgb);
     root["lyricsOutroComponentColor"] = m_outroComponentColor.name(QColor::HexArgb);
     root["lyricsBlankComponentColor"] = m_blankComponentColor.name(QColor::HexArgb);
+
+    QJsonArray customComponentsArray;
+    for (const CustomComponentType& item : m_customComponentTypes) {
+        QJsonObject obj;
+        obj[QStringLiteral("name")] = item.name;
+        obj[QStringLiteral("color")] = item.color.name(QColor::HexArgb);
+        customComponentsArray.append(obj);
+    }
+    root["customComponentTypes"] = customComponentsArray;
 
     QJsonArray controllersArray;
     for (const QVariant& var : m_activeControllers) {
@@ -588,6 +646,7 @@ void SettingsManager::resetComponentColors() {
     anyChanged |= assignIfChanged(m_blankComponentColor, QColor("#000000"));
 
     if (anyChanged) {
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -598,6 +657,7 @@ QColor SettingsManager::introComponentColor() const { return m_introComponentCol
 void SettingsManager::setIntroComponentColor(const QColor& color) {
     if (m_introComponentColor != color) { 
         m_introComponentColor = color; 
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged(); 
         scheduleSave();
     }
@@ -607,6 +667,7 @@ QColor SettingsManager::verseComponentColor() const { return m_verseComponentCol
 void SettingsManager::setVerseComponentColor(const QColor& color) {
     if (m_verseComponentColor != color) {
         m_verseComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -616,6 +677,7 @@ QColor SettingsManager::prechorusComponentColor() const { return m_prechorusComp
 void SettingsManager::setPrechorusComponentColor(const QColor& color) {
     if (m_prechorusComponentColor != color) {
         m_prechorusComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -624,6 +686,7 @@ QColor SettingsManager::chorusComponentColor() const { return m_chorusComponentC
 void SettingsManager::setChorusComponentColor(const QColor& color) {
     if (m_chorusComponentColor != color) {
         m_chorusComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -632,6 +695,7 @@ QColor SettingsManager::bridgeComponentColor() const { return m_bridgeComponentC
 void SettingsManager::setBridgeComponentColor(const QColor& color) {
     if (m_bridgeComponentColor != color) {
         m_bridgeComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -640,6 +704,7 @@ QColor SettingsManager::tagComponentColor() const { return m_tagComponentColor; 
 void SettingsManager::setTagComponentColor(const QColor& color) {
     if (m_tagComponentColor != color) {
         m_tagComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -648,6 +713,7 @@ QColor SettingsManager::interludeComponentColor() const { return m_interludeComp
 void SettingsManager::setInterludeComponentColor(const QColor& color) {
     if (m_interludeComponentColor != color) {
         m_interludeComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -656,6 +722,7 @@ QColor SettingsManager::refrainComponentColor() const { return m_refrainComponen
 void SettingsManager::setRefrainComponentColor(const QColor& color) {
     if (m_refrainComponentColor != color) {
         m_refrainComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -664,6 +731,7 @@ QColor SettingsManager::instrumentalComponentColor() const { return m_instrument
 void SettingsManager::setInstrumentalComponentColor(const QColor& color) {
     if (m_instrumentalComponentColor != color) {
         m_instrumentalComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -672,6 +740,7 @@ QColor SettingsManager::vampComponentColor() const { return m_vampComponentColor
 void SettingsManager::setVampComponentColor(const QColor& color) {
     if (m_vampComponentColor != color) {
         m_vampComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -680,6 +749,7 @@ QColor SettingsManager::turnaroundComponentColor() const { return m_turnaroudCom
 void SettingsManager::setTurnaroundComponentColor(const QColor& color) {
     if (m_turnaroudComponentColor != color) {
         m_turnaroudComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -688,6 +758,7 @@ QColor SettingsManager::passthroughComponentColor() const { return m_passthrough
 void SettingsManager::setPassthroughComponentColor(const QColor& color) {
     if (m_passthroughComponentColor != color) {
         m_passthroughComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -696,6 +767,7 @@ QColor SettingsManager::endingComponentColor() const { return m_endingComponentC
 void SettingsManager::setEndingComponentColor(const QColor& color) {
     if (m_endingComponentColor != color) {
         m_endingComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -704,6 +776,7 @@ QColor SettingsManager::outroComponentColor() const { return m_outroComponentCol
 void SettingsManager::setOutroComponentColor(const QColor& color) {
     if (m_outroComponentColor != color) {
         m_outroComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
@@ -712,7 +785,345 @@ QColor SettingsManager::blankComponentColor() const { return m_blankComponentCol
 void SettingsManager::setBlankComponentColor(const QColor& color) {
     if (m_blankComponentColor != color) {
         m_blankComponentColor = color;
+        m_resolvedColorCache.clear();
         emit lyricsColorChanged();
         scheduleSave();
     }
+}
+
+QVariantList SettingsManager::customComponentTypes() const {
+    QVariantList result;
+    result.reserve(m_customComponentTypes.size());
+    for (const CustomComponentType& item : m_customComponentTypes) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("name"), item.name);
+        entry.insert(QStringLiteral("color"), item.color);
+        result.append(entry);
+    }
+    return result;
+}
+
+QStringList SettingsManager::customComponentNames() const {
+    QStringList names;
+    names.reserve(m_customComponentTypes.size());
+    for (const CustomComponentType& item : m_customComponentTypes) {
+        names.append(item.name);
+    }
+    return names;
+}
+
+const QStringList& SettingsManager::defaultMasterComponentNames() {
+    static const QStringList kDefaults = {
+        QStringLiteral("Verse"), QStringLiteral("Verse 1"), QStringLiteral("Verse 2"),
+        QStringLiteral("Verse 3"), QStringLiteral("Verse 4"), QStringLiteral("Verse 5"), QStringLiteral("Verse 6"),
+        QStringLiteral("Chorus"), QStringLiteral("Chorus 1"), QStringLiteral("Chorus 2"),
+        QStringLiteral("Chorus 3"), QStringLiteral("Chorus 4"),
+        QStringLiteral("Bridge"), QStringLiteral("Bridge 1"), QStringLiteral("Bridge 2"), QStringLiteral("Bridge 3"),
+        QStringLiteral("PreChorus"), QStringLiteral("Refrain"),
+        QStringLiteral("Tag"), QStringLiteral("Tag 1"), QStringLiteral("Tag 2"),
+        QStringLiteral("Intro"), QStringLiteral("Ending"), QStringLiteral("Outro"),
+        QStringLiteral("Interlude"), QStringLiteral("Instrumental"), QStringLiteral("Vamp"),
+        QStringLiteral("Turnaround"), QStringLiteral("PassThrough"),
+        QStringLiteral("Blank")
+    };
+    return kDefaults;
+}
+
+QColor SettingsManager::customComponentColor(const QString& name) const {
+    const QStringView target = QStringView(name).trimmed();
+    for (const CustomComponentType& item : m_customComponentTypes) {
+        if (QStringView(item.name).compare(target, Qt::CaseInsensitive) == 0) {
+            return item.color;
+        }
+    }
+    return QColor("#14B8A6");
+}
+
+QStringList SettingsManager::masterComponentNames() const {
+    QStringList all = defaultMasterComponentNames();
+    for (const CustomComponentType& item : m_customComponentTypes) {
+        bool exists = false;
+        for (const QString& existing : all) {
+            if (existing.compare(item.name, Qt::CaseInsensitive) == 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            all.append(item.name);
+        }
+    }
+    return all;
+}
+
+QString SettingsManager::sanitizeComponentName(const QString& name) {
+    QString cleaned = name.trimmed();
+    if (cleaned.size() >= 2 && cleaned.startsWith(QLatin1Char('[')) && cleaned.endsWith(QLatin1Char(']'))) {
+        cleaned = cleaned.mid(1, cleaned.size() - 2).trimmed();
+    }
+    static const QRegularExpression wsRe(QStringLiteral("\\s+"));
+    cleaned.replace(wsRe, QStringLiteral(" "));
+    return cleaned;
+}
+
+bool SettingsManager::isBuiltInComponentType(const QString& name) {
+    const QString cleaned = sanitizeComponentName(name);
+    if (cleaned.isEmpty()) return false;
+
+    static const QStringList kBuiltInBases = {
+        QStringLiteral("intro"),
+        QStringLiteral("verse"),
+        QStringLiteral("prechorus"),
+        QStringLiteral("pre-chorus"),
+        QStringLiteral("chorus"),
+        QStringLiteral("bridge"),
+        QStringLiteral("tag"),
+        QStringLiteral("interlude"),
+        QStringLiteral("refrain"),
+        QStringLiteral("instrumental"),
+        QStringLiteral("vamp"),
+        QStringLiteral("turnaround"),
+        QStringLiteral("passthrough"),
+        QStringLiteral("ending"),
+        QStringLiteral("outro"),
+        QStringLiteral("blank")
+    };
+    for (const QString& b : kBuiltInBases) {
+        if (cleaned.compare(b, Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    const QStringList& defaults = defaultMasterComponentNames();
+    for (const QString& d : defaults) {
+        if (cleaned.compare(d, Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QString SettingsManager::validateCustomComponentName(const QString& name) const {
+    const QString cleaned = sanitizeComponentName(name);
+    if (cleaned.isEmpty()) {
+        return QStringLiteral("Enter a component name");
+    }
+    if (cleaned.contains(QLatin1Char('[')) || cleaned.contains(QLatin1Char(']'))) {
+        return QStringLiteral("Component names cannot contain '[' or ']'");
+    }
+    if (cleaned.compare(QLatin1String("Images"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("'Images' is reserved for image slide decks");
+    }
+    if (isBuiltInComponentType(cleaned)) {
+        return QStringLiteral("Already exists as a built-in component");
+    }
+    for (const CustomComponentType& item : m_customComponentTypes) {
+        if (item.name.compare(cleaned, Qt::CaseInsensitive) == 0) {
+            return QStringLiteral("Already exists in palette");
+        }
+    }
+    return QString();
+}
+
+QString SettingsManager::validateCustomComponentRename(const QString& oldName, const QString& newName) const {
+    const QString cleanedOld = sanitizeComponentName(oldName);
+    const QString cleanedNew = sanitizeComponentName(newName);
+    if (cleanedOld.isEmpty()) {
+        return QStringLiteral("Invalid component");
+    }
+    if (cleanedNew.isEmpty()) {
+        return QStringLiteral("Enter a component name");
+    }
+    if (cleanedNew.contains(QLatin1Char('[')) || cleanedNew.contains(QLatin1Char(']'))) {
+        return QStringLiteral("Component names cannot contain '[' or ']'");
+    }
+    if (cleanedNew.compare(QLatin1String("Images"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("'Images' is reserved for image slide decks");
+    }
+    if (isBuiltInComponentType(cleanedNew)) {
+        return QStringLiteral("Already exists as a built-in component");
+    }
+    for (const CustomComponentType& item : m_customComponentTypes) {
+        if (item.name.compare(cleanedOld, Qt::CaseInsensitive) == 0) {
+            continue; // Allow case-only edits on the item being renamed
+        }
+        if (item.name.compare(cleanedNew, Qt::CaseInsensitive) == 0) {
+            return QStringLiteral("Already exists in palette");
+        }
+    }
+    return QString();
+}
+
+bool SettingsManager::addCustomComponentType(const QString& name, const QColor& color) {
+    if (!validateCustomComponentName(name).isEmpty()) {
+        return false;
+    }
+    const QString cleaned = sanitizeComponentName(name);
+    const QColor effectiveColor = color.isValid() ? color : QColor("#14B8A6");
+    m_customComponentTypes.append({cleaned, effectiveColor});
+    m_resolvedColorCache.clear();
+    emit customComponentTypesChanged();
+    emit customComponentNamesChanged();
+    emit lyricsColorChanged();
+    scheduleSave();
+    return true;
+}
+
+bool SettingsManager::renameCustomComponentType(const QString& oldName, const QString& newName) {
+    if (!validateCustomComponentRename(oldName, newName).isEmpty()) {
+        return false;
+    }
+    const QString cleanedOld = sanitizeComponentName(oldName);
+    const QString cleanedNew = sanitizeComponentName(newName);
+
+    for (CustomComponentType& item : m_customComponentTypes) {
+        if (item.name.compare(cleanedOld, Qt::CaseInsensitive) == 0) {
+            if (item.name != cleanedNew) {
+                item.name = cleanedNew;
+                m_resolvedColorCache.clear();
+                emit customComponentTypesChanged();
+                emit customComponentNamesChanged();
+                emit lyricsColorChanged();
+                scheduleSave();
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SettingsManager::setCustomComponentColor(const QString& name, const QColor& color) {
+    if (!color.isValid()) return false;
+    const QString cleaned = sanitizeComponentName(name);
+    if (cleaned.isEmpty()) return false;
+
+    for (CustomComponentType& item : m_customComponentTypes) {
+        if (item.name.compare(cleaned, Qt::CaseInsensitive) == 0) {
+            if (item.color != color) {
+                item.color = color;
+                m_resolvedColorCache.clear();
+                emit customComponentTypesChanged();
+                emit lyricsColorChanged();
+                scheduleSave();
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SettingsManager::removeCustomComponentType(const QString& name) {
+    const QString cleaned = sanitizeComponentName(name);
+    if (cleaned.isEmpty()) return false;
+
+    for (qsizetype i = 0; i < m_customComponentTypes.size(); ++i) {
+        if (m_customComponentTypes[i].name.compare(cleaned, Qt::CaseInsensitive) == 0) {
+            m_customComponentTypes.removeAt(i);
+            m_resolvedColorCache.clear();
+            emit customComponentTypesChanged();
+            emit customComponentNamesChanged();
+            emit lyricsColorChanged();
+            scheduleSave();
+            return true;
+        }
+    }
+    return false;
+}
+
+QColor SettingsManager::resolveComponentColor(const QString& name, const QColor& fallbackColor) const {
+    if (name.isEmpty()) return fallbackColor;
+
+    const auto cachedIt = m_resolvedColorCache.constFind(name);
+    if (cachedIt != m_resolvedColorCache.cend()) {
+        return cachedIt.value();
+    }
+
+    const QStringView sv = QStringView(name).trimmed();
+    if (sv.isEmpty()) return fallbackColor;
+
+    auto lookupBaseView = [this](QStringView candidate, QColor& outColor) -> bool {
+        if (candidate.compare(QLatin1String("intro"), Qt::CaseInsensitive) == 0) { outColor = m_introComponentColor; return true; }
+        if (candidate.compare(QLatin1String("verse"), Qt::CaseInsensitive) == 0) { outColor = m_verseComponentColor; return true; }
+        if (candidate.compare(QLatin1String("prechorus"), Qt::CaseInsensitive) == 0 ||
+            candidate.compare(QLatin1String("pre-chorus"), Qt::CaseInsensitive) == 0) { outColor = m_prechorusComponentColor; return true; }
+        if (candidate.compare(QLatin1String("chorus"), Qt::CaseInsensitive) == 0) { outColor = m_chorusComponentColor; return true; }
+        if (candidate.compare(QLatin1String("bridge"), Qt::CaseInsensitive) == 0) { outColor = m_bridgeComponentColor; return true; }
+        if (candidate.compare(QLatin1String("tag"), Qt::CaseInsensitive) == 0) { outColor = m_tagComponentColor; return true; }
+        if (candidate.compare(QLatin1String("interlude"), Qt::CaseInsensitive) == 0) { outColor = m_interludeComponentColor; return true; }
+        if (candidate.compare(QLatin1String("refrain"), Qt::CaseInsensitive) == 0) { outColor = m_refrainComponentColor; return true; }
+        if (candidate.compare(QLatin1String("instrumental"), Qt::CaseInsensitive) == 0) { outColor = m_instrumentalComponentColor; return true; }
+        if (candidate.compare(QLatin1String("vamp"), Qt::CaseInsensitive) == 0) { outColor = m_vampComponentColor; return true; }
+        if (candidate.compare(QLatin1String("turnaround"), Qt::CaseInsensitive) == 0) { outColor = m_turnaroudComponentColor; return true; }
+        if (candidate.compare(QLatin1String("passthrough"), Qt::CaseInsensitive) == 0) { outColor = m_passthroughComponentColor; return true; }
+        if (candidate.compare(QLatin1String("ending"), Qt::CaseInsensitive) == 0) { outColor = m_endingComponentColor; return true; }
+        if (candidate.compare(QLatin1String("outro"), Qt::CaseInsensitive) == 0) { outColor = m_outroComponentColor; return true; }
+        if (candidate.compare(QLatin1String("blank"), Qt::CaseInsensitive) == 0) { outColor = m_blankComponentColor; return true; }
+
+        for (const CustomComponentType& item : m_customComponentTypes) {
+            if (QStringView(item.name).compare(candidate, Qt::CaseInsensitive) == 0) {
+                outColor = item.color;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    qsizetype digitStart = sv.size();
+    while (digitStart > 0 && sv[digitStart - 1].isDigit()) {
+        --digitStart;
+    }
+
+    QColor resolved;
+    bool matched = false;
+
+    if (digitStart == sv.size()) {
+        matched = lookupBaseView(sv, resolved);
+    } else {
+        // Check exact match against custom components first (none of the 15 built-ins contain digits)
+        for (const CustomComponentType& item : m_customComponentTypes) {
+            if (QStringView(item.name).compare(sv, Qt::CaseInsensitive) == 0) {
+                resolved = item.color;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched && digitStart > 0) {
+            const QStringView basePart = sv.left(digitStart).trimmed();
+            if (!basePart.isEmpty()) {
+                bool ok = false;
+                const int level = sv.mid(digitStart).toInt(&ok);
+                if (lookupBaseView(basePart, resolved)) {
+                    if (ok && level > 0) {
+                        const int darkenFactor = 100 + (std::min(level, 4) * 50);
+                        resolved = resolved.darker(darkenFactor);
+                    }
+                    matched = true;
+                } else if (ok && level > 0) {
+                    // Legacy fallback darkening for unrecognized [Word N] tags (zero regex)
+                    bool allAlphaHyphen = true;
+                    for (QChar ch : basePart) {
+                        const ushort u = ch.unicode();
+                        const bool isAsciiAlpha = (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || u == '-';
+                        if (!isAsciiAlpha) {
+                            allAlphaHyphen = false;
+                            break;
+                        }
+                    }
+                    if (allAlphaHyphen) {
+                        const int darkenFactor = 100 + (std::min(level, 4) * 50);
+                        return fallbackColor.darker(darkenFactor);
+                    }
+                }
+            }
+        }
+    }
+
+    if (matched) {
+        if (m_resolvedColorCache.size() >= 256) {
+            m_resolvedColorCache.clear();
+        }
+        m_resolvedColorCache.insert(name, resolved);
+        return resolved;
+    }
+
+    return fallbackColor;
 }

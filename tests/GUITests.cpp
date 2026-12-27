@@ -5767,6 +5767,326 @@ private slots:
                      qPrintable(QStringLiteral("Expected 3-line height (%1), got %2").arg(3.0 * h1).arg(hTwoTrailingBlanks)));
         }
     }
+
+    void testCustomComponentTypesEndToEnd() {
+        const QString settingsPath = QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation))
+                                         .absoluteFilePath(QStringLiteral("settings.json"));
+        QByteArray origBytes;
+        bool hadOrig = false;
+        {
+            QFile f(settingsPath);
+            if (f.open(QIODevice::ReadOnly)) {
+                origBytes = f.readAll();
+                hadOrig = true;
+            }
+        }
+        const auto restoreSettings = qScopeGuard([&]() {
+            if (hadOrig) {
+                QFile f(settingsPath);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    f.write(origBytes);
+                }
+            } else {
+                QFile::remove(settingsPath);
+            }
+        });
+
+        // 1. Validation, CRUD, persistence, and reset preservation
+        {
+            SettingsManager sm;
+            QVERIFY(sm.customComponentTypes().isEmpty());
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("   ")).isEmpty());
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("Verse")).isEmpty());
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("verse")).isEmpty());
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("Pre-Chorus")).isEmpty());
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("PassThrough")).isEmpty());
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("Verse 1")).isEmpty());
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("Images")).isEmpty());
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("Bad[Tag")).isEmpty());
+
+            QSignalSpy customSpy(&sm, &SettingsManager::customComponentTypesChanged);
+            QSignalSpy colorSpy(&sm, &SettingsManager::lyricsColorChanged);
+
+            // Outer brackets sanitize cleanly: "[Solo]" -> "Solo"
+            QVERIFY(sm.validateCustomComponentName(QStringLiteral("[Solo]")).isEmpty());
+            QVERIFY(sm.addCustomComponentType(QStringLiteral("[Solo]"), QColor("#14B8A6")));
+            QCOMPARE(customSpy.count(), 1);
+            QCOMPARE(colorSpy.count(), 1);
+
+            // Duplicate check is case-insensitive
+            QVERIFY(!sm.validateCustomComponentName(QStringLiteral("solo")).isEmpty());
+            QVERIFY(!sm.addCustomComponentType(QStringLiteral("solo"), QColor("#FF00FF")));
+
+            // Multi-word custom component
+            QVERIFY(sm.addCustomComponentType(QStringLiteral("Post Chorus"), QColor("#F97316")));
+            QCOMPARE(sm.customComponentNames(), (QStringList{QStringLiteral("Solo"), QStringLiteral("Post Chorus")}));
+
+            // Single entry only in masterComponentNames (no numbered auto-expansion)
+            const QStringList master = sm.masterComponentNames();
+            QVERIFY(master.contains(QStringLiteral("Solo")));
+            QVERIFY(!master.contains(QStringLiteral("Solo 1")));
+            QVERIFY(master.contains(QStringLiteral("Post Chorus")));
+            QVERIFY(!master.contains(QStringLiteral("Post Chorus 1")));
+
+            // Color resolution for exact and manually typed numbered variants
+            const QColor fallback("#2d2d2d");
+            QCOMPARE(sm.resolveComponentColor(QStringLiteral("Solo"), fallback), QColor("#14B8A6"));
+            QCOMPARE(sm.resolveComponentColor(QStringLiteral("solo"), fallback), QColor("#14B8A6"));
+            QCOMPARE(sm.resolveComponentColor(QStringLiteral("Solo 1"), fallback), QColor("#14B8A6").darker(150));
+            QCOMPARE(sm.resolveComponentColor(QStringLiteral("Solo 2"), fallback), QColor("#14B8A6").darker(200));
+            QCOMPARE(sm.resolveComponentColor(QStringLiteral("Post Chorus"), fallback), QColor("#F97316"));
+            QCOMPARE(sm.resolveComponentColor(QStringLiteral("Post Chorus 1"), fallback), QColor("#F97316").darker(150));
+
+            // Recolor custom component
+            QVERIFY(sm.setCustomComponentColor(QStringLiteral("solo"), QColor("#06B6D4")));
+            QCOMPARE(sm.resolveComponentColor(QStringLiteral("Solo"), fallback), QColor("#06B6D4"));
+
+            // resetComponentColors() resets built-ins ONLY and preserves custom components
+            sm.setIntroComponentColor(QColor("#112233"));
+            sm.resetComponentColors();
+            QCOMPARE(sm.introComponentColor(), QColor("#BDB76B"));
+            QCOMPARE(sm.customComponentNames(), (QStringList{QStringLiteral("Solo"), QStringLiteral("Post Chorus")}));
+            QCOMPARE(sm.resolveComponentColor(QStringLiteral("Solo"), fallback), QColor("#06B6D4"));
+
+            // Persistence round-trip
+            sm.flushPendingSave();
+            SettingsManager reloaded;
+            reloaded.loadSettings();
+            QCOMPARE(reloaded.customComponentNames(), (QStringList{QStringLiteral("Solo"), QStringLiteral("Post Chorus")}));
+            QCOMPARE(reloaded.resolveComponentColor(QStringLiteral("Solo"), fallback), QColor("#06B6D4"));
+            QCOMPARE(reloaded.resolveComponentColor(QStringLiteral("Post Chorus"), fallback), QColor("#F97316"));
+
+            // Renaming custom components (typo fix + case-only fix + collision rejection)
+            QVERIFY(!reloaded.validateCustomComponentRename(QStringLiteral("Post Chorus"), QStringLiteral("Solo")).isEmpty());
+            QVERIFY(!reloaded.validateCustomComponentRename(QStringLiteral("Post Chorus"), QStringLiteral("Chorus")).isEmpty());
+            QVERIFY(reloaded.validateCustomComponentRename(QStringLiteral("Solo"), QStringLiteral("solo")).isEmpty());
+            QVERIFY(reloaded.renameCustomComponentType(QStringLiteral("Solo"), QStringLiteral("solo")));
+            QCOMPARE(reloaded.customComponentNames(), (QStringList{QStringLiteral("solo"), QStringLiteral("Post Chorus")}));
+            QVERIFY(reloaded.renameCustomComponentType(QStringLiteral("solo"), QStringLiteral("Guitar Solo")));
+            QCOMPARE(reloaded.customComponentNames(), (QStringList{QStringLiteral("Guitar Solo"), QStringLiteral("Post Chorus")}));
+            QCOMPARE(reloaded.resolveComponentColor(QStringLiteral("Guitar Solo"), fallback), QColor("#06B6D4"));
+            QVERIFY(reloaded.masterComponentNames().contains(QStringLiteral("Guitar Solo")));
+            QVERIFY(!reloaded.masterComponentNames().contains(QStringLiteral("Solo")));
+
+            // SlideDeck::renameComponentType migrates exact + numbered variants across components, order, and arrangements
+            SlideDeck typoDeck(QStringLiteral("Typo Deck"));
+            typoDeck.addComponent(QStringLiteral("PostChours"), {QStringList{QStringLiteral("Praise line")}});
+            typoDeck.addComponent(QStringLiteral("PostChours 1"), {QStringList{QStringLiteral("Praise v1")}});
+            typoDeck.setComponentOrder({QStringLiteral("PostChours"), QStringLiteral("PostChours 1")});
+            Arrangement* typoArr = typoDeck.appendArrangement(QStringLiteral("Default"));
+            typoArr->setSequence({QStringLiteral("PostChours"), QStringLiteral("PostChours 1")});
+            QVERIFY(typoDeck.usesComponentType(QStringLiteral("PostChours")));
+            QVERIFY(typoDeck.renameComponentType(QStringLiteral("PostChours"), QStringLiteral("PostChorus")));
+            QVERIFY(!typoDeck.usesComponentType(QStringLiteral("PostChours")));
+            QVERIFY(typoDeck.usesComponentType(QStringLiteral("PostChorus")));
+            QCOMPARE(typoDeck.componentOrder(), (QStringList{QStringLiteral("PostChorus"), QStringLiteral("PostChorus 1")}));
+            QCOMPARE(typoArr->sequence(), (QStringList{QStringLiteral("PostChorus"), QStringLiteral("PostChorus 1")}));
+
+            // Deletion
+            QVERIFY(reloaded.removeCustomComponentType(QStringLiteral("Post Chorus")));
+            QCOMPARE(reloaded.customComponentNames(), QStringList{QStringLiteral("Guitar Solo")});
+            QVERIFY(!reloaded.masterComponentNames().contains(QStringLiteral("Post Chorus")));
+        }
+
+        // 2. Services (SlideDeckViewModel) arrangement editing, AVAILABLE COMPONENTS sync, and conflict checking
+        {
+            SettingsManager sm;
+            QVERIFY(sm.addCustomComponentType(QStringLiteral("PostChorus"), QColor("#14B8A6")));
+
+            SlideDeck deck;
+            deck.setName(QStringLiteral("Test Song"));
+            deck.addComponent(QStringLiteral("Chorus"), {QStringList{QStringLiteral("Sing aloud")}});
+            deck.addComponent(QStringLiteral("Post-Chorus"), {
+                QStringList{QStringLiteral("Oh praise line 1")},
+                QStringList{QStringLiteral("Oh praise line 2")}
+            });
+            deck.addComponent(QStringLiteral("Outro"), {QStringList{QStringLiteral("Different outro lyrics")}});
+            // Simulate a deck loaded from disk where m_componentOrder is explicitly populated
+            deck.setComponentOrder({QStringLiteral("Chorus"), QStringLiteral("Post-Chorus"), QStringLiteral("Outro")});
+
+            Arrangement* arr = deck.appendArrangement(QStringLiteral("Default"));
+            arr->setSequence({
+                QStringLiteral("Chorus"),
+                QStringLiteral("Post-Chorus"),
+                QStringLiteral("Chorus"),
+                QStringLiteral("Post-Chorus"),
+                QStringLiteral("Outro")
+            });
+            deck.setDefaultArrangement(QStringLiteral("Default"));
+            deck.setActiveArrangement(QStringLiteral("Default"));
+
+            SlideDeckViewModel vm(&deck);
+            vm.setSettingsManager(&sm);
+            // Slides: [0]=Chorus, [1..2]=1st Post-Chorus, [3]=Chorus, [4..5]=2nd Post-Chorus, [6]=Outro
+            QCOMPARE(vm.rowCount(), 7);
+
+            QSignalSpy availSpy(&vm, &SlideDeckViewModel::availableComponentNamesChanged);
+            QVERIFY(sm.addCustomComponentType(QStringLiteral("Spontaneous"), QColor("#A855F7")));
+            QCOMPARE(availSpy.count(), 1);
+            QVERIFY(vm.availableComponentNames().contains(QStringLiteral("PostChorus")));
+            QVERIFY(vm.availableComponentNames().contains(QStringLiteral("Spontaneous")));
+
+            // Changing 1st "Post-Chorus" (slide 1) to "PostChorus":
+            // - not yet defined -> status "ok"
+            // - immediately adds "PostChorus" to deck.componentNames() (AVAILABLE COMPONENTS)
+            // - keeps "PostChorus" in vm.availableComponentNames() (Change Component dropdown)
+            QSignalSpy deckCompsSpy(&deck, &SlideDeck::componentsChanged);
+            const QVariantMap checkFirst = vm.checkComponentAssignment(1, QStringLiteral("PostChorus"));
+            QCOMPARE(checkFirst.value(QStringLiteral("status")).toString(), QStringLiteral("ok"));
+            vm.splitComponentGroup(1, QStringLiteral("PostChorus"));
+            QVERIFY(deckCompsSpy.count() >= 1);
+            QVERIFY(deck.componentNames().contains(QStringLiteral("PostChorus")));
+            QVERIFY(deck.componentNames().contains(QStringLiteral("Post-Chorus"))); // 2nd instance still uses Post-Chorus
+            QVERIFY(vm.availableComponentNames().contains(QStringLiteral("PostChorus")));
+
+            // Changing 2nd "Post-Chorus" (slide 4) to "PostChorus":
+            // - already defined, AND slide definitions match -> status "ok" (no conflict prompt)
+            // - cleans up orphaned "Post-Chorus" once zero arrangements reference it
+            const QVariantMap checkSecondMatching = vm.checkComponentAssignment(4, QStringLiteral("PostChorus"));
+            QCOMPARE(checkSecondMatching.value(QStringLiteral("status")).toString(), QStringLiteral("ok"));
+            vm.splitComponentGroup(4, QStringLiteral("PostChorus"));
+            QCOMPARE(arr->sequence(), (QStringList{
+                QStringLiteral("Chorus"),
+                QStringLiteral("PostChorus"),
+                QStringLiteral("Chorus"),
+                QStringLiteral("PostChorus"),
+                QStringLiteral("Outro")
+            }));
+            QVERIFY(deck.componentNames().contains(QStringLiteral("PostChorus")));
+            QVERIFY(!deck.componentNames().contains(QStringLiteral("Post-Chorus")));
+
+            // Changing 1-slide "Outro" (slide 6) to already-defined 2-slide "PostChorus":
+            // - slide text & slide count differ -> status "conflict"
+            const QVariantMap checkConflict = vm.checkComponentAssignment(6, QStringLiteral("PostChorus"));
+            QCOMPARE(checkConflict.value(QStringLiteral("status")).toString(), QStringLiteral("conflict"));
+            QCOMPARE(checkConflict.value(QStringLiteral("oldComponent")).toString(), QStringLiteral("Outro"));
+            QCOMPARE(checkConflict.value(QStringLiteral("newComponent")).toString(), QStringLiteral("PostChorus"));
+            QCOMPARE(checkConflict.value(QStringLiteral("currentSlideCount")).toInt(), 1);
+            QCOMPARE(checkConflict.value(QStringLiteral("existingSlideCount")).toInt(), 2);
+            QVERIFY(checkConflict.value(QStringLiteral("currentPreview")).toString().contains(QStringLiteral("Different outro lyrics")));
+            QVERIFY(checkConflict.value(QStringLiteral("existingPreview")).toString().contains(QStringLiteral("Oh praise line 1")));
+
+            // Confirming "Use Existing Definition" replaces the 1-slide Outro at arrIndex 4 with the 2-slide PostChorus definition
+            vm.splitComponentGroup(6, QStringLiteral("PostChorus"));
+            QCOMPARE(vm.rowCount(), 8);
+            QCOMPARE(vm.data(vm.index(6, 0), SlideDeckViewModel::ComponentNameRole).toString(), QStringLiteral("PostChorus"));
+            QCOMPARE(vm.data(vm.index(6, 0), SlideDeckViewModel::SlideTextRole).toString(), QStringLiteral("Oh praise line 1"));
+            QCOMPARE(vm.data(vm.index(7, 0), SlideDeckViewModel::ComponentNameRole).toString(), QStringLiteral("PostChorus"));
+            QCOMPARE(vm.data(vm.index(7, 0), SlideDeckViewModel::SlideTextRole).toString(), QStringLiteral("Oh praise line 2"));
+            // Authoritative PostChorus definition was NOT overwritten by "Different outro lyrics"
+            QCOMPARE(deck.components().value(QStringLiteral("PostChorus")).size(), 2);
+            QCOMPARE(deck.components().value(QStringLiteral("PostChorus"))[0].lines.join(QLatin1Char('\n')),
+                     QStringLiteral("Oh praise line 1"));
+
+            // Exiting Edit Arrangement (saveAllEdits) keeps PostChorus in deck.componentNames()
+            vm.saveAllEdits();
+            QVERIFY(deck.componentNames().contains(QStringLiteral("PostChorus")));
+        }
+
+        // 3. Full AppContext regression: changing component during Edit Arrangement NEVER resets model or jumps selection to slide 0
+        {
+            AppContext appCtx(nullptr);
+            if (!appCtx.settingsManager()->customComponentNames().contains(QStringLiteral("PostChorus"), Qt::CaseInsensitive)) {
+                QVERIFY(appCtx.settingsManager()->addCustomComponentType(QStringLiteral("PostChorus"), QColor("#14B8A6")));
+            }
+
+            SlideDeck deck;
+            deck.setName(QStringLiteral("No Jump Song"));
+            deck.addComponent(QStringLiteral("Chorus"), {QStringList{QStringLiteral("Sing aloud")}});
+            deck.addComponent(QStringLiteral("Post-Chorus"), {
+                QStringList{QStringLiteral("Oh praise line 1")},
+                QStringList{QStringLiteral("Oh praise line 2")}
+            });
+            deck.setComponentOrder({QStringLiteral("Chorus"), QStringLiteral("Post-Chorus")});
+            Arrangement* arr = deck.appendArrangement(QStringLiteral("Default"));
+            arr->setSequence({
+                QStringLiteral("Chorus"),
+                QStringLiteral("Post-Chorus"),
+                QStringLiteral("Chorus"),
+                QStringLiteral("Post-Chorus")
+            });
+            deck.setDefaultArrangement(QStringLiteral("Default"));
+            deck.setActiveArrangement(QStringLiteral("Default"));
+
+            SlideDeckViewModel* deckVm = appCtx.slideDeckModel();
+            deckVm->setDeck(&deck);
+            QCOMPARE(appCtx.displayEngine()->currentSlideNumber(), 1); // DisplayEngine holds slide 0
+
+            // Enter Edit Arrangement mode and scroll/select down to slide 4 (2nd Post-Chorus)
+            deckVm->setEditingArrangement(true);
+            deckVm->setSelectedSlideIndex(1);
+
+            QSignalSpy resetSpy(deckVm, &QAbstractItemModel::modelAboutToBeReset);
+
+            // Change 1st Post-Chorus (slide 1) -> PostChorus: no model reset, selection stays on slide 1
+            deckVm->splitComponentGroup(1, QStringLiteral("PostChorus"));
+            QCOMPARE(resetSpy.count(), 0);
+            QCOMPARE(deckVm->selectedSlideIndex(), 1);
+            QCOMPARE(appCtx.displayEngine()->currentSlideNumber(), 1);
+
+            // Select 2nd Post-Chorus (slide 4) and change to identical PostChorus: no model reset, selection stays on slide 4 (NOT 0!)
+            deckVm->setSelectedSlideIndex(4);
+            QCOMPARE(deckVm->checkComponentAssignment(4, QStringLiteral("PostChorus")).value(QStringLiteral("status")).toString(),
+                     QStringLiteral("ok"));
+            deckVm->splitComponentGroup(4, QStringLiteral("PostChorus"));
+            QCOMPARE(resetSpy.count(), 0);
+            QCOMPARE(deckVm->selectedSlideIndex(), 4);
+            QCOMPARE(appCtx.displayEngine()->currentSlideNumber(), 1);
+
+            // Editing slide text while editingArrangement is true also preserves selectedSlideIndex = 4
+            deckVm->setSlideText(4, QStringLiteral("Oh praise line 1 edited"));
+            deckVm->saveAllEdits();
+            QCOMPARE(resetSpy.count(), 0);
+            QCOMPARE(deckVm->selectedSlideIndex(), 4);
+
+            // Performance checks:
+            // - Recoloring a custom component does NOT emit customComponentNamesChanged or availableComponentNamesChanged
+            QSignalSpy namesSpy(appCtx.settingsManager(), &SettingsManager::customComponentNamesChanged);
+            QSignalSpy availSpy(deckVm, &SlideDeckViewModel::availableComponentNamesChanged);
+            QVERIFY(appCtx.settingsManager()->setCustomComponentColor(QStringLiteral("PostChorus"), QColor("#EC4899")));
+            QCOMPARE(namesSpy.count(), 0);
+            QCOMPARE(availSpy.count(), 0);
+            // - Cache invalidates immediately on recolor and unknown names preserve distinct caller fallbacks
+            QCOMPARE(appCtx.getComponentColor(QStringLiteral("PostChorus 1"), QColor("#111111")), QColor("#EC4899").darker(150));
+            QCOMPARE(appCtx.getComponentColor(QStringLiteral("UnknownSection"), QColor("#111111")), QColor("#111111"));
+            QCOMPARE(appCtx.getComponentColor(QStringLiteral("UnknownSection"), QColor("#999999")), QColor("#999999"));
+
+            // - SlideDeck::renameComponentType on an active deck triggers only 1 rebuild (not 2) with non-empty slides
+            resetSpy.clear();
+            QVERIFY(deck.renameComponentType(QStringLiteral("PostChorus"), QStringLiteral("RefrainTag")));
+            QCOMPARE(resetSpy.count(), 1);
+            QCOMPARE(deckVm->data(deckVm->index(1, 0), SlideDeckViewModel::ComponentNameRole).toString(),
+                     QStringLiteral("RefrainTag"));
+            QVERIFY(!deckVm->data(deckVm->index(1, 0), SlideDeckViewModel::SlideTextRole).toString().isEmpty());
+        }
+
+        // 4. QML compilation, lazy-loading, & binding verification for SettingsView, LyricsEditorView, and ServicesView
+        {
+            QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SettingsView.qml");
+            QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString svContent = QString::fromUtf8(svFile.readAll());
+            QVERIFY(svContent.contains("AppContext.settingsManager.addCustomComponentType("));
+            QVERIFY(svContent.contains("AppContext.settingsManager.removeCustomComponentType("));
+            QVERIFY(svContent.contains("AppContext.settingsManager.setCustomComponentColor("));
+            QVERIFY(svContent.contains("id: renameCustomCompDialogLoader"));
+            QVERIFY(svContent.contains("id: renameCustomCompDialog"));
+            QVERIFY(svContent.contains("id: customActionsLoader"));
+            QVERIFY(svContent.contains("AppContext.renameCustomComponent("));
+
+            QFile leFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LyricsEditorView.qml");
+            QVERIFY(leFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString leContent = QString::fromUtf8(leFile.readAll());
+            QVERIFY(leContent.contains("AppContext.settingsManager.masterComponentNames"));
+
+            QFile srvFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/ServicesView.qml");
+            QVERIFY(srvFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString srvContent = QString::fromUtf8(srvFile.readAll());
+            QVERIFY(srvContent.contains("AppContext.slideDeckModel.checkComponentAssignment("));
+            QVERIFY(srvContent.contains("id: componentConflictDialogLoader"));
+            QVERIFY(srvContent.contains("id: componentConflictDialog"));
+            QVERIFY(srvContent.contains("id: changeCompInstantiator"));
+        }
+    }
 };
 
 QTEST_MAIN(GUITests)

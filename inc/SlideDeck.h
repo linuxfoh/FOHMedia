@@ -40,6 +40,9 @@ public:
     void setComponents(const QMap<QString, QList<SlideData>>& components);
     void addComponent(const QString& name, const QList<SlideData>& slides);
     void addComponent(const QString& name, const QList<QStringList>& slideLines); // Helper
+    bool usesComponentType(const QString& typeName) const;
+    bool renameComponentType(const QString& oldTypeName, const QString& newTypeName);
+    static QString mapRenamedComponentName(const QString& existingName, const QString& oldBaseName, const QString& newBaseName);
 
     int arrangementCount() const { return static_cast<int>(m_arrangements.size()); }
     Arrangement* arrangementAt(int index) const;
