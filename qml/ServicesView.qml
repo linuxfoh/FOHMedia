@@ -408,6 +408,7 @@ SplitView {
     }
 
     function getArrangementPrefix() {
+        if (!AppContext.settingsManager.arrangementPrefixEnabled) return "";
         var tmpl = AppContext.settingsManager.arrangementPrefix;
         if (!tmpl) return "";
         var d = AppContext.showModel.activeShow ? AppContext.showModel.activeShow.serviceDate : new Date();
@@ -416,7 +417,8 @@ SplitView {
         var mm = Qt.formatDate(d, "MM");
         var dd = Qt.formatDate(d, "dd");
         var res = tmpl.replace("<YYYY>", yyyy).replace("<MM>", mm).replace("<DD>", dd).replace("<LEADER-NAME>", leader);
-        return res.trim() + " ";
+        var trimmed = res.trim();
+        return trimmed ? (trimmed + " ") : "";
     }
 
     Connections {
@@ -750,6 +752,7 @@ SplitView {
 
                         function updateAutoName() {
                             if (!hasManualName) {
+                                if (!AppContext.settingsManager.arrangementPrefixEnabled) return;
                                 var tmpl = AppContext.settingsManager.arrangementPrefix;
                                 if (!tmpl) return;
                                 var d = newServiceDateInput.selectedDate;

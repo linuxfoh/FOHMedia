@@ -6087,6 +6087,66 @@ private slots:
             QVERIFY(srvContent.contains("id: changeCompInstantiator"));
         }
     }
+
+    void testArrangementPrefixEnabledSettingAndBindings() {
+        {
+            SettingsManager baseline;
+            QCOMPARE(baseline.arrangementPrefixEnabled(), true);
+
+            baseline.loadSettings();
+            const bool prevEnabled = baseline.arrangementPrefixEnabled();
+            const QString prevPrefix = baseline.arrangementPrefix();
+            const auto restoreGuard = qScopeGuard([&]() {
+                SettingsManager restore;
+                restore.loadSettings();
+                restore.setArrangementPrefixEnabled(prevEnabled);
+                restore.setArrangementPrefix(prevPrefix);
+                restore.flushPendingSave();
+            });
+
+            SettingsManager sm;
+            sm.loadSettings();
+            sm.setArrangementPrefixEnabled(true);
+            QSignalSpy enabledSpy(&sm, &SettingsManager::arrangementPrefixEnabledChanged);
+
+            sm.setArrangementPrefixEnabled(false);
+            QCOMPARE(sm.arrangementPrefixEnabled(), false);
+            QCOMPARE(enabledSpy.count(), 1);
+            sm.flushPendingSave();
+
+            SettingsManager reloadedOff;
+            reloadedOff.loadSettings();
+            QCOMPARE(reloadedOff.arrangementPrefixEnabled(), false);
+
+            sm.setArrangementPrefixEnabled(true);
+            QCOMPARE(sm.arrangementPrefixEnabled(), true);
+            QCOMPARE(enabledSpy.count(), 2);
+            sm.flushPendingSave();
+
+            SettingsManager reloadedOn;
+            reloadedOn.loadSettings();
+            QCOMPARE(reloadedOn.arrangementPrefixEnabled(), true);
+        }
+
+        {
+            QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SettingsView.qml");
+            QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString svContent = QString::fromUtf8(svFile.readAll());
+            QVERIFY(svContent.contains("id: prefixEnableSwitch"));
+            QVERIFY(svContent.contains("checked: AppContext.settingsManager.arrangementPrefixEnabled"));
+            QVERIFY(svContent.contains("onToggled: AppContext.settingsManager.arrangementPrefixEnabled = checked"));
+
+            QFile srvFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/ServicesView.qml");
+            QVERIFY(srvFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString srvContent = QString::fromUtf8(srvFile.readAll());
+            QCOMPARE(srvContent.count("if (!AppContext.settingsManager.arrangementPrefixEnabled)"), 2);
+
+            QFile leFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LyricsEditorView.qml");
+            QVERIFY(leFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString leContent = QString::fromUtf8(leFile.readAll());
+            QCOMPARE(leContent.count("if (!AppContext.settingsManager.arrangementPrefixEnabled)"), 1);
+        }
+    }
 };
 
 QTEST_MAIN(GUITests)

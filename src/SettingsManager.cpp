@@ -67,6 +67,7 @@ void SettingsManager::applyDefaults() {
     m_activeControllers.clear();
     m_timersJson = QJsonArray();
     m_arrangementPrefix = "<YYYY>-<MM>-<DD> <LEADER-NAME>";
+    m_arrangementPrefixEnabled = true;
     m_leaderNames.clear();
     m_servicesZoom = 1.0;
     m_slideDecksZoom = 0.75;
@@ -133,8 +134,11 @@ void SettingsManager::loadSettings() {
         if (root.contains("hidePointer")) {
             setHidePointer(root["hidePointer"].toBool(true));
         }
-        if (root.contains("arrangementPrefix")) {
-            setArrangementPrefix(root["arrangementPrefix"].toString());
+        if (const auto it = root.find(QLatin1StringView("arrangementPrefix")); it != root.end()) {
+            setArrangementPrefix(it->toString());
+        }
+        if (const auto it = root.find(QLatin1StringView("arrangementPrefixEnabled")); it != root.end()) {
+            setArrangementPrefixEnabled(it->toBool(true));
         }
         if (root.contains("servicesZoom") && root["servicesZoom"].isDouble()) {
             setServicesZoom(root["servicesZoom"].toDouble(1.0));
@@ -297,7 +301,8 @@ void SettingsManager::saveSettings() {
     root["disableHwVideo"] = m_disableHwVideo;
     root["disableSplash"] = m_disableSplash;
     root["hidePointer"] = m_hidePointer;
-    root["arrangementPrefix"] = m_arrangementPrefix;
+    root[QLatin1StringView("arrangementPrefix")] = m_arrangementPrefix;
+    root[QLatin1StringView("arrangementPrefixEnabled")] = m_arrangementPrefixEnabled;
     root["servicesZoom"] = m_servicesZoom;
     root["slideDecksZoom"] = m_slideDecksZoom;
     root["chromecastAppId"] = m_chromecastAppId;
@@ -457,6 +462,14 @@ void SettingsManager::setArrangementPrefix(const QString& prefix) {
     if (m_arrangementPrefix != prefix) {
         m_arrangementPrefix = prefix;
         emit arrangementPrefixChanged();
+        scheduleSave();
+    }
+}
+
+void SettingsManager::setArrangementPrefixEnabled(bool enabled) {
+    if (m_arrangementPrefixEnabled != enabled) {
+        m_arrangementPrefixEnabled = enabled;
+        emit arrangementPrefixEnabledChanged();
         scheduleSave();
     }
 }

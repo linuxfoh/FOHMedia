@@ -1762,108 +1762,135 @@ Item {
                                         anchors.margins: 14
                                         spacing: 12
 
-                                        ColumnLayout {
-                                            spacing: 2
-                                            Label {
-                                                text: "NAMING TEMPLATE"
-                                                font.pixelSize: 10
-                                                font.bold: true
-                                                font.letterSpacing: 0.9
-                                                color: "#8a8c98"
-                                            }
-                                            Label {
-                                                text: "Used to pre-fill names for new Services and cloned Arrangements"
-                                                font.pixelSize: 11
-                                                color: "#767886"
-                                            }
-                                        }
-
-                                        TextField {
-                                            id: prefixField
-                                            Layout.fillWidth: true
-                                            font.family: AppContext.fixedFontFamily
-                                            placeholderText: "e.g. <YYYY>-<MM>-<DD> <LEADER-NAME>"
-                                            text: AppContext.settingsManager.arrangementPrefix
-                                            onTextEdited: AppContext.settingsManager.arrangementPrefix = text
-                                        }
-
-                                        // Clickable token chips
                                         RowLayout {
                                             Layout.fillWidth: true
-                                            spacing: 6
+                                            spacing: 14
 
-                                            Label {
-                                                text: "Insert tag:"
-                                                font.pixelSize: 11
-                                                color: "#8a8c98"
-                                            }
-
-                                            Repeater {
-                                                model: ["<YYYY>", "<MM>", "<DD>", "<LEADER-NAME>"]
-                                                delegate: AbstractButton {
-                                                    id: tagChip
-                                                    padding: 0
-                                                    focusPolicy: Qt.NoFocus
-                                                    implicitHeight: 24
-                                                    implicitWidth: tagChipLbl.implicitWidth + 14
-                                                    onClicked: {
-                                                        let pos = prefixField.cursorPosition
-                                                        let cur = AppContext.settingsManager.arrangementPrefix || ""
-                                                        let next = cur.slice(0, pos) + modelData + cur.slice(pos)
-                                                        AppContext.settingsManager.arrangementPrefix = next
-                                                        prefixField.text = next
-                                                        prefixField.forceActiveFocus()
-                                                        prefixField.cursorPosition = pos + modelData.length
-                                                    }
-                                                    background: Rectangle {
-                                                        radius: 4
-                                                        color: tagChip.hovered ? "#2e2e38" : "#18181d"
-                                                        border.color: tagChip.hovered ? palette.highlight : "#343440"
-                                                        border.width: 1
-                                                    }
-                                                    contentItem: Label {
-                                                        id: tagChipLbl
-                                                        text: modelData
-                                                        font.pixelSize: 11
-                                                        font.family: AppContext.fixedFontFamily
-                                                        color: "#d4d6e2"
-                                                        horizontalAlignment: Text.AlignHCenter
-                                                        verticalAlignment: Text.AlignVCenter
-                                                    }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Label {
+                                                    text: "NAMING TEMPLATE"
+                                                    textFormat: Text.PlainText
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                    font.letterSpacing: 0.9
+                                                    color: "#8a8c98"
+                                                }
+                                                Label {
+                                                    text: "Used to pre-fill names for new Services and cloned Arrangements"
+                                                    textFormat: Text.PlainText
+                                                    font.pixelSize: 11
+                                                    color: "#767886"
+                                                    wrapMode: Text.WordWrap
+                                                    Layout.fillWidth: true
                                                 }
                                             }
 
-                                            Item { Layout.fillWidth: true }
+                                            StudioSwitch {
+                                                id: prefixEnableSwitch
+                                                checked: AppContext.settingsManager.arrangementPrefixEnabled
+                                                onToggled: AppContext.settingsManager.arrangementPrefixEnabled = checked
+                                            }
                                         }
 
-                                        // Live template preview
-                                        Rectangle {
+                                        ColumnLayout {
                                             Layout.fillWidth: true
-                                            implicitHeight: 32
-                                            radius: 5
-                                            color: "#18181d"
-                                            border.color: "#2c2c35"
-                                            border.width: 1
+                                            spacing: 12
+                                            enabled: AppContext.settingsManager.arrangementPrefixEnabled
+                                            opacity: enabled ? 1.0 : 0.45
 
+                                            TextField {
+                                                id: prefixField
+                                                Layout.fillWidth: true
+                                                font.family: AppContext.fixedFontFamily
+                                                placeholderText: "e.g. <YYYY>-<MM>-<DD> <LEADER-NAME>"
+                                                text: AppContext.settingsManager.arrangementPrefix
+                                                onTextEdited: AppContext.settingsManager.arrangementPrefix = text
+                                            }
+
+                                            // Clickable token chips
                                             RowLayout {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 10
-                                                anchors.rightMargin: 10
-                                                spacing: 8
+                                                Layout.fillWidth: true
+                                                spacing: 6
+
                                                 Label {
-                                                    text: "PREVIEW"
-                                                    font.pixelSize: 9
-                                                    font.bold: true
-                                                    font.letterSpacing: 0.7
-                                                    color: palette.highlight
+                                                    text: "Insert tag:"
+                                                    textFormat: Text.PlainText
+                                                    font.pixelSize: 11
+                                                    color: "#8a8c98"
                                                 }
-                                                Label {
-                                                    text: root.previewArrangementPrefix(AppContext.settingsManager.arrangementPrefix)
-                                                    font.pixelSize: 12
-                                                    font.family: AppContext.fixedFontFamily
-                                                    color: "#e2e4ec"
-                                                    elide: Text.ElideRight
-                                                    Layout.fillWidth: true
+
+                                                Repeater {
+                                                    model: ["<YYYY>", "<MM>", "<DD>", "<LEADER-NAME>"]
+                                                    delegate: AbstractButton {
+                                                        id: tagChip
+                                                        padding: 0
+                                                        focusPolicy: Qt.NoFocus
+                                                        implicitHeight: 24
+                                                        implicitWidth: tagChipLbl.implicitWidth + 14
+                                                        onClicked: {
+                                                            let pos = prefixField.cursorPosition
+                                                            let cur = AppContext.settingsManager.arrangementPrefix || ""
+                                                            let next = cur.slice(0, pos) + modelData + cur.slice(pos)
+                                                            AppContext.settingsManager.arrangementPrefix = next
+                                                            prefixField.text = next
+                                                            prefixField.forceActiveFocus()
+                                                            prefixField.cursorPosition = pos + modelData.length
+                                                        }
+                                                        background: Rectangle {
+                                                            radius: 4
+                                                            color: tagChip.hovered ? "#2e2e38" : "#18181d"
+                                                            border.color: tagChip.hovered ? palette.highlight : "#343440"
+                                                            border.width: 1
+                                                        }
+                                                        contentItem: Label {
+                                                            id: tagChipLbl
+                                                            text: modelData
+                                                            textFormat: Text.PlainText
+                                                            font.pixelSize: 11
+                                                            font.family: AppContext.fixedFontFamily
+                                                            color: "#d4d6e2"
+                                                            horizontalAlignment: Text.AlignHCenter
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+                                                    }
+                                                }
+
+                                                Item { Layout.fillWidth: true }
+                                            }
+
+                                            // Live template preview
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                implicitHeight: 32
+                                                radius: 5
+                                                color: "#18181d"
+                                                border.color: "#2c2c35"
+                                                border.width: 1
+
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 10
+                                                    anchors.rightMargin: 10
+                                                    spacing: 8
+                                                    Label {
+                                                        text: "PREVIEW"
+                                                        textFormat: Text.PlainText
+                                                        font.pixelSize: 9
+                                                        font.bold: true
+                                                        font.letterSpacing: 0.7
+                                                        color: palette.highlight
+                                                    }
+                                                    Label {
+                                                        text: root.previewArrangementPrefix(AppContext.settingsManager.arrangementPrefix)
+                                                        textFormat: Text.PlainText
+                                                        font.pixelSize: 12
+                                                        font.family: AppContext.fixedFontFamily
+                                                        color: "#e2e4ec"
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
                                                 }
                                             }
                                         }

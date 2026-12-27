@@ -36,6 +36,7 @@ class SettingsManager : public QObject {
     Q_PROPERTY(bool disableSplash READ disableSplash WRITE setDisableSplash NOTIFY disableSplashChanged)
     Q_PROPERTY(bool hidePointer READ hidePointer WRITE setHidePointer NOTIFY hidePointerChanged)
     Q_PROPERTY(QString arrangementPrefix READ arrangementPrefix WRITE setArrangementPrefix NOTIFY arrangementPrefixChanged)
+    Q_PROPERTY(bool arrangementPrefixEnabled READ arrangementPrefixEnabled WRITE setArrangementPrefixEnabled NOTIFY arrangementPrefixEnabledChanged)
     Q_PROPERTY(QStringList leaderNames READ leaderNames WRITE setLeaderNames NOTIFY leaderNamesChanged)
     Q_PROPERTY(double servicesZoom READ servicesZoom WRITE setServicesZoom NOTIFY servicesZoomChanged)
     Q_PROPERTY(double slideDecksZoom READ slideDecksZoom WRITE setSlideDecksZoom NOTIFY slideDecksZoomChanged)
@@ -116,6 +117,9 @@ public:
 
     QString arrangementPrefix() const { return m_arrangementPrefix; }
     void setArrangementPrefix(const QString& prefix);
+
+    bool arrangementPrefixEnabled() const { return m_arrangementPrefixEnabled; }
+    void setArrangementPrefixEnabled(bool enabled);
 
     QStringList leaderNames() const { return m_leaderNames; }
     void setLeaderNames(const QStringList& names);
@@ -245,6 +249,7 @@ signals:
     void disableSplashChanged();
     void hidePointerChanged();
     void arrangementPrefixChanged();
+    void arrangementPrefixEnabledChanged();
     void leaderNamesChanged();
     void servicesZoomChanged();
     void slideDecksZoomChanged();
@@ -281,6 +286,7 @@ private:
     bool m_disableHwVideo = false;
     bool m_disableSplash = false;
     bool m_hidePointer = true;
+    bool m_arrangementPrefixEnabled = true;
     QVariantList m_activeControllers;
     QJsonArray m_timersJson;
     QString m_arrangementPrefix;
