@@ -326,10 +326,10 @@ Item {
                     }
 
                     StudioToolBtn {
-                        text: "+ Slide Image"
+                        text: "+ Slide Media"
                         active: AppContext.layoutEditorModel.hasSlideImage
                         accentColor: "#22c55e"
-                        tip: AppContext.layoutEditorModel.hasSlideImage ? "Select Slide Image Bounding Box" : "Add Slide Image Bounding Box"
+                        tip: AppContext.layoutEditorModel.hasSlideImage ? "Select Slide Media Bounding Box" : "Add Slide Media Bounding Box"
                         onClicked: {
                             if (!AppContext.layoutEditorModel.hasSlideImage) {
                                 AppContext.layoutEditorModel.hasSlideImage = true
@@ -902,7 +902,7 @@ Item {
                             canvasWidth: canvasContainer.targetWidth
                             canvasHeight: canvasContainer.targetHeight
                             elementId: "slideImage"
-                            elementLabel: "Slide Image"
+                            elementLabel: "Slide Media"
                             strokeColor: "#22c55e"
                             locked: AppContext.layoutEditorModel.slideImageLocked
                             snapEnabled: root.smartSnap
@@ -1866,8 +1866,9 @@ Item {
                                     }
                                 }
 
-                                Label { text: "Fixed Background Image"; color: "#8b8b98"; font.pixelSize: 11 }
+                                Label { text: "Fixed Background Media"; color: "#8b8b98"; font.pixelSize: 11 }
                                 Rectangle {
+                                    id: layoutBgPreviewBox
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 96
                                     radius: 5
@@ -1876,6 +1877,18 @@ Item {
                                     border.width: 1
                                     visible: AppContext.layoutEditorModel.backgroundImage !== ""
                                     clip: true
+                                    property int thumbRev: 0
+                                    readonly property bool isBgVid: {
+                                        let p = (AppContext.layoutEditorModel.backgroundImage || "").toLowerCase()
+                                        return p.endsWith(".mp4") || p.endsWith(".m4v") || p.endsWith(".mov") ||
+                                               p.endsWith(".avi") || p.endsWith(".mkv") || p.endsWith(".webm")
+                                    }
+
+                                    Connections {
+                                        target: AppContext.videoMediaModel
+                                        enabled: layoutBgPreviewBox.visible && layoutBgPreviewBox.isBgVid
+                                        function onThumbnailReady() { layoutBgPreviewBox.thumbRev++ }
+                                    }
 
                                     Image {
                                         anchors.fill: parent
@@ -1884,8 +1897,14 @@ Item {
                                         asynchronous: true
                                         smooth: true
                                         source: {
-                                            if (AppContext.layoutEditorModel.backgroundImage === "") return ""
-                                            return AppContext.getImageProviderUrl(AppContext.layoutEditorModel.backgroundImage, true)
+                                            let bg = AppContext.layoutEditorModel.backgroundImage
+                                            if (bg === "") return ""
+                                            if (layoutBgPreviewBox.isBgVid) {
+                                                void layoutBgPreviewBox.thumbRev
+                                                let t = AppContext.videoMediaModel ? AppContext.videoMediaModel.thumbnailPathForFile(bg) : ""
+                                                return t !== "" ? AppContext.getImageProviderUrl(t, true) : ""
+                                            }
+                                            return AppContext.getImageProviderUrl(bg, true)
                                         }
                                     }
                                 }
@@ -1895,7 +1914,7 @@ Item {
                                     spacing: 6
                                     StudioToolBtn {
                                         Layout.fillWidth: true
-                                        text: AppContext.layoutEditorModel.backgroundImage !== "" ? "Change Image..." : "Choose Image..."
+                                        text: AppContext.layoutEditorModel.backgroundImage !== "" ? "Change Media..." : "Choose Media..."
                                         onClicked: bgImageDialog.open()
                                     }
                                     StudioToolBtn {
@@ -1965,7 +1984,7 @@ Item {
         readonly property var templateOptions: [
             { label: "Standard (Main Text)", id: "standard" },
             { label: "Confidence (Main + Next Text)", id: "confidence" },
-            { label: "Image Slide (Slide Image + Main Text)", id: "image" },
+            { label: "Media Slide (Slide Media + Main Text)", id: "image" },
             { label: "Blank Canvas", id: "blank" }
         ]
 
@@ -2146,7 +2165,8 @@ Item {
 
     MediaPickerDialog {
         id: bgImageDialog
-        mediaType: "image"
+        mediaType: "all"
+        title: "Select Fixed Background Media"
         onFileSelected: function(filePath, fileUrl) {
             AppContext.layoutEditorModel.selectBackgroundImage(fileUrl)
         }

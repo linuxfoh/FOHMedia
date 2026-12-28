@@ -19,6 +19,8 @@ fonts/BebasNeue-Regular.ttf
 If your web server sets a strict `Content-Security-Policy` header, allow:
 - `script-src 'self' https://www.gstatic.com` (Google's Cast Application Framework SDK)
 - `font-src 'self' data: blob:` (dynamically transferred `.ttf`/`.otf` fonts via CastV2)
+- `media-src 'self' data: blob:` and `img-src 'self' data: blob:` (4K `<video>`-plane backgrounds, foreground videos, and PNG overlays)
+- `connect-src 'self' data: blob:` (fast native Base64 chunk assembly)
 
 ---
 

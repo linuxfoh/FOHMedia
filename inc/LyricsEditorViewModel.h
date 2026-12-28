@@ -21,13 +21,15 @@ public:
         IndexRole = Qt::UserRole + 1,
         ForegroundImageRole,
         FileNameRole,
-        TextRole
+        TextRole,
+        IsVideoRole
     };
 
     struct Item {
         QString foregroundImage;
         QString fileName;
         QString text;
+        bool isVideo = false;
     };
 
     explicit ImageSlidesListModel(QObject* parent = nullptr);
@@ -166,7 +168,7 @@ public:
 
     Q_INVOKABLE void refreshLibrary();
     Q_INVOKABLE void newDeck();
-    Q_INVOKABLE void newImageDeck(const QString& title = QStringLiteral("Untitled Images"));
+    Q_INVOKABLE void newImageDeck(const QString& title = QStringLiteral("Untitled Media"));
     Q_INVOKABLE void loadFromLibrary(const QString& filename);
     Q_INVOKABLE void reloadCurrentDeck();
     bool renameComponentInCurrentDeck(const QString& oldName, const QString& newName);

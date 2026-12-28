@@ -7,14 +7,21 @@ import fohmedia
 FohDialog {
     id: mediaPicker
 
-    property string mediaType: "image" // "image" or "video"
-    property var mediaModel: mediaType === "image" ? AppContext.imageMediaModel : AppContext.videoMediaModel
+    property string mediaType: "image" // "image", "video", or "all"
+    property string defaultTab: "image"
+    property string activeTab: mediaType === "all" ? defaultTab : mediaType
+    readonly property bool isVideoTab: activeTab === "video"
+    property var mediaModel: isVideoTab ? AppContext.videoMediaModel : AppContext.imageMediaModel
 
-    title: mediaType === "image" ? "Select Background Image" : "Select Background Video"
-    subtitle: mediaType === "image"
-              ? "Choose an image asset from your Media Library"
-              : "Choose a video loop from your Media Library (hover to preview)"
-    iconName: mediaType === "image" ? "image" : "video"
+    title: mediaType === "all"
+           ? "Select Media"
+           : (mediaType === "image" ? "Select Background Image" : "Select Background Video")
+    subtitle: mediaType === "all"
+              ? "Choose an image or video from your Media Library (hover videos to preview)"
+              : (mediaType === "image"
+                 ? "Choose an image asset from your Media Library"
+                 : "Choose a video loop from your Media Library (hover to preview)")
+    iconName: isVideoTab ? "video" : "image"
     acceptText: "Select"
     rejectText: "Cancel"
     acceptEnabled: mediaPicker.selectedFilePath !== ""
@@ -38,7 +45,7 @@ FohDialog {
         interval: 250
         repeat: false
         onTriggered: {
-            if (mediaPicker.visible && mediaPicker.mediaType === "video" && mediaPicker._pendingHoverVideoPath !== "") {
+            if (mediaPicker.visible && mediaPicker.isVideoTab && mediaPicker._pendingHoverVideoPath !== "") {
                 mediaPicker.hoveredVideoPath = mediaPicker._pendingHoverVideoPath
             }
         }
@@ -62,20 +69,33 @@ FohDialog {
         }
     }
 
+    function switchTab(tabKey) {
+        if (mediaPicker.activeTab === tabKey) return
+        cancelVideoHoverPreview("")
+        mediaPicker.selectedIndex = -1
+        mediaPicker.selectedFilePath = ""
+        mediaPicker.selectedFileUrl = ""
+        mediaPicker.selectedFileName = ""
+        mediaPicker.activeTab = tabKey
+        if (mediaPicker.mediaModel) {
+            mediaPicker.mediaModel.refresh()
+        }
+    }
+
     onOpened: {
+        activeTab = (mediaType === "all") ? defaultTab : mediaType
         selectedFilePath = ""
         selectedFileUrl = ""
         selectedFileName = ""
         selectedIndex = -1
         cancelVideoHoverPreview("")
-        if (mediaModel) {
-            mediaModel.refresh()
-        }
+        if (AppContext.imageMediaModel) AppContext.imageMediaModel.refresh()
+        if (AppContext.videoMediaModel) AppContext.videoMediaModel.refresh()
     }
 
     onClosed: {
         cancelVideoHoverPreview("")
-        if (mediaType === "video" && AppContext.videoMediaModel) {
+        if (AppContext.videoMediaModel) {
             AppContext.videoMediaModel.cancelPendingThumbnails()
         }
     }
@@ -126,15 +146,88 @@ FohDialog {
         border.color: "#2b2b36"
         clip: true
 
+        // Optional Images | Videos tab switcher when mediaType === "all"
+        Rectangle {
+            id: tabHeaderBar
+            visible: mediaPicker.mediaType === "all"
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: visible ? 42 : 0
+            color: "#1b1b22"
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 6
+
+                Repeater {
+                    model: [
+                        { key: "image", label: "Images", icon: "image" },
+                        { key: "video", label: "Videos", icon: "video" }
+                    ]
+                    delegate: AbstractButton {
+                        id: tabBtn
+                        padding: 0
+                        focusPolicy: Qt.NoFocus
+                        implicitHeight: 28
+                        implicitWidth: tabBtnRow.implicitWidth + 22
+                        readonly property bool active: mediaPicker.activeTab === modelData.key
+                        onClicked: mediaPicker.switchTab(modelData.key)
+
+                        background: Rectangle {
+                            radius: 5
+                            color: tabBtn.active
+                                   ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.2)
+                                   : (tabBtn.hovered ? "#282833" : "#15151a")
+                            border.color: tabBtn.active ? palette.highlight : "#30303c"
+                            border.width: 1
+                        }
+                        contentItem: RowLayout {
+                            id: tabBtnRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Image {
+                                source: "qrc:/fohmedia/icons/" + modelData.icon + ".svg"
+                                sourceSize: Qt.size(13, 13)
+                                width: 13; height: 13
+                                opacity: tabBtn.active ? 1.0 : 0.65
+                            }
+                            Label {
+                                text: modelData.label
+                                font.pixelSize: 12
+                                font.bold: tabBtn.active
+                                color: tabBtn.active ? "#ffffff" : "#b4b6c2"
+                            }
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: "#2b2b36"
+            }
+        }
+
         GridView {
             id: grid
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.top: tabHeaderBar.visible ? tabHeaderBar.bottom : parent.top
             anchors.margins: 12
             model: mediaPicker.visible ? mediaPicker.mediaModel : null
             clip: true
 
-            cellWidth: mediaPicker.mediaType === "image" ? 194 : 258
-            cellHeight: mediaPicker.mediaType === "image" ? 156 : 190
+            cellWidth: !mediaPicker.isVideoTab ? 194 : 258
+            cellHeight: !mediaPicker.isVideoTab ? 156 : 190
 
             ScrollBar.vertical: ScrollBar {
                 id: pickerScrollBar
@@ -190,11 +283,11 @@ FohDialog {
                         anchors.fill: parent
                         anchors.margins: 2
                         active: mediaPicker.visible
-                        sourceComponent: mediaPicker.mediaType === "image" ? imageComp : videoComp
+                        sourceComponent: !mediaPicker.isVideoTab ? imageComp : videoComp
                     }
 
                     Rectangle {
-                        visible: mediaPicker.mediaType === "video"
+                        visible: mediaPicker.isVideoTab
                         anchors.top: parent.top
                         anchors.left: parent.left
                         anchors.margins: 6
@@ -289,7 +382,7 @@ FohDialog {
                     cursorShape: Qt.PointingHandCursor
 
                     onEntered: {
-                        if (mediaPicker.mediaType === "video") {
+                        if (mediaPicker.isVideoTab) {
                             mediaPicker.requestVideoHoverPreview(filePath)
                         }
                     }
@@ -323,7 +416,7 @@ FohDialog {
 
             Image {
                 Layout.alignment: Qt.AlignHCenter
-                source: mediaPicker.mediaType === "image"
+                source: !mediaPicker.isVideoTab
                         ? "qrc:/fohmedia/icons/image.svg"
                         : "qrc:/fohmedia/icons/video.svg"
                 sourceSize: Qt.size(28, 28)
@@ -334,7 +427,7 @@ FohDialog {
 
             Label {
                 Layout.alignment: Qt.AlignHCenter
-                text: mediaPicker.mediaType === "image"
+                text: !mediaPicker.isVideoTab
                       ? "No images in the Media Library yet"
                       : "No videos in the Media Library yet"
                 font.pixelSize: 13

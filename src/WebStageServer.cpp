@@ -532,17 +532,23 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
 
         const QString suffix = fi.suffix().toLower();
         QByteArray mime;
+        bool isVideoAsset = false;
         if (suffix == QLatin1String("png")) mime = "image/png";
         else if (suffix == QLatin1String("jpg") || suffix == QLatin1String("jpeg")) mime = "image/jpeg";
         else if (suffix == QLatin1String("webp")) mime = "image/webp";
         else if (suffix == QLatin1String("bmp")) mime = "image/bmp";
         else if (suffix == QLatin1String("gif")) mime = "image/gif";
+        else if (suffix == QLatin1String("mp4") || suffix == QLatin1String("m4v")) { mime = "video/mp4"; isVideoAsset = true; }
+        else if (suffix == QLatin1String("webm")) { mime = "video/webm"; isVideoAsset = true; }
+        else if (suffix == QLatin1String("mov")) { mime = "video/quicktime"; isVideoAsset = true; }
+        else if (suffix == QLatin1String("avi")) { mime = "video/x-msvideo"; isVideoAsset = true; }
+        else if (suffix == QLatin1String("mkv")) { mime = "video/x-matroska"; isVideoAsset = true; }
         else {
             sendHttpResponse(conn->socket, 415, "Unsupported Media Type", "text/plain", "Unsupported Media Type");
             return;
         }
 
-        constexpr qint64 kMaxMediaBytes = 50LL * 1024 * 1024;
+        const qint64 kMaxMediaBytes = isVideoAsset ? (2LL * 1024 * 1024 * 1024) : (50LL * 1024 * 1024);
         if (fi.size() <= 0) {
             sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
             return;
@@ -556,7 +562,7 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
                                 QByteArray::number(fi.lastModified().toMSecsSinceEpoch()) + "\"";
         const QByteArray ifNoneMatch = headers.value("if-none-match").trimmed();
         bool etagMatched = false;
-        if (!ifNoneMatch.isEmpty()) {
+        if (!ifNoneMatch.isEmpty() && !headers.contains("range")) {
             if (ifNoneMatch == "*") {
                 etagMatched = true;
             } else {
@@ -600,12 +606,73 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
             return;
         }
 
+        qint64 rangeStart = 0;
+        qint64 rangeEnd = actualSize - 1;
+        bool isPartial = false;
+        const QByteArray rangeHeader = headers.value("range").trimmed();
+        if (rangeHeader.startsWith("bytes=")) {
+            const QByteArray spec = rangeHeader.mid(6).split(',').first().trimmed();
+            const qsizetype dash = spec.indexOf('-');
+            if (dash >= 0) {
+                const QByteArray startPart = spec.left(dash).trimmed();
+                const QByteArray endPart = spec.mid(dash + 1).trimmed();
+                bool okStart = false;
+                bool okEnd = false;
+                if (startPart.isEmpty() && !endPart.isEmpty()) {
+                    const qint64 suffixLen = endPart.toLongLong(&okEnd);
+                    if (okEnd && suffixLen > 0) {
+                        rangeStart = std::max<qint64>(0, actualSize - suffixLen);
+                        rangeEnd = actualSize - 1;
+                        isPartial = true;
+                    }
+                } else if (!startPart.isEmpty()) {
+                    const qint64 parsedStart = startPart.toLongLong(&okStart);
+                    if (okStart && parsedStart >= 0 && parsedStart < actualSize) {
+                        rangeStart = parsedStart;
+                        if (!endPart.isEmpty()) {
+                            const qint64 parsedEnd = endPart.toLongLong(&okEnd);
+                            if (okEnd && parsedEnd >= rangeStart) {
+                                rangeEnd = std::min<qint64>(actualSize - 1, parsedEnd);
+                            }
+                        }
+                        isPartial = true;
+                    } else if (okStart && parsedStart >= actualSize) {
+                        mediaFile->close();
+                        mediaFile->deleteLater();
+                        QByteArray errHdr("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */");
+                        errHdr.append(QByteArray::number(actualSize));
+                        errHdr.append("\r\nConnection: close\r\n\r\n");
+                        conn->socket->write(errHdr);
+                        conn->socket->disconnectFromHost();
+                        return;
+                    }
+                }
+            }
+        }
+
+        if (isPartial && !mediaFile->seek(rangeStart)) {
+            isPartial = false;
+            rangeStart = 0;
+            rangeEnd = actualSize - 1;
+            mediaFile->seek(0);
+        }
+        const qint64 bytesToSend = (rangeEnd - rangeStart) + 1;
+
         QByteArray hdr;
-        hdr.reserve(256);
-        hdr.append("HTTP/1.1 200 OK\r\nContent-Type: ");
+        hdr.reserve(320);
+        hdr.append(isPartial ? "HTTP/1.1 206 Partial Content\r\nContent-Type: "
+                             : "HTTP/1.1 200 OK\r\nContent-Type: ");
         hdr.append(mime);
-        hdr.append("\r\nContent-Length: ");
-        hdr.append(QByteArray::number(actualSize));
+        hdr.append("\r\nAccept-Ranges: bytes\r\nContent-Length: ");
+        hdr.append(QByteArray::number(bytesToSend));
+        if (isPartial) {
+            hdr.append("\r\nContent-Range: bytes ");
+            hdr.append(QByteArray::number(rangeStart));
+            hdr.append('-');
+            hdr.append(QByteArray::number(rangeEnd));
+            hdr.append('/');
+            hdr.append(QByteArray::number(actualSize));
+        }
         hdr.append("\r\nETag: ");
         hdr.append(etag);
         hdr.append("\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
@@ -618,14 +685,16 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
             return;
         }
 
-        // Stream file in 64 KB chunks driven by bytesWritten to avoid multi-copy RAM spikes & UI stalls
+        // Stream requested byte range in 64 KB chunks driven by bytesWritten to avoid RAM spikes & UI stalls
         QTcpSocket* sock = conn->socket;
-        auto pumpChunks = [sock, mediaFile]() {
+        auto remainingPtr = std::make_shared<qint64>(bytesToSend);
+        auto pumpChunks = [sock, mediaFile, remainingPtr]() {
             if (!mediaFile->isOpen()) return;
             constexpr qint64 kChunkSize = 64 * 1024;
             constexpr qint64 kMaxBuffered = 256 * 1024;
-            while (sock->bytesToWrite() < kMaxBuffered && !mediaFile->atEnd()) {
-                const QByteArray chunk = mediaFile->read(kChunkSize);
+            while (sock->bytesToWrite() < kMaxBuffered && *remainingPtr > 0 && !mediaFile->atEnd()) {
+                const qint64 toRead = std::min<qint64>(kChunkSize, *remainingPtr);
+                const QByteArray chunk = mediaFile->read(toRead);
                 if (chunk.isEmpty()) break;
                 if (sock->write(chunk) < 0) {
                     mediaFile->close();
@@ -633,8 +702,9 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
                     sock->abort();
                     return;
                 }
+                *remainingPtr -= chunk.size();
             }
-            if (mediaFile->atEnd()) {
+            if (*remainingPtr <= 0 || mediaFile->atEnd()) {
                 mediaFile->close();
                 mediaFile->deleteLater();
                 sock->disconnectFromHost();

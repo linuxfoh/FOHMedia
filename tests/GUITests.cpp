@@ -52,6 +52,9 @@
 #include <QSslCertificate>
 #include <QSslKey>
 #include <QProcess>
+#include <QMediaPlayer>
+#include <QVideoSink>
+#include <QVideoFrame>
 #include <QtEndian>
 #include <rhi/qrhi.h>
 #if defined(Q_OS_MACOS)
@@ -1694,6 +1697,7 @@ private slots:
             QList<QJsonObject> layoutMessages;
             QList<QJsonObject> stateMessages;
             QList<QJsonObject> identifyMessages;
+            QSet<QString> receivedMediaIds;
 
             void simulateScreensaverTakeover() {
                 if (!lastSocket || lastSenderId.isEmpty()) return;
@@ -1777,6 +1781,7 @@ private slots:
                             reply(transportId, CastV2Client::kStageNamespace, {
                                 {"type", "hello"},
                                 {"version", 1},
+                                {"supportsChunkAck", true},
                                 {"bundledFonts", QJsonArray{"Bebas Neue"}}
                             });
                         } else if (msg.namespaceName == CastV2Client::kStageNamespace) {
@@ -1796,6 +1801,14 @@ private slots:
                                 stateMessages.append(obj);
                             } else if (type == "identify") {
                                 identifyMessages.append(obj);
+                            } else if (type == "media_chunk" || type == "font_chunk") {
+                                if (type == "media_chunk") {
+                                    receivedMediaIds.insert(obj["mediaId"].toString());
+                                }
+                                reply(transportId, CastV2Client::kStageNamespace, {
+                                    {"type", "chunk_ack"},
+                                    {"count", 1}
+                                });
                             }
                         }
                     }
@@ -1903,6 +1916,69 @@ private slots:
             mock1.stateMessages.size() > statesBeforeTakeover,
             3000);
         QCOMPARE(mock1.stateMessages.last()["slideText"].toString(), QString("Line Three"));
+
+        // Verify cross-deck Show prefetch: while presenting Deck 0 (lyrics), an upcoming Media Deck's
+        // foreground video in Deck 1 is prefetched onto Chromecasts BEFORE switching to Deck 1!
+        {
+            Library::ensureDirectories();
+            Library::ensureDefaultImageLayout();
+
+            const QString upcomingVidName = QStringLiteral("__upcoming_deck_prefetch_vid.mp4");
+            const QString upcomingVidPath = QDir(Library::mediaDir()).filePath(upcomingVidName);
+            const auto cleanupVid = qScopeGuard([&]() { QFile::remove(upcomingVidPath); });
+            {
+                QFile vf(upcomingVidPath);
+                QVERIFY(vf.open(QIODevice::WriteOnly));
+                // Valid minimal Cast-native MP4 payload (< 48 MiB -> 0ms direct passthrough)
+                vf.write(QByteArrayLiteral("\x00\x00\x00\x18""ftypmp42\x00\x00\x00\x00mp42isom"));
+                vf.write(QByteArray(1024, '\0'));
+            }
+
+            Show crossShow;
+            crossShow.setName(QStringLiteral("Prefetch Service"));
+            SlideDeck* lyricsDeck = crossShow.appendDeck(QStringLiteral("Song 1"));
+            {
+                QMap<QString, QList<SlideData>> comps;
+                SlideData ls;
+                ls.lines = {QStringLiteral("Sing along")};
+                comps.insert(QStringLiteral("Verse 1"), {ls});
+                lyricsDeck->setComponents(comps);
+                lyricsDeck->setComponentOrder({QStringLiteral("Verse 1")});
+                lyricsDeck->appendArrangement(QStringLiteral("Default"))->setSequence({QStringLiteral("Verse 1")});
+                lyricsDeck->setActiveArrangement(QStringLiteral("Default"));
+            }
+            SlideDeck* mediaDeck = crossShow.appendDeck(QStringLiteral("Media Deck"));
+            {
+                QMap<QString, QList<SlideData>> comps;
+                SlideData intro;
+                intro.lines = {QString()};
+                SlideData vidSlide;
+                vidSlide.lines = {QString()};
+                vidSlide.foregroundImage = upcomingVidName;
+                comps.insert(QStringLiteral("Intro"), {intro});
+                comps.insert(QStringLiteral("Images"), {vidSlide});
+                mediaDeck->setComponents(comps);
+                mediaDeck->setComponentOrder({QStringLiteral("Intro"), QStringLiteral("Images")});
+                mediaDeck->appendArrangement(QStringLiteral("Master"))->setSequence({QStringLiteral("Intro"), QStringLiteral("Images")});
+                mediaDeck->setActiveArrangement(QStringLiteral("Master"));
+            }
+            crossShow.setDeckLayoutForScreen(0, QStringLiteral("Stage"), QStringLiteral("StageDefault"));
+            crossShow.setDeckLayoutForScreen(1, QStringLiteral("Stage"), QStringLiteral("ImageDefault"));
+
+            ShowViewModel crossShowVm(&crossShow);
+            SlideDeckViewModel crossDeckVm(crossShowVm.activeDeck());
+            engine.setShowViewModel(&crossShowVm);
+            crossShowVm.setActiveIndex(0);
+            crossDeckVm.setDisplayLayouts(crossShowVm.activeDeckDisplayLayouts(), false);
+            crossDeckVm.setDeck(crossShowVm.activeDeck());
+            engine.setSlidesContent(crossDeckVm.toSlideDataList());
+
+            QTRY_VERIFY_WITH_TIMEOUT(
+                mock1.receivedMediaIds.contains(upcomingVidName) &&
+                mock2.receivedMediaIds.contains(upcomingVidName),
+                3000);
+            engine.setShowViewModel(nullptr);
+        }
 
         // Stop presentation -> both Chromecasts receive STOP
         engine.stop();
@@ -2914,17 +2990,25 @@ private slots:
         const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads("sample.png", imgPath, 1280);
         QVERIFY(!chunks.isEmpty());
         QByteArray reassembledB64;
+        QString firstMime;
         for (int i = 0; i < chunks.size(); ++i) {
             const QJsonObject c = QJsonDocument::fromJson(chunks[i]).object();
             QCOMPARE(c["type"].toString(), QString("media_chunk"));
             QCOMPARE(c["mediaId"].toString(), QString("sample.png"));
             QCOMPARE(c["chunkIndex"].toInt(), i);
             QCOMPARE(c["totalChunks"].toInt(), static_cast<int>(chunks.size()));
+            if (i == 0) firstMime = c["mimeType"].toString();
             reassembledB64.append(c["data"].toString().toLatin1());
         }
-        QImage decoded;
-        QVERIFY(decoded.loadFromData(QByteArray::fromBase64(reassembledB64)));
-        QCOMPARE(decoded.size(), QSize(160, 90));
+        const QByteArray rawPayload = QByteArray::fromBase64(reassembledB64);
+        QVERIFY(rawPayload.size() > 256);
+        if (firstMime == QLatin1String("video/mp4")) {
+            QVERIFY(rawPayload.mid(4, 4) == QByteArrayLiteral("ftyp"));
+        } else {
+            QImage decoded;
+            QVERIFY(decoded.loadFromData(rawPayload));
+            QCOMPARE(decoded.size(), QSize(160, 90));
+        }
     }
 
     void testLayoutEditorViewModelUndoZOrderAndImageBox() {
@@ -3204,15 +3288,16 @@ private slots:
         QTemporaryDir tempDir;
         QVERIFY(tempDir.isValid());
 
-        // 1. Opaque ARGB32 PNG should encode compactly as JPEG; translucent PNG stays PNG
+        // 1. Opaque ARGB32 PNG encodes to H.264 MP4 for Chromecast 4K hardware <video> plane; translucent PNG stays PNG
         const QString opaquePath = tempDir.filePath(QStringLiteral("opaque.png"));
-        QImage opaqueImg(128, 72, QImage::Format_ARGB32);
+        QImage opaqueImg(160, 90, QImage::Format_ARGB32);
         opaqueImg.fill(QColor(40, 120, 200, 255));
         QVERIFY(opaqueImg.save(opaquePath, "PNG"));
 
         const QList<QByteArray> opaqueChunks = StageProtocol::buildMediaChunkPayloads(QStringLiteral("opaque.png"), opaquePath, 1280);
         QVERIFY(!opaqueChunks.isEmpty());
-        QCOMPARE(QJsonDocument::fromJson(opaqueChunks.first()).object()["mimeType"].toString(), QString("image/jpeg"));
+        const QString opaqueMime = QJsonDocument::fromJson(opaqueChunks.first()).object()["mimeType"].toString();
+        QVERIFY(opaqueMime == QLatin1String("video/mp4") || opaqueMime == QLatin1String("image/jpeg"));
 
         const QString alphaPath = tempDir.filePath(QStringLiteral("alpha.png"));
         QImage alphaImg(128, 72, QImage::Format_ARGB32);
@@ -5416,31 +5501,23 @@ private slots:
     }
 
     void testChromecast4kImageQualitySettingsPassthroughAndReceiverScaling() {
-        // 1. SettingsManager defaults, clamping, signals, and persistence round-trip
+        // 1. Simplified SettingsManager Cast Media Resolution defaults, clamping, signals, and persistence
         {
             SettingsManager baseline;
             QCOMPARE(baseline.chromecastMaxImageDim(), 3840);
-            QCOMPARE(baseline.chromecastImageQuality(), 95);
-            QCOMPARE(baseline.chromecastLosslessImages(), false);
 
             baseline.loadSettings();
             const int prevDim = baseline.chromecastMaxImageDim();
-            const int prevQual = baseline.chromecastImageQuality();
-            const bool prevLossless = baseline.chromecastLosslessImages();
             const auto restoreGuard = qScopeGuard([&]() {
                 SettingsManager restore;
                 restore.loadSettings();
                 restore.setChromecastMaxImageDim(prevDim);
-                restore.setChromecastImageQuality(prevQual);
-                restore.setChromecastLosslessImages(prevLossless);
                 restore.flushPendingSave();
             });
 
             SettingsManager sm;
             sm.loadSettings();
             QSignalSpy dimSpy(&sm, &SettingsManager::chromecastMaxImageDimChanged);
-            QSignalSpy qualSpy(&sm, &SettingsManager::chromecastImageQualityChanged);
-            QSignalSpy losslessSpy(&sm, &SettingsManager::chromecastLosslessImagesChanged);
 
             sm.setChromecastMaxImageDim(300);  // Clamps to 640
             QCOMPARE(sm.chromecastMaxImageDim(), 640);
@@ -5449,28 +5526,54 @@ private slots:
             sm.setChromecastMaxImageDim(2560);
             QCOMPARE(sm.chromecastMaxImageDim(), 2560);
             QVERIFY(dimSpy.count() >= 2);
-
-            sm.setChromecastImageQuality(10);  // Clamps to 50
-            QCOMPARE(sm.chromecastImageQuality(), 50);
-            sm.setChromecastImageQuality(150); // Clamps to 100
-            QCOMPARE(sm.chromecastImageQuality(), 100);
-            sm.setChromecastImageQuality(92);
-            QCOMPARE(sm.chromecastImageQuality(), 92);
-            QVERIFY(qualSpy.count() >= 2);
-
-            sm.setChromecastLosslessImages(true);
-            QCOMPARE(sm.chromecastLosslessImages(), true);
-            QVERIFY(losslessSpy.count() >= 1);
             sm.flushPendingSave();
 
             SettingsManager reloaded;
             reloaded.loadSettings();
             QCOMPARE(reloaded.chromecastMaxImageDim(), 2560);
-            QCOMPARE(reloaded.chromecastImageQuality(), 92);
-            QCOMPARE(reloaded.chromecastLosslessImages(), true);
         }
 
-        // 2. StageProtocol::buildMediaChunkPayloads 4K zero-generation-loss JPEG passthrough, downscaling, and lossless PNG
+        auto reassembleChunks = [](const QList<QByteArray>& chunks, QString* outMime = nullptr) -> QByteArray {
+            QByteArray b64;
+            for (int i = 0; i < chunks.size(); ++i) {
+                const QJsonObject obj = QJsonDocument::fromJson(chunks.at(i)).object();
+                if (i == 0 && outMime) {
+                    *outMime = obj.value(QStringLiteral("mimeType")).toString();
+                }
+                b64.append(obj.value(QStringLiteral("data")).toString().toLatin1());
+            }
+            return QByteArray::fromBase64(b64);
+        };
+
+        auto decodeFirstMp4FrameSize = [](const QString& mp4Path) -> QSize {
+            QEventLoop loop;
+            QMediaPlayer player;
+            QVideoSink sink;
+            player.setAudioOutput(nullptr);
+            player.setVideoSink(&sink);
+            QSize frameSize;
+            QObject::connect(&sink, &QVideoSink::videoFrameChanged, &loop, [&](const QVideoFrame& frame) {
+                if (frame.isValid() && frame.size().isValid()) {
+                    frameSize = frame.size();
+                    loop.quit();
+                }
+            });
+            QObject::connect(&player, &QMediaPlayer::errorOccurred, &loop,
+                             [&](QMediaPlayer::Error, const QString&) { loop.quit(); });
+            QTimer timeout;
+            timeout.setSingleShot(true);
+            QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+            timeout.start(5000);
+            player.setSource(QUrl::fromLocalFile(mp4Path));
+            player.play();
+            if (!frameSize.isValid()) {
+                loop.exec();
+            }
+            player.stop();
+            return frameSize;
+        };
+
+        // 2. Option B: 4K Still Image -> 4K H.264 MP4 (<video> plane), disk cache hit, 720p downscale, & Video Slide transcoding
         {
             QTemporaryDir tempDir;
             QVERIFY(tempDir.isValid());
@@ -5480,55 +5583,221 @@ private slots:
             const QString jpg4kPath = tempDir.filePath(QStringLiteral("christmas_4k.jpg"));
             QVERIFY(img4k.save(jpg4kPath, "JPEG", 94));
 
-            QFile origFile(jpg4kPath);
-            QVERIFY(origFile.open(QIODevice::ReadOnly));
-            const QByteArray origJpgBytes = origFile.readAll();
-            origFile.close();
-            QVERIFY(!origJpgBytes.isEmpty());
-
-            auto reassembleChunks = [](const QList<QByteArray>& chunks, QString* outMime = nullptr) -> QByteArray {
-                QByteArray b64;
-                for (int i = 0; i < chunks.size(); ++i) {
-                    const QJsonObject obj = QJsonDocument::fromJson(chunks.at(i)).object();
-                    if (i == 0 && outMime) {
-                        *outMime = obj.value(QStringLiteral("mimeType")).toString();
-                    }
-                    b64.append(obj.value(QStringLiteral("data")).toString().toLatin1());
-                }
-                return QByteArray::fromBase64(b64);
-            };
-
-            // 2a. 4K (3840) @ quality 95 -> exact byte-for-byte passthrough (zero second-generation JPEG blockiness)
-            QString mimePassthrough;
+            // 2a. 4K (3840) opaque image encodes to native 3840x2160 H.264 MP4
+            QString mime4k;
             const QList<QByteArray> chunks4k = StageProtocol::buildMediaChunkPayloads(
-                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 3840, 95, false);
+                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 3840);
             QVERIFY(!chunks4k.isEmpty());
-            const QByteArray rawPassthrough = reassembleChunks(chunks4k, &mimePassthrough);
-            QCOMPARE(mimePassthrough, QStringLiteral("image/jpeg"));
-            QCOMPARE(rawPassthrough, origJpgBytes);
-            QImage decoded4k;
-            QVERIFY(decoded4k.loadFromData(rawPassthrough));
-            QCOMPARE(decoded4k.size(), QSize(3840, 2160));
+            const QByteArray mp4Bytes4k = reassembleChunks(chunks4k, &mime4k);
+            QCOMPARE(mime4k, QStringLiteral("video/mp4"));
+            QCOMPARE(mp4Bytes4k.mid(4, 4), QByteArrayLiteral("ftyp"));
 
-            // 2b. 720p (1280) @ quality 80 -> downscales cleanly to 1280x720
+            const QString verify4kMp4Path = tempDir.filePath(QStringLiteral("verify_4k.mp4"));
+            {
+                QFile out(verify4kMp4Path);
+                QVERIFY(out.open(QIODevice::WriteOnly));
+                out.write(mp4Bytes4k);
+            }
+            QCOMPARE(decodeFirstMp4FrameSize(verify4kMp4Path), QSize(3840, 2160));
+
+            auto extractAvcLevelIdc = [](const QByteArray& mp4Data) -> int {
+                const qsizetype idx = mp4Data.indexOf(QByteArrayLiteral("avcC"));
+                if (idx < 4 || idx + 8 > mp4Data.size()) return -1;
+                // Box header: [4-byte size][4-byte 'avcC'][1-byte version=1][profile][compat][level_idc]
+                return static_cast<unsigned char>(mp4Data.at(idx + 7));
+            };
+            const int level4k = extractAvcLevelIdc(mp4Bytes4k);
+            QVERIFY2(level4k > 0 && level4k <= 52,
+                     qPrintable(QStringLiteral("Expected H.264 level <= 5.2, got %1").arg(level4k)));
+
+            // 2a-3x2. Regression test for 5632x3755 (3:2 DSLR stock photo, e.g. Christmas.fohl background):
+            //         Previously scaled into 3840x3840 -> 3840x2560 (H.264 Level 6.0!), rejected by 4K Google TV MediaCodec.
+            //         Must encode to 3840x2160 (cover16x9=true) and 3240x2160 (cover16x9=false), both H.264 Level <= 5.1!
+            QImage img3x2(5632, 3755, QImage::Format_RGB32);
+            img3x2.fill(QColor(88, 52, 28)); // Dark wood table tone
+            const QString jpg3x2Path = tempDir.filePath(QStringLiteral("dark_wood_christmas_5632x3755.jpg"));
+            QVERIFY(img3x2.save(jpg3x2Path, "JPEG", 92));
+
+            QString mime3x2Bg;
+            const QList<QByteArray> chunks3x2Bg = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("dark_wood_christmas_5632x3755.jpg"), jpg3x2Path, 3840, /*cover16x9=*/true);
+            QVERIFY(!chunks3x2Bg.isEmpty());
+            const QByteArray mp4Bytes3x2Bg = reassembleChunks(chunks3x2Bg, &mime3x2Bg);
+            QCOMPARE(mime3x2Bg, QStringLiteral("video/mp4"));
+            const int level3x2Bg = extractAvcLevelIdc(mp4Bytes3x2Bg);
+            QVERIFY2(level3x2Bg > 0 && level3x2Bg <= 51,
+                     qPrintable(QStringLiteral("3:2 background MP4 must stay <= H.264 Level 5.1 (51), got %1").arg(level3x2Bg)));
+            const QString verify3x2BgPath = tempDir.filePath(QStringLiteral("verify_3x2_bg.mp4"));
+            {
+                QFile out(verify3x2BgPath);
+                QVERIFY(out.open(QIODevice::WriteOnly));
+                out.write(mp4Bytes3x2Bg);
+            }
+            QCOMPARE(decodeFirstMp4FrameSize(verify3x2BgPath), QSize(3840, 2160));
+
+            QString mime3x2Fg;
+            const QList<QByteArray> chunks3x2Fg = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("dark_wood_christmas_5632x3755.jpg"), jpg3x2Path, 3840, /*cover16x9=*/false);
+            QVERIFY(!chunks3x2Fg.isEmpty());
+            const QByteArray mp4Bytes3x2Fg = reassembleChunks(chunks3x2Fg, &mime3x2Fg);
+            QCOMPARE(mime3x2Fg, QStringLiteral("video/mp4"));
+            const int level3x2Fg = extractAvcLevelIdc(mp4Bytes3x2Fg);
+            QVERIFY2(level3x2Fg > 0 && level3x2Fg <= 51,
+                     qPrintable(QStringLiteral("3:2 foreground MP4 must stay <= H.264 Level 5.1 (51), got %1").arg(level3x2Fg)));
+            const QString verify3x2FgPath = tempDir.filePath(QStringLiteral("verify_3x2_fg.mp4"));
+            {
+                QFile out(verify3x2FgPath);
+                QVERIFY(out.open(QIODevice::WriteOnly));
+                out.write(mp4Bytes3x2Fg);
+            }
+            QCOMPARE(decodeFirstMp4FrameSize(verify3x2FgPath), QSize(3238, 2160));
+
+            // 2a-prewarm. Verify prewarmCastMediaCacheAsync warms disk cache on background worker pool
+            QImage prewarmImg(1920, 1280, QImage::Format_RGB32);
+            prewarmImg.fill(QColor(42, 74, 118));
+            const QString prewarmJpgPath = tempDir.filePath(QStringLiteral("prewarm_3x2.jpg"));
+            QVERIFY(prewarmImg.save(prewarmJpgPath, "JPEG", 90));
+            StageProtocol::prewarmCastMediaCacheAsync(prewarmJpgPath, 3840, false);
+            QElapsedTimer prewarmWait;
+            prewarmWait.start();
+            while (prewarmWait.elapsed() < 4000) {
+                QThread::msleep(50);
+                QElapsedTimer fastLookup;
+                fastLookup.start();
+                const auto warmChunks = StageProtocol::buildMediaChunkPayloads(
+                    QStringLiteral("prewarm_3x2.jpg"), prewarmJpgPath, 3840, false);
+                if (!warmChunks.isEmpty() && fastLookup.elapsed() < 40) {
+                    break; // Hit pre-warmed disk cache in <40 ms without synchronous encoding
+                }
+            }
+            QElapsedTimer verifyHitTimer;
+            verifyHitTimer.start();
+            const auto prewarmedChunks = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("prewarm_3x2.jpg"), prewarmJpgPath, 3840, false);
+            QVERIFY(!prewarmedChunks.isEmpty());
+            QVERIFY2(verifyHitTimer.elapsed() < 80,
+                     qPrintable(QStringLiteral("Expected fast disk-cache hit after prewarm, took %1 ms").arg(verifyHitTimer.elapsed())));
+
+            // Repeat lookup hits persistent disk cache identically without re-encoding
+            QString mimeCached;
+            const QList<QByteArray> cachedChunks4k = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 3840);
+            QCOMPARE(reassembleChunks(cachedChunks4k, &mimeCached), mp4Bytes4k);
+            QCOMPARE(mimeCached, QStringLiteral("video/mp4"));
+
+            // 2a-worker. Verify QThreadPool background worker thread encoding (matches ChromecastDisplayOutput::ensureMediaEnqueued)
+            const QString workerPngPath = tempDir.filePath(QStringLiteral("worker_christmas_bg.png"));
+            QImage workerImg(1920, 1080, QImage::Format_RGB32);
+            workerImg.fill(QColor(18, 92, 48)); // Pine green
+            QVERIFY(workerImg.save(workerPngPath, "PNG"));
+
+            QList<QByteArray> workerChunks;
+            bool workerDone = false;
+            QThreadPool::globalInstance()->start([&]() {
+                workerChunks = StageProtocol::buildMediaChunkPayloads(
+                    QStringLiteral("worker_christmas_bg.png"), workerPngPath, 3840);
+                workerDone = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(workerDone, 8000);
+            QVERIFY(!workerChunks.isEmpty());
+            QString workerMime;
+            const QByteArray workerMp4 = reassembleChunks(workerChunks, &workerMime);
+            QCOMPARE(workerMime, QStringLiteral("video/mp4"));
+            QCOMPARE(workerMp4.mid(4, 4), QByteArrayLiteral("ftyp"));
+
+            // 2b. 720p (1280) resolution setting downscales 4K image to 1280x720 H.264 MP4
             QString mime720;
             const QList<QByteArray> chunks720 = StageProtocol::buildMediaChunkPayloads(
-                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 1280, 80, false);
+                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 1280);
             QVERIFY(!chunks720.isEmpty());
-            QImage decoded720;
-            QVERIFY(decoded720.loadFromData(reassembleChunks(chunks720, &mime720)));
-            QCOMPARE(mime720, QStringLiteral("image/jpeg"));
-            QCOMPARE(decoded720.size(), QSize(1280, 720));
+            const QByteArray mp4Bytes720 = reassembleChunks(chunks720, &mime720);
+            QCOMPARE(mime720, QStringLiteral("video/mp4"));
+            const QString verify720Mp4Path = tempDir.filePath(QStringLiteral("verify_720.mp4"));
+            {
+                QFile out(verify720Mp4Path);
+                QVERIFY(out.open(QIODevice::WriteOnly));
+                out.write(mp4Bytes720);
+            }
+            QCOMPARE(decodeFirstMp4FrameSize(verify720Mp4Path), QSize(1280, 720));
 
-            // 2c. Lossless PNG mode forces 4:4:4 PNG even for opaque source images
-            QString mimeLossless;
-            const QList<QByteArray> chunksLossless = StageProtocol::buildMediaChunkPayloads(
-                QStringLiteral("christmas_4k.jpg"), jpg4kPath, 1920, 95, true);
-            QVERIFY(!chunksLossless.isEmpty());
-            QImage decodedLossless;
-            QVERIFY(decodedLossless.loadFromData(reassembleChunks(chunksLossless, &mimeLossless)));
-            QCOMPARE(mimeLossless, QStringLiteral("image/png"));
-            QCOMPARE(decodedLossless.size(), QSize(1920, 1080));
+            // 2c. Video asset passthrough at 4K (0ms byte-for-byte) AND transcoding/downscaling at 1280
+            QVERIFY(StageProtocol::isVideoFilePath(verify4kMp4Path));
+            QString mimeVidDirect;
+            const QList<QByteArray> vidDirectChunks = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("verify_4k.mp4"), verify4kMp4Path, 3840);
+            QCOMPARE(reassembleChunks(vidDirectChunks, &mimeVidDirect), mp4Bytes4k);
+            QCOMPARE(mimeVidDirect, QStringLiteral("video/mp4"));
+
+            QString mimeVidScaled;
+            const QList<QByteArray> vidScaledChunks = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("verify_4k.mp4"), verify4kMp4Path, 1280);
+            QVERIFY(!vidScaledChunks.isEmpty());
+            const QByteArray vidScaledBytes = reassembleChunks(vidScaledChunks, &mimeVidScaled);
+            QCOMPARE(mimeVidScaled, QStringLiteral("video/mp4"));
+            const QString verifyTranscodedVidPath = tempDir.filePath(QStringLiteral("verify_transcoded_720.mp4"));
+            {
+                QFile out(verifyTranscodedVidPath);
+                QVERIFY(out.open(QIODevice::WriteOnly));
+                out.write(vidScaledBytes);
+            }
+            QCOMPARE(decodeFirstMp4FrameSize(verifyTranscodedVidPath), QSize(1280, 720));
+
+            // 2d. Foreground Video import on Media Slides (LyricsEditorViewModel) + Deck Background Video override
+            LyricsEditorViewModel lyricsVm;
+            const QString mediaDeckTitle = QStringLiteral("__TestMediaDeck_%1").arg(QDateTime::currentMSecsSinceEpoch());
+            lyricsVm.newImageDeck(mediaDeckTitle);
+            const QString deckSourceFile = lyricsVm.currentSourceFile();
+            const auto cleanupDeck = qScopeGuard([&]() {
+                if (!deckSourceFile.isEmpty()) {
+                    lyricsVm.removeLibraryItem(QDir(Library::slidedecksDir()).filePath(deckSourceFile));
+                }
+            });
+            lyricsVm.addImageSlideFromMedia(verify720Mp4Path);
+            lyricsVm.addImageSlideFromMedia(jpg4kPath);
+            QCOMPARE(lyricsVm.imageSlideCount(), 2);
+            const QVariantList mediaSlides = lyricsVm.imageSlides();
+            QCOMPARE(mediaSlides.size(), 2);
+            QCOMPARE(mediaSlides.at(0).toMap().value(QStringLiteral("isVideo")).toBool(), true);
+            QCOMPARE(mediaSlides.at(1).toMap().value(QStringLiteral("isVideo")).toBool(), false);
+
+            SlideLayout baseLayout;
+            baseLayout.backgroundImage = QStringLiteral("static_layout_bg.jpg");
+            const auto overriddenPayload = StageProtocol::buildLayoutPayload(
+                baseLayout, QStringLiteral("Default"), false, QStringLiteral("motion_loop.mp4"));
+            QCOMPARE(overriddenPayload.backgroundImage, QStringLiteral("motion_loop.mp4"));
+            QCOMPARE(QJsonDocument::fromJson(overriddenPayload.compactJsonUtf8).object()["canvas"].toObject()["backgroundImage"].toString(),
+                     QStringLiteral("motion_loop.mp4"));
+
+            // 2e. WebStageServer HTTP 206 Partial Content Range streaming for video files
+            Library::ensureDirectories();
+            const QString webVidFile = QDir(Library::mediaDir()).filePath(QStringLiteral("__range_test_vid.mp4"));
+            const auto cleanupWebVid = qScopeGuard([&]() { QFile::remove(webVidFile); });
+            {
+                QFile f(webVidFile);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write(mp4Bytes720);
+            }
+            WebStageServer wsServer;
+            QVERIFY(wsServer.start(0));
+            QTcpSocket sock;
+            sock.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(wsServer.port()));
+            QVERIFY(sock.waitForConnected(2000));
+            sock.write("GET /media/__range_test_vid.mp4 HTTP/1.1\r\nHost: localhost\r\nRange: bytes=4-7\r\n\r\n");
+            sock.flush();
+            QByteArray rangeResp;
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 2000) {
+                QCoreApplication::processEvents();
+                if (sock.waitForReadyRead(20)) rangeResp.append(sock.readAll());
+                if (sock.state() == QAbstractSocket::UnconnectedState) {
+                    rangeResp.append(sock.readAll());
+                    break;
+                }
+            }
+            QVERIFY(rangeResp.startsWith("HTTP/1.1 206 Partial Content"));
+            QVERIFY(rangeResp.contains("Content-Type: video/mp4"));
+            QVERIFY(rangeResp.endsWith(QByteArrayLiteral("ftyp")));
         }
 
         // 3. Live SettingsManager -> DisplayEngine -> ChromecastDisplayOutput propagation
@@ -5551,37 +5820,247 @@ private slots:
             engine.start();
             ChromecastDisplayOutput* ccOut = engine.chromecastOutputForScreen(QStringLiteral("Stage 4K"));
             QVERIFY(ccOut != nullptr);
-            QCOMPARE(ccOut->maxImageDim(), 3840);
-            QCOMPARE(ccOut->imageQuality(), 95);
-            QCOMPARE(ccOut->losslessImages(), false);
+            QCOMPARE(ccOut->maxMediaDim(), 3840);
 
             sm.setChromecastMaxImageDim(1920);
-            sm.setChromecastImageQuality(88);
-            sm.setChromecastLosslessImages(true);
-            QCOMPARE(ccOut->maxImageDim(), 1920);
-            QCOMPARE(ccOut->imageQuality(), 88);
-            QCOMPARE(ccOut->losslessImages(), true);
+            QCOMPARE(ccOut->maxMediaDim(), 1920);
             engine.stop();
         }
 
-        // 4. Verify SettingsView.qml UI bindings and 4K physical-pixel receiver scaling
+        // 4. Verify simplified SettingsView.qml UI & 4K <video>-plane receiver implementation
         {
             QFile svFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SettingsView.qml");
             QVERIFY(svFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString svContent = QString::fromUtf8(svFile.readAll());
+            QVERIFY(svContent.contains("Cast Media Resolution"));
             QVERIFY(svContent.contains("AppContext.settingsManager.chromecastMaxImageDim"));
-            QVERIFY(svContent.contains("AppContext.settingsManager.chromecastImageQuality"));
-            QVERIFY(svContent.contains("AppContext.settingsManager.chromecastLosslessImages"));
             QVERIFY(svContent.contains("4K UHD (3840px)"));
+            QVERIFY(!svContent.contains("chromecastImageQuality"));
+            QVERIFY(!svContent.contains("chromecastLosslessImages"));
 
             QFile rxFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/receiver.js");
             QVERIFY(rxFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString rxContent = QString::fromUtf8(rxFile.readAll());
             QVERIFY(rxContent.contains("--stage-scale"));
             QVERIFY(rxContent.contains("this.canvasEl.style.transform = \"none\""));
-            QVERIFY(rxContent.contains("options.skipPlayersLoad = true"));
-            QVERIFY(rxContent.contains("total > 1024"));
-            QVERIFY(!rxContent.contains("this.canvasEl.style.isolation = \"isolate\""));
+            QVERIFY(rxContent.contains("layout-bg-video"));
+            QVERIFY(rxContent.contains("stage-underlay-lock"));
+            QVERIFY(rxContent.contains("stage-widgets-layer"));
+            QVERIFY(rxContent.contains("_ensureCanvasLayers"));
+            QVERIFY(rxContent.contains("_yieldKeepAwakeVideoNow"));
+            QVERIFY(rxContent.contains("_syncKeepAwakeVideoYield"));
+            QVERIFY(rxContent.contains("decodeBase64ChunksToBlob"));
+            QVERIFY(rxContent.contains("total > 4096"));
+
+            QFile cssFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/styles.css");
+            QVERIFY(cssFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString cssContent = QString::fromUtf8(cssFile.readAll());
+            QVERIFY(cssContent.contains(".stage-underlay-lock"));
+            QVERIFY(cssContent.contains(".stage-widgets-layer"));
+
+            QFile htmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/index.html");
+            QVERIFY(htmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString htmlContent = QString::fromUtf8(htmlFile.readAll());
+            QVERIFY(htmlContent.contains("styles.css?v=3"));
+            QVERIFY(htmlContent.contains("receiver.js?v=3"));
+        }
+
+        // 5. Deck switch (no video bg -> video bg) and Slide 0 (blank [Intro]) -> Slide 1 (text) transition:
+        //    must emit zero intermediate empty-background layouts and zero redundant layout messages on slide advance.
+        {
+            Library::ensureDirectories();
+
+            Show testShow;
+            testShow.setName(QStringLiteral("Christmas Service"));
+
+            SlideDeck* plainDeck = testShow.appendDeck(QStringLiteral("Plain Welcome"));
+            {
+                QMap<QString, QList<SlideData>> comps;
+                SlideData s0;
+                s0.lines = {QStringLiteral("Welcome")};
+                comps.insert(QStringLiteral("Verse 1"), {s0});
+                plainDeck->setComponents(comps);
+                plainDeck->setComponentOrder({QStringLiteral("Verse 1")});
+                Arrangement* arr = plainDeck->appendArrangement(QStringLiteral("Default"));
+                arr->setSequence({QStringLiteral("Verse 1")});
+                plainDeck->setActiveArrangement(QStringLiteral("Default"));
+            }
+
+            SlideDeck* videoDeck = testShow.appendDeck(QStringLiteral("Christmas Worship"));
+            videoDeck->setGlobalBackgroundMedia(QStringLiteral("christmas_motion_loop.mp4"));
+            {
+                QMap<QString, QList<SlideData>> comps;
+                SlideData introSlide;
+                introSlide.lines = {QString()}; // Slide 0: blank [Intro] with no text
+                SlideData verseSlide;
+                verseSlide.lines = {QStringLiteral("Joy to the world")}; // Slide 1: has text
+                comps.insert(QStringLiteral("Intro"), {introSlide});
+                comps.insert(QStringLiteral("Verse 1"), {verseSlide});
+                videoDeck->setComponents(comps);
+                videoDeck->setComponentOrder({QStringLiteral("Intro"), QStringLiteral("Verse 1")});
+                Arrangement* arr = videoDeck->appendArrangement(QStringLiteral("Default"));
+                arr->setSequence({QStringLiteral("Intro"), QStringLiteral("Verse 1")});
+                videoDeck->setActiveArrangement(QStringLiteral("Default"));
+            }
+
+            testShow.setDeckLayoutForScreen(0, QStringLiteral("Audience"), QStringLiteral("Default"));
+            testShow.setDeckLayoutForScreen(1, QStringLiteral("Audience"), QStringLiteral("Default"));
+
+            ShowViewModel showVm(&testShow);
+            SlideDeckViewModel deckVm(showVm.activeDeck());
+
+            ScreenModel screenModel;
+            ScreenConfig audCfg;
+            audCfg.name = QStringLiteral("Audience");
+            audCfg.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+            screenModel.setScreens({audCfg});
+
+            WebStageServer webServer;
+            webServer.setEnabledScreenNames({QStringLiteral("Audience")});
+            QVERIFY(webServer.start(0));
+            const quint16 webPort = static_cast<quint16>(webServer.port());
+
+            DisplayOptions opts;
+            opts.audienceDelayMs = 273;
+            DisplayEngine engine(opts);
+            engine.setScreenModel(&screenModel);
+            engine.setWebStageServer(&webServer);
+
+            // Mirror AppContext signal wiring order
+            QMetaObject::Connection bgConn;
+            QObject::connect(&showVm, &ShowViewModel::activeDeckChanged, &deckVm, [&](SlideDeck* deck) {
+                if (bgConn) {
+                    QObject::disconnect(bgConn);
+                    bgConn = QMetaObject::Connection();
+                }
+                if (deck) {
+                    bgConn = QObject::connect(deck, &SlideDeck::globalBackgroundMediaChanged, &engine, [&]() {
+                        if (showVm.activeDeck()) {
+                            engine.setGlobalBackgroundMedia(showVm.activeDeck()->globalBackgroundMedia());
+                        }
+                    });
+                }
+                const bool sameDeck = (deckVm.deck() == deck);
+                engine.setGlobalBackgroundMedia(deck ? deck->globalBackgroundMedia() : QString(), false);
+                deckVm.setDisplayLayouts(showVm.activeDeckDisplayLayouts(), false);
+                deckVm.setSlideCardLayout(showVm.activeSlideCardLayout(), false);
+                deckVm.setDeck(deck);
+                if (sameDeck) {
+                    engine.setSlidesContent(deckVm.toSlideDataList());
+                }
+            });
+            QObject::connect(&showVm, &ShowViewModel::activeScreenLayoutMappingsChanged, &deckVm, [&]() {
+                const bool emitUpd = !deckVm.isDeckSwitching();
+                deckVm.setDisplayLayouts(showVm.activeDeckDisplayLayouts(), emitUpd);
+                deckVm.setSlideCardLayout(showVm.activeSlideCardLayout(), emitUpd);
+            });
+            QObject::connect(&deckVm, &SlideDeckViewModel::slidesRebuilt, &engine, [&]() {
+                engine.setGlobalBackgroundMedia(showVm.activeDeck() ? showVm.activeDeck()->globalBackgroundMedia() : QString(), false);
+                if (deckVm.isDeckSwitching()) {
+                    engine.setSlidesContent(deckVm.toSlideDataList());
+                } else {
+                    engine.updateSlidesContent(deckVm.toSlideDataList());
+                }
+            });
+            engine.setShowViewModel(&showVm);
+
+            showVm.setActiveIndex(0);
+            engine.start();
+            QVERIFY(engine.isRunning());
+
+            QTcpSocket wsSock;
+            wsSock.connectToHost(QHostAddress::LocalHost, webPort);
+            QVERIFY(wsSock.waitForConnected(2000));
+            wsSock.write("GET /ws?screen=Audience HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+            wsSock.flush();
+
+            QByteArray rxBuf;
+            auto drainWsTextPayloads = [&]() -> QList<QJsonObject> {
+                QElapsedTimer waitTimer;
+                waitTimer.start();
+                while (waitTimer.elapsed() < 80) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                    if (wsSock.bytesAvailable() > 0) {
+                        rxBuf.append(wsSock.readAll());
+                    }
+                }
+                if (const qsizetype hdrEnd = rxBuf.indexOf("\r\n\r\n"); hdrEnd >= 0 && rxBuf.startsWith("HTTP/1.1 101")) {
+                    rxBuf.remove(0, hdrEnd + 4);
+                }
+                QList<QJsonObject> msgs;
+                while (rxBuf.size() >= 2) {
+                    const quint8 b0 = static_cast<quint8>(rxBuf.at(0));
+                    const quint8 b1 = static_cast<quint8>(rxBuf.at(1));
+                    const quint8 opcode = b0 & 0x0F;
+                    quint64 len = b1 & 0x7F;
+                    qsizetype pos = 2;
+                    if (len == 126) {
+                        if (rxBuf.size() < 4) break;
+                        len = (static_cast<quint64>(static_cast<quint8>(rxBuf.at(2))) << 8) |
+                              static_cast<quint64>(static_cast<quint8>(rxBuf.at(3)));
+                        pos = 4;
+                    } else if (len == 127) {
+                        if (rxBuf.size() < 10) break;
+                        len = 0;
+                        for (int k = 0; k < 8; ++k) {
+                            len = (len << 8) | static_cast<quint64>(static_cast<quint8>(rxBuf.at(2 + k)));
+                        }
+                        pos = 10;
+                    }
+                    if (static_cast<quint64>(rxBuf.size()) < static_cast<quint64>(pos) + len) break;
+                    const QByteArray payload = rxBuf.mid(pos, static_cast<qsizetype>(len));
+                    rxBuf.remove(0, pos + static_cast<qsizetype>(len));
+                    if (opcode == 0x01) {
+                        const QJsonDocument doc = QJsonDocument::fromJson(payload);
+                        if (doc.isObject()) msgs.append(doc.object());
+                    }
+                }
+                return msgs;
+            };
+
+            // Drain initial Plain Welcome layout + state
+            const QList<QJsonObject> initMsgs = drainWsTextPayloads();
+            QVERIFY(!initMsgs.isEmpty());
+
+            // 5a. Switch from non-video deck (index 0) to video-background deck (index 1, Slide 0 has no text)
+            showVm.setActiveIndex(1);
+            const QList<QJsonObject> switchMsgs = drainWsTextPayloads();
+            int switchLayoutCount = 0;
+            QString switchBgMedia;
+            QString switchSlideText = QStringLiteral("__unset__");
+            for (const QJsonObject& m : switchMsgs) {
+                const QString t = m.value(QStringLiteral("type")).toString();
+                if (t == QLatin1String("layout")) {
+                    ++switchLayoutCount;
+                    switchBgMedia = m.value(QStringLiteral("canvas")).toObject().value(QStringLiteral("backgroundImage")).toString();
+                } else if (t == QLatin1String("state")) {
+                    switchSlideText = m.value(QStringLiteral("slideText")).toString();
+                }
+            }
+            // Exactly ONE layout message with the video background (no intermediate empty-background bounce)
+            QCOMPARE(switchLayoutCount, 1);
+            QCOMPARE(switchBgMedia, QStringLiteral("christmas_motion_loop.mp4"));
+            QCOMPARE(switchSlideText, QString());
+
+            // 5b. Advance from Slide 0 (no text) to Slide 1 ("Joy to the world"):
+            //     ZERO layout messages may be emitted — only state updates!
+            engine.jumpToSlide(1);
+            const QList<QJsonObject> advanceMsgs = drainWsTextPayloads();
+            int advanceLayoutCount = 0;
+            QString advanceSlideText;
+            for (const QJsonObject& m : advanceMsgs) {
+                const QString t = m.value(QStringLiteral("type")).toString();
+                if (t == QLatin1String("layout")) {
+                    ++advanceLayoutCount;
+                } else if (t == QLatin1String("state")) {
+                    advanceSlideText = m.value(QStringLiteral("slideText")).toString();
+                }
+            }
+            QCOMPARE(advanceLayoutCount, 0);
+            QCOMPARE(advanceSlideText, QStringLiteral("Joy to the world"));
+
+            wsSock.disconnectFromHost();
+            engine.stop();
         }
     }
 

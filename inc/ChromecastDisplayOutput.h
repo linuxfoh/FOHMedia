@@ -31,6 +31,7 @@ public:
     QString screenName() const { return m_config.name; }
     bool hasLayout() const { return m_lastLayout.isValid(); }
     QString currentLayoutName() const { return m_lastLayout.layoutName; }
+    QString currentBackgroundImage() const { return m_lastLayout.backgroundImage; }
     bool hasSlideImageWidget() const { return m_lastLayout.hasSlideImageWidget; }
     bool isRunning() const { return m_running; }
     int clientCount() const { return static_cast<int>(m_clients.size()); }
@@ -45,17 +46,26 @@ public:
     /// Broadcast a pre-serialized LayoutPayload (+ paced custom fonts & background image) to all ready Chromecasts.
     void updateLayout(const StageProtocol::LayoutPayload& payload);
 
+    struct PrefetchMediaItem {
+        QString mediaId;
+        bool isSlideImage = true;
+
+        bool operator==(const PrefetchMediaItem& other) const {
+            return mediaId == other.mediaId && isSlideImage == other.isSlideImage;
+        }
+    };
+
     /// Broadcast a pre-serialized compact UTF-8 state snapshot (+ paced slide image if needed) to all ready Chromecasts.
     void updateState(const QByteArray& compactStateJsonUtf8, const QString& foregroundImage);
 
-    /// Queue lookahead slide images to preload silently in the background (low priority, after active slide & fonts).
+    /// Queue lookahead slide & upcoming-deck media to preload silently in the background (low priority, after active slide & fonts).
+    void setPrefetchMediaItems(const QList<PrefetchMediaItem>& items);
     void setPrefetchSlideImages(const QStringList& mediaIds);
 
-    /// Configure CastV2 image encoding bounds & compression; live-refreshes active images if changed while running.
-    void setImageEncodingConfig(int maxDim, int imageQuality, bool losslessImages);
+    /// Configure CastV2 media resolution bound; live-refreshes active media if changed while running.
+    void setMaxMediaDim(int maxDim);
+    int maxMediaDim() const { return m_maxImageDim; }
     int maxImageDim() const { return m_maxImageDim; }
-    int imageQuality() const { return m_imageQuality; }
-    bool losslessImages() const { return m_losslessImages; }
 
     /// Send an identify overlay banner to a specific target device (if connected).
     bool identifyDevice(const QString& host, quint16 port);
@@ -76,9 +86,13 @@ private:
     struct ClientEntry {
         ChromecastTarget target;
         CastV2Client* client = nullptr;
-        QQueue<PendingChunk> pendingPayloads;  // High priority: fonts, layout background, active slide image
-        QQueue<PendingChunk> prefetchPayloads; // Low priority: lookahead slide images
-        QStringList uploadedMediaOrder;        // LRU-capped at 20 entries (below receiver's 24-entry cap)
+        QQueue<PendingChunk> pendingPayloads;       // High priority: fonts, layout background, active slide media
+        QQueue<PendingChunk> prefetchPayloads;      // Low priority: lookahead slide media
+        QStringList uploadedMediaOrder;             // LRU-capped at 20 entries & 140 MiB (below receiver's 24 / 160 MiB)
+        QHash<QString, qsizetype> uploadedMediaSizes;
+        qsizetype uploadedMediaTotalBytes = 0;
+        int unackedChunks = 0;
+        qint64 lastChunkSentMs = 0;
     };
 
     void syncClientFontsAndPush(CastV2Client* client);
@@ -93,9 +107,8 @@ private:
     QString m_appId;
     ChromecastManager* m_manager = nullptr;
     bool m_running = false;
+    bool m_drainingChunks = false;
     int m_maxImageDim = 3840;
-    int m_imageQuality = 95;
-    bool m_losslessImages = false;
 
     QList<ClientEntry> m_clients;
     QList<ChromecastTarget> m_blockedTargets; // Targets blocked by DHCP swap awaiting real UUID appearance on mDNS
@@ -104,7 +117,7 @@ private:
     StageProtocol::LayoutPayload m_lastLayout;
     QByteArray m_lastStateUtf8;
     QString m_lastForegroundImage;
-    QStringList m_prefetchMediaIds;
+    QList<PrefetchMediaItem> m_prefetchMediaItems;
     QString m_prefetchEncodeKey;
 
     // In-process byte-budgeted LRU cache of encoded media chunks (keyed by mediaId + mtime + size)

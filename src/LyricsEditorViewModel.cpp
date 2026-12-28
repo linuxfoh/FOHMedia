@@ -3,6 +3,7 @@
 #include "../inc/ShowSerializer.h"
 #include "../inc/ArrangementViewModel.h"
 #include "../inc/ProPresenterImporter.h"
+#include "../inc/StageProtocol.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -26,6 +27,7 @@ QVariant ImageSlidesListModel::data(const QModelIndex& index, int role) const {
     case ForegroundImageRole: return item.foregroundImage;
     case FileNameRole: return item.fileName;
     case TextRole: return item.text;
+    case IsVideoRole: return item.isVideo;
     default: return {};
     }
 }
@@ -35,7 +37,8 @@ QHash<int, QByteArray> ImageSlidesListModel::roleNames() const {
         {IndexRole, "slideIndex"},
         {ForegroundImageRole, "foregroundImage"},
         {FileNameRole, "fileName"},
-        {TextRole, "text"}
+        {TextRole, "text"},
+        {IsVideoRole, "isVideo"}
     };
 }
 
@@ -47,7 +50,8 @@ void ImageSlidesListModel::resetFromSlides(const QList<SlideData>& slides) {
         m_items.append({
             s.foregroundImage,
             QFileInfo(s.foregroundImage).fileName(),
-            s.lines.join(QLatin1Char('\n'))
+            s.lines.join(QLatin1Char('\n')),
+            StageProtocol::isVideoFilePath(s.foregroundImage)
         });
     }
     endResetModel();
@@ -62,7 +66,8 @@ void ImageSlidesListModel::appendSlides(const QList<SlideData>& slides) {
         m_items.append({
             s.foregroundImage,
             QFileInfo(s.foregroundImage).fileName(),
-            s.lines.join(QLatin1Char('\n'))
+            s.lines.join(QLatin1Char('\n')),
+            StageProtocol::isVideoFilePath(s.foregroundImage)
         });
     }
     endInsertRows();
@@ -72,8 +77,9 @@ void ImageSlidesListModel::replaceSlide(int index, const QString& relPath) {
     if (index < 0 || index >= m_items.size()) return;
     m_items[index].foregroundImage = relPath;
     m_items[index].fileName = QFileInfo(relPath).fileName();
+    m_items[index].isVideo = StageProtocol::isVideoFilePath(relPath);
     const QModelIndex idx = this->index(index, 0);
-    emit dataChanged(idx, idx, {ForegroundImageRole, FileNameRole});
+    emit dataChanged(idx, idx, {ForegroundImageRole, FileNameRole, IsVideoRole});
 }
 
 void ImageSlidesListModel::updateSlideText(int index, const QString& text) {
@@ -876,6 +882,7 @@ QVariantList LyricsEditorViewModel::imageSlides() const {
         m[QStringLiteral("foregroundImage")] = s.foregroundImage;
         m[QStringLiteral("fileName")] = QFileInfo(s.foregroundImage).fileName();
         m[QStringLiteral("text")] = s.lines.join(QLatin1Char('\n'));
+        m[QStringLiteral("isVideo")] = StageProtocol::isVideoFilePath(s.foregroundImage);
         result.append(m);
     }
     return result;
@@ -892,9 +899,12 @@ QString LyricsEditorViewModel::importMediaFileForDeck(const QString& filePathOrU
     if (!srcInfo.exists() || !srcInfo.isFile()) return {};
 
     const QString suffix = srcInfo.suffix().toLower();
-    if (suffix != QLatin1String("jpg") && suffix != QLatin1String("jpeg") &&
-        suffix != QLatin1String("png") && suffix != QLatin1String("bmp") &&
-        suffix != QLatin1String("webp") && suffix != QLatin1String("gif")) {
+    const bool isSupportedImage =
+        suffix == QLatin1String("jpg") || suffix == QLatin1String("jpeg") ||
+        suffix == QLatin1String("png") || suffix == QLatin1String("bmp") ||
+        suffix == QLatin1String("webp") || suffix == QLatin1String("gif");
+    const bool isSupportedVideo = StageProtocol::isVideoFilePath(localFile);
+    if (!isSupportedImage && !isSupportedVideo) {
         return {};
     }
 
@@ -903,7 +913,9 @@ QString LyricsEditorViewModel::importMediaFileForDeck(const QString& filePathOrU
     const QString canonicalSrc = srcInfo.canonicalFilePath();
     if (!canonicalMedia.isEmpty() && !canonicalSrc.isEmpty() &&
         canonicalSrc.startsWith(canonicalMedia + QLatin1Char('/'))) {
-        return QDir(canonicalMedia).relativeFilePath(canonicalSrc);
+        const QString relExisting = QDir(canonicalMedia).relativeFilePath(canonicalSrc);
+        StageProtocol::prewarmCastMediaCacheAsync(relExisting, 3840, false);
+        return relExisting;
     }
 
     static const QRegularExpression kNonAlnumSpaceDash(QStringLiteral("[^a-zA-Z0-9 -]"));
@@ -917,7 +929,9 @@ QString LyricsEditorViewModel::importMediaFileForDeck(const QString& filePathOrU
 
     const QString destPath = Library::uniqueDestPath(destDir.absolutePath(), srcInfo.fileName());
     if (QFile::copy(srcInfo.absoluteFilePath(), destPath)) {
-        return mediaDir.relativeFilePath(destPath);
+        const QString relImported = mediaDir.relativeFilePath(destPath);
+        StageProtocol::prewarmCastMediaCacheAsync(relImported, 3840, false);
+        return relImported;
     }
     return {};
 }

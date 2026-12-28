@@ -54,28 +54,44 @@ struct ClockSyncTracker {
 
 QString toCssColor(const QColor& c);
 bool isBuiltinOrGenericFont(const QString& family);
+bool isVideoFilePath(const QString& path);
 QByteArray serializeCompactJson(const QJsonObject& obj);
 
 /// Build the layout JSON object and collect referenced fonts.
 QJsonObject buildLayoutObject(const SlideLayout& layout,
                               const QString& layoutName,
                               bool disabled,
-                              QList<FontSpec>& outFonts);
+                              QList<FontSpec>& outFonts,
+                              const QString& backgroundOverride = QString());
 
 /// Build a pre-serialized LayoutPayload once for fan-out across Chromecasts + Web viewers.
 LayoutPayload buildLayoutPayload(const SlideLayout& layout,
                                  const QString& layoutName,
-                                 bool disabled = false);
+                                 bool disabled = false,
+                                 const QString& backgroundOverride = QString());
 
 /// Pre-serialize all `font_chunk` UTF-8 JSON payloads for a resolved font once.
 QList<QByteArray> buildFontChunkPayloads(const ResolvedFont& resolved);
 
-/// Thread-safe: load, optionally downscale, encode (JPEG opaque / PNG alpha or lossless), and base64-chunk
-/// an image file into `media_chunk` UTF-8 JSON payloads for Cast V2 delivery.
+/// Thread-safe: prepare an image or video asset into `media_chunk` UTF-8 JSON payloads for CastV2:
+/// - Opaque still images encode once to a disk-cached H.264 `.mp4` (`video/mp4`) capped within
+///   the 16:9 UHD hardware decoder envelope (`<= 3840x2160`, H.264 Level <= 5.1) so Chromecast /
+///   Google TV renders them on the native 4K hardware `<video>` plane without Level 6.0 rejections.
+///   When `cover16x9` is true (full-bleed backgrounds), non-16:9 images center-crop to 16:9 first
+///   so 3:2 / 4:3 photos render at full 1:1 `3840x2160` sharpness matching `PreserveAspectCrop`.
+/// - Translucent-alpha images stay lossless `image/png` (raw disk passthrough when unscaled).
+/// - Videos stream directly when Cast-compatible (`.mp4`/`.m4v`/`.webm`, <= 48 MiB, `maxDim >= 3840`),
+///   or transcode once to a disk-cached silent VBR H.264 `.mp4` sized to fit Chromecast RAM.
 QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
                                           const QString& filePath,
-                                          int maxDim = 1280,
-                                          int jpegQuality = 95,
-                                          bool forceLosslessPng = false);
+                                          int maxDim = 3840,
+                                          bool cover16x9 = false);
+
+/// Asynchronously pre-encode or pre-transcode `filePathOrMediaId` into the persistent Cast MP4
+/// disk cache on a low-priority single-worker background pool so `.mov` videos and 4K images
+/// are already cached on disk before live presentation reaches them.
+void prewarmCastMediaCacheAsync(const QString& filePathOrMediaId,
+                                int maxDim = 3840,
+                                bool cover16x9 = false);
 
 } // namespace StageProtocol

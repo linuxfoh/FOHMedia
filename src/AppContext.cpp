@@ -127,7 +127,6 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     m_displayEngine->setChromecastManager(m_chromecastManager);
     m_displayEngine->setWebStageServer(m_webStageServer);
     m_displayEngine->setTimerManager(m_timerManager);
-    m_displayEngine->setShowViewModel(m_showModel);
     m_displayEngine->setSettingsManager(m_settingsManager);
     m_displayEngine->setComponentColorResolver([this](const QString& name, const QColor& fallback) {
         return getComponentColor(name, fallback);
@@ -162,9 +161,26 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
 
     // Show View Model active deck -> SlideDeck/Arrangement Model wiring
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, this, [this](SlideDeck* deck) {
+        if (m_activeDeckBgConn) {
+            QObject::disconnect(m_activeDeckBgConn);
+            m_activeDeckBgConn = QMetaObject::Connection();
+        }
+        if (deck) {
+            m_activeDeckBgConn = QObject::connect(deck, &SlideDeck::globalBackgroundMediaChanged, m_displayEngine, [this]() {
+                if (m_showModel->activeDeck()) {
+                    m_displayEngine->setGlobalBackgroundMedia(m_showModel->activeDeck()->globalBackgroundMedia());
+                }
+            });
+        }
+        const bool sameDeck = (m_slideDeckModel->deck() == deck);
+        m_displayEngine->setGlobalBackgroundMedia(deck ? deck->globalBackgroundMedia() : QString(), false);
         m_slideDeckModel->setDisplayLayouts(m_showModel->activeDeckDisplayLayouts(), false);
         m_slideDeckModel->setSlideCardLayout(m_showModel->activeSlideCardLayout(), false);
         m_slideDeckModel->setDeck(deck);
+        if (sameDeck) {
+            // setDeck() early-returned because the SlideDeck* pointer did not change; push slides & bg once
+            m_displayEngine->setSlidesContent(m_slideDeckModel->toSlideDataList());
+        }
     });
     QObject::connect(m_showModel, &ShowViewModel::activeScreenLayoutMappingsChanged, this, [this]() {
         const bool emitUpdate = !m_slideDeckModel->isDeckSwitching();
@@ -172,23 +188,6 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
         m_slideDeckModel->setSlideCardLayout(m_showModel->activeSlideCardLayout(), emitUpdate);
     });
     QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, m_arrangementModel, &ArrangementViewModel::setDeck);
-    QObject::connect(m_showModel, &ShowViewModel::activeDeckChanged, [this]() {
-        if (m_activeDeckBgConn) {
-            QObject::disconnect(m_activeDeckBgConn);
-            m_activeDeckBgConn = QMetaObject::Connection();
-        }
-        if (m_showModel->activeDeck()) {
-            m_activeDeckBgConn = QObject::connect(m_showModel->activeDeck(), &SlideDeck::globalBackgroundMediaChanged, m_displayEngine, [this]() {
-                if (m_showModel->activeDeck()) {
-                    m_displayEngine->setGlobalBackgroundMedia(m_showModel->activeDeck()->globalBackgroundMedia());
-                }
-            });
-            // Initial sync on active deck change
-            m_displayEngine->setGlobalBackgroundMedia(m_showModel->activeDeck()->globalBackgroundMedia());
-        } else {
-            m_displayEngine->setGlobalBackgroundMedia("");
-        }
-    });
 
     QObject::connect(m_slideDeckModel, &SlideDeckViewModel::slidesRebuilt, [this]() {
         if (m_showModel->activeDeck()) {
@@ -205,6 +204,10 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
             }
         }
     });
+
+    // Attach ShowViewModel AFTER deck->slidesRebuilt->DisplayEngine wiring so activeDeckChanged
+    // populates slides + globalBackgroundMedia atomically before syncAssociationBoundary runs.
+    m_displayEngine->setShowViewModel(m_showModel);
 
     QObject::connect(m_slideDeckModel, &SlideDeckViewModel::slidesUpdated, [this]() {
         m_displayEngine->updateSlidesContent(m_slideDeckModel->toSlideDataList());

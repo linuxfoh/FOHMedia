@@ -497,10 +497,22 @@ Rectangle {
     function isVideo(path) {
         if (!path) return false
         var lower = path.toString().toLowerCase()
-        return lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm")
+        return lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".mov") ||
+               lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm")
     }
 
-    property bool hasGlobalVideo: root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia) && !root.isStage && !root.isTransparentLayout && !root.isBlankOutput
+    readonly property string effectiveBackgroundVideo: {
+        if (root.isBlankOutput || root.isTransparentLayout) return ""
+        if (!root.isStage && root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia)) {
+            return root.globalBackgroundMedia
+        }
+        if (root.layoutProps && root.layoutProps.backgroundUrl && isVideo(root.layoutProps.backgroundUrl)) {
+            return root.layoutProps.backgroundUrl
+        }
+        return ""
+    }
+
+    property bool hasGlobalVideo: root.effectiveBackgroundVideo !== ""
 
     // Layer 0: Global Background Media (Video) — kept warm for the duration of a video deck so
     // Clear Background pauses & scene-graph-culls without tearing down VAAPI/VideoToolbox/D3D11VA surfaces.
@@ -527,7 +539,7 @@ Rectangle {
 
                 MediaPlayer {
                     id: backgroundPlayer
-                    source: root.hasGlobalVideo ? AppContext.getLocalFileUrl(root.globalBackgroundMedia) : ""
+                    source: root.hasGlobalVideo ? AppContext.getLocalFileUrl(root.effectiveBackgroundVideo) : ""
                     audioOutput: null
                     loops: MediaPlayer.Infinite
                     videoOutput: backgroundVideo
@@ -647,6 +659,7 @@ Rectangle {
         renderText: visible
         renderCustomElements: visible
         useExplicitMetadata: true
+        playVideos: true
 
         quickEditEnabled: false
         textRenderType: TextEdit.QtRendering
@@ -685,6 +698,7 @@ Rectangle {
         renderText: visible
         renderCustomElements: visible
         useExplicitMetadata: true
+        playVideos: true
 
         quickEditEnabled: false
         textRenderType: TextEdit.QtRendering
@@ -730,7 +744,7 @@ Rectangle {
         objectName: "sourceLayerA"
         anchors.fill: parent
         sourceItem: (root.dissolving && root.useShaderDissolve) ? slideLayerA : null
-        live: false
+        live: slideLayerA.isForegroundVideo
         hideSource: root.dissolving && root.useShaderDissolve
         smooth: true
         recursive: false
@@ -742,7 +756,7 @@ Rectangle {
         objectName: "sourceLayerB"
         anchors.fill: parent
         sourceItem: (root.dissolving && root.useShaderDissolve) ? slideLayerB : null
-        live: false
+        live: slideLayerB.isForegroundVideo
         hideSource: root.dissolving && root.useShaderDissolve
         smooth: true
         recursive: false

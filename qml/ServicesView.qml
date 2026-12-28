@@ -489,7 +489,7 @@ SplitView {
                     }
                     FohIconButton {
                         iconName: "image-plus"
-                        tooltipText: "Add Image Deck"
+                        tooltipText: "Add Media Deck"
                         tooltipShortcut: "Ctrl+I"
                         onClicked: servicesView.openAddImageDeckDialog()
                     }
@@ -1354,8 +1354,8 @@ SplitView {
 
             FohDialog {
                 id: newBlankDeckDialog
-                title: "New Image Deck"
-                subtitle: "Create a new image deck in this service"
+                title: "New Media Deck"
+                subtitle: "Create a new media deck in this service"
                 iconName: "image-plus"
                 acceptText: "Create Deck"
                 rejectText: "Cancel"
@@ -1363,7 +1363,7 @@ SplitView {
                 width: 400
 
                 onOpened: {
-                    deckNameInput.text = "Images"
+                    deckNameInput.text = "Media"
                     Qt.callLater(function() {
                         deckNameInput.forceActiveFocus()
                         deckNameInput.selectAll()
@@ -2387,7 +2387,9 @@ SplitView {
 
                         MediaPickerDialog {
                             id: serviceDeckBgVideoDialog
-                            mediaType: "video"
+                            mediaType: "all"
+                            defaultTab: "video"
+                            title: "Select Background Media"
                             onFileSelected: function(filePath, fileUrl) {
                                 if (AppContext.slideDeckModel.deck) {
                                     AppContext.slideDeckModel.deck.globalBackgroundMedia = filePath

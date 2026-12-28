@@ -44,6 +44,7 @@ public:
 
     const QSet<QString>& uploadedFonts() const { return m_uploadedFonts; }
     const QSet<QString>& receiverBundledFonts() const { return m_receiverBundledFonts; }
+    bool receiverSupportsChunkAck() const { return m_receiverSupportsChunkAck; }
     void markFontUploaded(const QString& fontId) { m_uploadedFonts.insert(fontId); }
 
     /// Begin connecting to the Chromecast, launching appId, syncing clocks, and staying connected.
@@ -58,8 +59,10 @@ public:
     /// Fast-path: send a pre-serialized compact UTF-8 JSON payload (zero re-serialization across N devices).
     bool sendStageRawJson(const QByteArray& compactJsonUtf8);
 
-    /// Pending encrypted socket write buffer bytes (for large 4K media chunk backpressure).
-    qint64 bytesToWrite() const { return m_socket ? m_socket->bytesToWrite() : 0; }
+    /// Pending unencrypted + encrypted TLS socket write buffer bytes.
+    qint64 bytesToWrite() const {
+        return m_socket ? (m_socket->bytesToWrite() + m_socket->encryptedBytesToWrite()) : 0;
+    }
 
     /// Override reconnect backoff (useful for tests).
     void setReconnectEnabled(bool enabled) { m_reconnectEnabled = enabled; }
@@ -68,6 +71,7 @@ signals:
     void stateChanged(CastV2Client::State state, const QString& label, double rttMs, const QString& error);
     void readyForContent();
     void stageMessageReceived(const QJsonObject& payload);
+    void socketBytesWritten(qint64 bytes);
 
 private slots:
     void onEncrypted();
@@ -128,4 +132,5 @@ private:
 
     QSet<QString> m_uploadedFonts;
     QSet<QString> m_receiverBundledFonts;
+    bool m_receiverSupportsChunkAck = false;
 };

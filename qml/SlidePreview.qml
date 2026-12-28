@@ -2,6 +2,7 @@ import QtQuick
 import fohmedia
 import QtQuick.Controls
 import QtQuick.Window
+import QtMultimedia
 
 Rectangle {
     id: root
@@ -13,6 +14,8 @@ Rectangle {
     property string globalBackgroundMedia: ""
     property string foregroundMedia: ""
     property bool allowImageFallback: false
+    property bool playVideos: false
+    property int videoThumbRev: 0
     
     property bool renderBackground: true
     property bool renderText: true
@@ -51,12 +54,37 @@ Rectangle {
         return Math.min(maxDim, 2160);
     }
 
-    // True when no foreground slide image is needed or the active slide image has finished decoding.
-    readonly property bool foregroundImageReady:
-        !slideImageBox.visible ||
-        slideImageBox.targetSource === "" ||
-        (slideImageBox.activeImage.source.toString() === slideImageBox.targetSource &&
-         (slideImageBox.activeImage.status === Image.Ready || slideImageBox.activeImage.status === Image.Error))
+    function isVideoPath(path) {
+        if (!path) return false;
+        let lower = path.toString().toLowerCase();
+        return lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".mov") ||
+               lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm");
+    }
+
+    readonly property bool isForegroundVideo: root.foregroundMedia !== "" && root.isVideoPath(root.foregroundMedia)
+    readonly property string effectiveBackgroundPath: root.globalBackgroundMedia !== ""
+        ? root.globalBackgroundMedia
+        : ((layoutProps && layoutProps.backgroundUrl) ? layoutProps.backgroundUrl : "")
+    readonly property bool isBackgroundVideo: root.effectiveBackgroundPath !== "" && root.isVideoPath(root.effectiveBackgroundPath)
+
+    Connections {
+        target: AppContext.videoMediaModel
+        enabled: root.visible && !root.playVideos && (root.isForegroundVideo || root.isBackgroundVideo)
+        function onThumbnailReady() {
+            root.videoThumbRev++;
+        }
+    }
+
+    // True when no foreground slide media is needed or the active slide image/video has decoded its initial frame.
+    readonly property bool foregroundImageReady: {
+        if (!slideImageBox.visible) return true;
+        if (slideImageBox.useLiveVideoPlayer) {
+            return Boolean(slideVideoLoader.item && slideVideoLoader.item.videoReady);
+        }
+        return slideImageBox.targetSource === "" ||
+               (slideImageBox.activeImage.source.toString() === slideImageBox.targetSource &&
+                (slideImageBox.activeImage.status === Image.Ready || slideImageBox.activeImage.status === Image.Error));
+    }
 
     // Reactive revision counter so layoutSaved refreshes layoutProps WITHOUT breaking the layoutName binding
     readonly property var _emptyLayoutProps: ({})
@@ -173,27 +201,24 @@ Rectangle {
                 if (!root.visible || !root.renderBackground || !root.showBackground || root.isTransparentLayout) return "";
                 if (root.width <= 0 || root.height <= 0) return "";
                 
-                var url = "";
+                var rawPath = "";
                 if (root.globalBackgroundMedia !== "") {
-                    // Check if it's already a full URL or needs resolution
-                    if (root.globalBackgroundMedia.startsWith("qrc:/")) {
-                        url = root.globalBackgroundMedia;
-                    } else {
-                        url = AppContext.getImageProviderUrl(root.globalBackgroundMedia, true);
-                    }
+                    rawPath = root.globalBackgroundMedia;
                 } else if (layoutProps && layoutProps.backgroundUrl) {
-                    url = AppContext.getImageProviderUrl(layoutProps.backgroundUrl, true);
+                    rawPath = layoutProps.backgroundUrl;
                 }
-                
-                if (url !== "") {
-                    var lower = url.toString().toLowerCase();
-                    if (lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm")) {
-                        return ""; // Do not try to load videos as images
-                    }
-                    return url.toString();
+                if (rawPath === "") return "";
+
+                if (root.isVideoPath(rawPath)) {
+                    if (root.playVideos) return ""; // Live background video handled by LiveOutputWindow video layer
+                    void root.videoThumbRev;
+                    var bgThumb = AppContext.videoMediaModel ? AppContext.videoMediaModel.thumbnailPathForFile(rawPath) : "";
+                    return bgThumb !== "" ? AppContext.getImageProviderUrl(bgThumb, true).toString() : "";
                 }
-                
-                return "";
+                if (rawPath.startsWith("qrc:/")) {
+                    return rawPath;
+                }
+                return AppContext.getImageProviderUrl(rawPath, true).toString();
             }
             fillMode: Image.PreserveAspectCrop
             sourceSize: Qt.size(
@@ -226,8 +251,15 @@ Rectangle {
                 if (fitMode === "stretch") return Image.Stretch;
                 return Image.PreserveAspectFit;
             }
+            readonly property bool useLiveVideoPlayer: root.playVideos && root.isForegroundVideo
             readonly property string targetSource: {
                 if (!root.visible || !slideImageBox.visible || root.width <= 0 || root.height <= 0) return "";
+                if (slideImageBox.useLiveVideoPlayer) return "";
+                if (root.isForegroundVideo) {
+                    void root.videoThumbRev;
+                    let thumb = AppContext.videoMediaModel ? AppContext.videoMediaModel.thumbnailPathForFile(root.foregroundMedia) : "";
+                    return thumb !== "" ? AppContext.getImageProviderUrl(thumb, slideImageBox.fitMode === "fill").toString() : "";
+                }
                 if (root.foregroundMedia.startsWith("qrc:/")) {
                     return root.foregroundMedia;
                 }
@@ -323,14 +355,97 @@ Rectangle {
                 }
             }
 
+            // Live Foreground Video Player (muted, plays 1 time from 0:00, freezes on final frame)
+            Loader {
+                id: slideVideoLoader
+                anchors.fill: parent
+                z: 2
+                active: slideImageBox.useLiveVideoPlayer && root.visible && slideImageBox.visible
+                sourceComponent: Component {
+                    Item {
+                        id: fgVideoContainer
+                        anchors.fill: parent
+                        property bool videoReady: false
+                        visible: slideImageBox.cornerRadius === 0
+                        layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0
+                        layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
+                        layer.smooth: true
+
+                        VideoOutput {
+                            id: fgVideoOut
+                            anchors.fill: parent
+                            fillMode: slideImageBox.fitMode === "fill"
+                                      ? VideoOutput.PreserveAspectCrop
+                                      : (slideImageBox.fitMode === "stretch"
+                                         ? VideoOutput.Stretch
+                                         : VideoOutput.PreserveAspectFit)
+                            endOfStreamPolicy: VideoOutput.KeepLastFrame
+                        }
+
+                        Connections {
+                            target: fgVideoOut.videoSink
+                            enabled: !fgVideoContainer.videoReady
+                            function onVideoFrameChanged() {
+                                fgVideoContainer.videoReady = true;
+                            }
+                        }
+
+                        MediaPlayer {
+                            id: fgVideoPlayer
+                            source: slideVideoLoader.active ? AppContext.getLocalFileUrl(root.foregroundMedia) : ""
+                            audioOutput: null
+                            loops: 1
+                            videoOutput: fgVideoOut
+
+                            onSourceChanged: {
+                                fgVideoContainer.videoReady = false;
+                                if (source.toString() !== "") {
+                                    fgVideoPlayer.position = 0;
+                                    fgVideoPlayer.play();
+                                } else {
+                                    fgVideoPlayer.stop();
+                                    fgVideoOut.clearOutput();
+                                }
+                            }
+
+                            onMediaStatusChanged: {
+                                if (mediaStatus === MediaPlayer.LoadedMedia ||
+                                    mediaStatus === MediaPlayer.BufferedMedia ||
+                                    mediaStatus === MediaPlayer.EndOfMedia ||
+                                    mediaStatus === MediaPlayer.InvalidMedia) {
+                                    fgVideoContainer.videoReady = true;
+                                }
+                            }
+
+                            onErrorOccurred: {
+                                fgVideoContainer.videoReady = true;
+                            }
+
+                            Component.onCompleted: {
+                                if (source.toString() !== "") {
+                                    fgVideoPlayer.play();
+                                }
+                            }
+
+                            Component.onDestruction: {
+                                fgVideoPlayer.stop();
+                                fgVideoOut.clearOutput();
+                            }
+                        }
+                    }
+                }
+            }
+
             Loader {
                 anchors.fill: parent
+                z: 3
                 active: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0
                 sourceComponent: roundedClipComponent
             }
 
             Rectangle {
                 anchors.fill: parent
+                z: 4
                 color: "transparent"
                 radius: slideImageBox.cornerRadius
                 border.width: slideImageBox.borderWidth
@@ -340,7 +455,7 @@ Rectangle {
             }
         }
 
-        // Thumbnail fallback for ServicesView slide cards when assigned layout lacks a Slide Image box
+        // Thumbnail fallback for ServicesView slide cards when assigned layout lacks a Slide Media box
         Image {
             id: fallbackSlideImage
             anchors.fill: parent
@@ -348,6 +463,11 @@ Rectangle {
             visible: root.allowImageFallback && root.foregroundMedia !== "" && root.renderText && !root.clearForeground && (!layoutProps || layoutProps.hasSlideImage !== true)
             source: {
                 if (!root.visible || !visible || root.width <= 0 || root.height <= 0) return "";
+                if (root.isForegroundVideo) {
+                    void root.videoThumbRev;
+                    let thumb = AppContext.videoMediaModel ? AppContext.videoMediaModel.thumbnailPathForFile(root.foregroundMedia) : "";
+                    return thumb !== "" ? AppContext.getImageProviderUrl(thumb).toString() : "";
+                }
                 if (root.foregroundMedia.startsWith("qrc:/")) {
                     return root.foregroundMedia;
                 }
@@ -604,11 +724,13 @@ Rectangle {
         id: roundedClipComponent
         ShaderEffect {
             anchors.fill: parent
-            property variant source: slideImageBox.activeImage
+            property variant source: slideImageBox.useLiveVideoPlayer ? slideVideoLoader.item : slideImageBox.activeImage
             property vector2d itemSize: Qt.vector2d(Math.max(1, slideImageBox.width), Math.max(1, slideImageBox.height))
             property real cornerRadius: slideImageBox.cornerRadius
             fragmentShader: "qrc:/fohmedia/shaders/rounded_clip.frag.qsb"
-            visible: slideImageBox.activeImage.status === Image.Ready
+            visible: slideImageBox.useLiveVideoPlayer
+                     ? Boolean(slideVideoLoader.item && slideVideoLoader.item.videoReady)
+                     : (slideImageBox.activeImage.status === Image.Ready)
         }
     }
 

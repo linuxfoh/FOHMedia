@@ -110,6 +110,7 @@ void CastV2Client::connectToDevice() {
 
     connect(m_socket, &QSslSocket::encrypted, this, &CastV2Client::onEncrypted);
     connect(m_socket, &QIODevice::readyRead, this, &CastV2Client::onReadyRead);
+    connect(m_socket, &QIODevice::bytesWritten, this, &CastV2Client::socketBytesWritten);
     connect(m_socket, &QAbstractSocket::disconnected, this, &CastV2Client::onDisconnected);
     connect(m_socket, &QAbstractSocket::errorOccurred, this, &CastV2Client::onSocketError);
     connect(m_socket, QOverload<const QList<QSslError>&>::of(&QSslSocket::sslErrors),
@@ -151,6 +152,7 @@ void CastV2Client::disconnectFromDevice(bool sendStopToReceiver) {
     m_transportIdUtf8.clear();
     m_sessionId.clear();
     m_uploadedFonts.clear();
+    m_receiverSupportsChunkAck = false;
     m_lastRttMs = -1.0;
     setState(State::Disconnected);
 }
@@ -333,6 +335,7 @@ void CastV2Client::handleReceiverStatus(const QJsonObject& obj) {
         if (foundTransportId != m_transportId) {
             if (foundSessionId != m_sessionId) {
                 m_uploadedFonts.clear();
+                m_receiverSupportsChunkAck = false;
             }
             m_transportId = foundTransportId;
             m_transportIdUtf8 = foundTransportId.toUtf8();
@@ -440,6 +443,7 @@ void CastV2Client::handleStageMessage(const QJsonObject& obj) {
     const QString type = obj.value(QStringLiteral("type")).toString();
 
     if (type == QLatin1String("hello")) {
+        m_receiverSupportsChunkAck = obj.value(QStringLiteral("supportsChunkAck")).toBool(false);
         const QJsonArray bundled = obj.value(QStringLiteral("bundledFonts")).toArray();
         if (!bundled.isEmpty()) {
             m_receiverBundledFonts.clear();

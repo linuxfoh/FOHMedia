@@ -47,12 +47,14 @@ public:
     Q_INVOKABLE void renameFile(int index, const QString& newName);
     Q_INVOKABLE void deleteFile(int index);
     Q_INVOKABLE QSize getImageDimensions(const QString& filePath) const;
+    Q_INVOKABLE QString thumbnailPathForFile(const QString& filePath);
     Q_INVOKABLE void requestThumbnail(const QString& filePath);
     Q_INVOKABLE void cancelPendingThumbnails();
 
 signals:
     void mediaTypeFilterChanged();
     void isImportingChanged();
+    void thumbnailReady(const QString& filePath);
 
 private:
     struct VideoThumbInfo {

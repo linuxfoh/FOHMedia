@@ -258,6 +258,7 @@ private:
     void updateCursorWatchTimerState();
     void syncChromecastImageConfig();
     void updateChromecastOutputs(bool forceLayoutRefresh = false);
+    void refreshChromecastPrefetch();
     QJsonObject buildChromecastStateJson() const;
     QString resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const;
     SlideLayout loadSlideLayout(const QString& layoutName) const;

@@ -306,7 +306,7 @@ Item {
                     }
                     FohIconButton {
                         iconName: "image-plus"
-                        tooltipText: "New Image Deck"
+                        tooltipText: "New Media Deck"
                         onClicked: newImageDeckDialog.open()
                     }
                     FohIconButton {
@@ -328,7 +328,7 @@ Item {
                         model: [
                             { key: "all", label: "All" },
                             { key: "lyrics", label: "Lyrics" },
-                            { key: "images", label: "Images" }
+                            { key: "images", label: "Media" }
                         ]
                         delegate: AbstractButton {
                             id: filterChip
@@ -527,7 +527,7 @@ Item {
                             Label {
                                 id: imgBadgeLbl
                                 anchors.centerIn: parent
-                                text: "IMG"
+                                text: "MEDIA"
                                 font.pixelSize: 9
                                 font.bold: true
                                 color: "#86efac"
@@ -612,7 +612,7 @@ Item {
                                 border.width: 1
                             }
                             contentItem: Label {
-                                text: "Images (" + AppContext.lyricsModel.imageSlideCount + ")"
+                                text: "Media (" + AppContext.lyricsModel.imageSlideCount + ")"
                                 font.pixelSize: 12
                                 font.bold: imagesModeTab.isActive
                                 color: imagesModeTab.isActive ? "#86efac" : "#b4b4c0"
@@ -950,19 +950,19 @@ Item {
                                 visible: imageSlidesList.count === 0
                                 spacing: 10
                                 Label {
-                                    text: "🖼️"
+                                    text: "🎬"
                                     font.pixelSize: 36
                                     Layout.alignment: Qt.AlignHCenter
                                 }
                                 Label {
-                                    text: "Drop images here to add slides"
+                                    text: "Drop images or videos here to add media slides"
                                     color: "#c4c4d0"
                                     font.pixelSize: 13
                                     font.bold: true
                                     Layout.alignment: Qt.AlignHCenter
                                 }
                                 Label {
-                                    text: "PNG, JPG, WEBP, BMP — or use + Files / + Media above"
+                                    text: "PNG, JPG, WEBP, BMP, MP4, MOV, WEBM — or use + Files / + Media above"
                                     color: "#71717a"
                                     font.pixelSize: 11
                                     Layout.alignment: Qt.AlignHCenter
@@ -998,8 +998,9 @@ Item {
                                         anchors.margins: 8
                                         spacing: 10
 
-                                        // Thumbnail with slide index badge
+                                        // Thumbnail with slide index badge & optional video badge
                                         Rectangle {
+                                            id: slideCardThumbBox
                                             Layout.preferredWidth: 112
                                             Layout.preferredHeight: 63
                                             Layout.alignment: Qt.AlignTop
@@ -1008,6 +1009,13 @@ Item {
                                             border.color: "#363640"
                                             border.width: 1
                                             clip: true
+                                            property int thumbRev: 0
+
+                                            Connections {
+                                                target: AppContext.videoMediaModel
+                                                enabled: Boolean(model.isVideo)
+                                                function onThumbnailReady() { slideCardThumbBox.thumbRev++ }
+                                            }
 
                                             Image {
                                                 anchors.fill: parent
@@ -1015,7 +1023,35 @@ Item {
                                                 fillMode: Image.PreserveAspectFit
                                                 asynchronous: true
                                                 sourceSize: Qt.size(224, 126)
-                                                source: model.foregroundImage ? AppContext.getImageProviderUrl(model.foregroundImage) : ""
+                                                source: {
+                                                    if (!model.foregroundImage) return ""
+                                                    if (model.isVideo) {
+                                                        void slideCardThumbBox.thumbRev
+                                                        let t = AppContext.videoMediaModel ? AppContext.videoMediaModel.thumbnailPathForFile(model.foregroundImage) : ""
+                                                        return t !== "" ? AppContext.getImageProviderUrl(t) : ""
+                                                    }
+                                                    return AppContext.getImageProviderUrl(model.foregroundImage)
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                visible: Boolean(model.isVideo)
+                                                anchors.right: parent.right
+                                                anchors.bottom: parent.bottom
+                                                anchors.margins: 3
+                                                radius: 3
+                                                color: "#cc121218"
+                                                border.color: "#383846"
+                                                border.width: 1
+                                                implicitWidth: 20
+                                                implicitHeight: 16
+                                                Image {
+                                                    anchors.centerIn: parent
+                                                    source: "qrc:/fohmedia/icons/video.svg"
+                                                    sourceSize: Qt.size(11, 11)
+                                                    width: 11; height: 11
+                                                    opacity: 0.9
+                                                }
                                             }
 
                                             Rectangle {
@@ -1047,7 +1083,7 @@ Item {
                                                 spacing: 2
 
                                                 Label {
-                                                    text: model.fileName || "Image Slide"
+                                                    text: model.fileName || "Media Slide"
                                                     color: "#d8d8e2"
                                                     font.pixelSize: 11
                                                     font.bold: true
@@ -1089,7 +1125,7 @@ Item {
                                                         root.replaceSlideIndex = index
                                                         slideMediaPickerDialog.open()
                                                     }
-                                                    FohToolTip { visible: parent.hovered; text: "Replace Image" }
+                                                    FohToolTip { visible: parent.hovered; text: "Replace Media" }
                                                 }
                                                 ToolButton {
                                                     text: "\u00D7"
@@ -1517,7 +1553,9 @@ Item {
 
                             MediaPickerDialog {
                                 id: bgVideoDialog
-                                mediaType: "video"
+                                mediaType: "all"
+                                defaultTab: "video"
+                                title: "Select Background Media"
                                 onFileSelected: function(filePath, fileUrl) {
                                     if (AppContext.lyricsModel.currentDeck) {
                                         AppContext.lyricsModel.currentDeck.globalBackgroundMedia = filePath
@@ -2552,16 +2590,20 @@ Item {
 
     FileDialog {
         id: addImageFilesDialog
-        title: "Add Image Slides"
-        nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"]
+        title: "Add Media Slides"
+        nameFilters: [
+            "Media Files (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.m4v *.mov *.webm *.avi *.mkv)",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)",
+            "Videos (*.mp4 *.m4v *.mov *.webm *.avi *.mkv)"
+        ]
         fileMode: FileDialog.OpenFiles
         onAccepted: AppContext.lyricsModel.addImageSlidesFromUrls(selectedFiles)
     }
 
     MediaPickerDialog {
         id: slideMediaPickerDialog
-        mediaType: "image"
-        title: root.replaceSlideIndex >= 0 ? "Replace Image Slide" : "Add Image Slide from Library"
+        mediaType: "all"
+        title: root.replaceSlideIndex >= 0 ? "Replace Media Slide" : "Add Media Slide from Library"
         onFileSelected: function(filePath, fileUrl) {
             if (root.replaceSlideIndex >= 0) {
                 AppContext.lyricsModel.replaceImageSlide(root.replaceSlideIndex, filePath)
@@ -2575,8 +2617,8 @@ Item {
 
     FohDialog {
         id: newImageDeckDialog
-        title: "New Image Deck"
-        subtitle: "Create a new image slide deck in your library"
+        title: "New Media Deck"
+        subtitle: "Create a new media slide deck in your library"
         iconName: "image-plus"
         acceptText: "Create Deck"
         rejectText: "Cancel"
@@ -2597,13 +2639,13 @@ Item {
             FohTextField {
                 id: newImageDeckNameField
                 Layout.fillWidth: true
-                placeholderText: "e.g., Announcements, Sermon Graphics"
+                placeholderText: "e.g., Announcements, Sermon Media"
                 onAccepted: if (newImageDeckDialog.acceptEnabled) newImageDeckDialog.accept()
             }
         }
 
         onOpened: {
-            newImageDeckNameField.text = "Images"
+            newImageDeckNameField.text = "Media"
             Qt.callLater(function() {
                 newImageDeckNameField.forceActiveFocus()
                 newImageDeckNameField.selectAll()

@@ -74,8 +74,6 @@ void SettingsManager::applyDefaults() {
     m_chromecastAppId = QStringLiteral("059248BC");
     m_chromecastStopOnEnd = true;
     m_chromecastMaxImageDim = 3840;
-    m_chromecastImageQuality = 95;
-    m_chromecastLosslessImages = false;
     m_webDisplayPort = 8090;
     m_controlServerEnabled = true;
     m_controlServerPort = 8091;
@@ -157,12 +155,6 @@ void SettingsManager::loadSettings() {
         }
         if (root.contains("chromecastMaxImageDim")) {
             setChromecastMaxImageDim(root["chromecastMaxImageDim"].toInt(3840));
-        }
-        if (root.contains("chromecastImageQuality")) {
-            setChromecastImageQuality(root["chromecastImageQuality"].toInt(95));
-        }
-        if (root.contains("chromecastLosslessImages")) {
-            setChromecastLosslessImages(root["chromecastLosslessImages"].toBool(false));
         }
         if (root.contains("webDisplayPort")) {
             setWebDisplayPort(root["webDisplayPort"].toInt(8090));
@@ -308,8 +300,6 @@ void SettingsManager::saveSettings() {
     root["chromecastAppId"] = m_chromecastAppId;
     root["chromecastStopOnEnd"] = m_chromecastStopOnEnd;
     root["chromecastMaxImageDim"] = m_chromecastMaxImageDim;
-    root["chromecastImageQuality"] = m_chromecastImageQuality;
-    root["chromecastLosslessImages"] = m_chromecastLosslessImages;
     root["webDisplayPort"] = m_webDisplayPort;
     root["controlServerEnabled"] = m_controlServerEnabled;
     root["controlServerPort"] = m_controlServerPort;
@@ -504,23 +494,6 @@ void SettingsManager::setChromecastMaxImageDim(int maxDim) {
     if (m_chromecastMaxImageDim != clamped) {
         m_chromecastMaxImageDim = clamped;
         emit chromecastMaxImageDimChanged();
-        scheduleSave();
-    }
-}
-
-void SettingsManager::setChromecastImageQuality(int quality) {
-    const int clamped = qBound(50, quality, 100);
-    if (m_chromecastImageQuality != clamped) {
-        m_chromecastImageQuality = clamped;
-        emit chromecastImageQualityChanged();
-        scheduleSave();
-    }
-}
-
-void SettingsManager::setChromecastLosslessImages(bool lossless) {
-    if (m_chromecastLosslessImages != lossless) {
-        m_chromecastLosslessImages = lossless;
-        emit chromecastLosslessImagesChanged();
         scheduleSave();
     }
 }

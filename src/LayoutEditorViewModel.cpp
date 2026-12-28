@@ -1,6 +1,7 @@
 #include "../inc/LayoutEditorViewModel.h"
 #include "../inc/Library.h"
 #include "../inc/ShowSerializer.h"
+#include "../inc/StageProtocol.h"
 
 #include <QDebug>
 #include <QDir>
@@ -660,6 +661,9 @@ void LayoutEditorViewModel::setBackgroundImage(const QString& image) {
     if (m_activeLayout.backgroundImage != image) {
         pushUndoState();
         m_activeLayout.backgroundImage = image;
+        if (!image.isEmpty()) {
+            StageProtocol::prewarmCastMediaCacheAsync(image, 3840, true);
+        }
         scheduleSave();
         emit activeLayoutChanged();
     }
@@ -1287,7 +1291,7 @@ const bool* LayoutEditorViewModel::lockedPtrForId(const QString& id) const {
 QString LayoutEditorViewModel::displayNameForId(const QString& id) const {
     if (id == QLatin1String("mainText")) return QStringLiteral("Main Text");
     if (id == QLatin1String("nextText")) return QStringLiteral("Next Text");
-    if (id == QLatin1String("slideImage")) return QStringLiteral("Slide Image");
+    if (id == QLatin1String("slideImage")) return QStringLiteral("Slide Media");
     if (id.startsWith(QLatin1String("timer_"))) return QStringLiteral("Timer");
     const QString kind = id.section(QLatin1Char('_'), 0, 0);
     if (kind == QLatin1String("SlideCount")) return QStringLiteral("Slide Count");
@@ -1344,7 +1348,7 @@ QVariantList LayoutEditorViewModel::layers() const {
     rows.reserve(layerCount());
 
     if (m_activeLayout.hasSlideImage) {
-        rows.append({QStringLiteral("slideImage"), QStringLiteral("Slide Image"), QStringLiteral("slideImage"), QStringLiteral("#22c55e"), m_activeLayout.slideImageZOrder, m_activeLayout.slideImageLocked});
+        rows.append({QStringLiteral("slideImage"), QStringLiteral("Slide Media"), QStringLiteral("slideImage"), QStringLiteral("#22c55e"), m_activeLayout.slideImageZOrder, m_activeLayout.slideImageLocked});
     }
     if (m_activeLayout.hasMainText) {
         rows.append({QStringLiteral("mainText"), QStringLiteral("Main Text"), QStringLiteral("mainText"), QStringLiteral("#ff8c00"), m_activeLayout.mainTextZOrder, m_activeLayout.mainTextLocked});

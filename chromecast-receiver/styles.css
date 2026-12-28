@@ -46,10 +46,40 @@ html, body {
 }
 
 .layout-bg-image,
-.stage-slide-image img {
+.layout-bg-video,
+.stage-slide-image img,
+.stage-slide-image video {
   display: block;
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
+}
+
+.stage-widgets-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/*
+ * Keeps a minimal painted TileDrawQuad above <video> at all times (even on textless intro slides)
+ * so Android TV / Google TV Chromium stays locked in OverlayStrategyUnderlay (z = -1, RGBA_8888)
+ * from Frame 0 and never blanks the 4K video plane flipping between SingleOnTop and Underlay.
+ */
+.stage-underlay-lock {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  overflow: hidden;
+  z-index: 9998;
+  pointer-events: none;
+  font-size: 4px;
+  line-height: 4px;
+  color: rgba(2, 2, 2, 0.016);
+  background-color: rgba(0, 0, 0, 0.012);
+  will-change: transform;
 }
 
 .stage-widget {

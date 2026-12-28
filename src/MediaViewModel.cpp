@@ -1,6 +1,7 @@
 #include "../inc/MediaViewModel.h"
 #include "../inc/Library.h"
 #include "../inc/MediaImageProvider.h"
+#include "../inc/StageProtocol.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -179,6 +180,9 @@ void MediaViewModel::importFiles(const QList<QUrl>& urls) {
                 const QString destPath = Library::uniqueDestPath(m_destDir, srcInfo.fileName());
                 if (QFile::copy(srcInfo.absoluteFilePath(), destPath)) {
                     changed = true;
+                    if (StageProtocol::isVideoFilePath(destPath)) {
+                        StageProtocol::prewarmCastMediaCacheAsync(destPath, 3840, false);
+                    }
                 }
             }
 
@@ -253,6 +257,24 @@ QSize MediaViewModel::getImageDimensions(const QString& filePath) const {
     if (!raw.isValid()) return QSize();
     const bool rot90 = (reader.transformation() & QImageIOHandler::TransformationRotate90) != 0;
     return rot90 ? raw.transposed() : raw;
+}
+
+QString MediaViewModel::thumbnailPathForFile(const QString& filePath) {
+    if (filePath.isEmpty()) return QString();
+    QString resolved = filePath;
+    if (resolved.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
+        resolved = QUrl(resolved).toLocalFile();
+    } else if (!QFileInfo(resolved).isAbsolute()) {
+        resolved = QDir(Library::mediaDir()).filePath(resolved);
+    }
+    const QString absPath = QFileInfo(resolved).absoluteFilePath();
+    auto it = m_thumbCache.constFind(absPath);
+    if (it != m_thumbCache.constEnd()) {
+        return it->thumbPath;
+    }
+    requestThumbnail(absPath);
+    it = m_thumbCache.constFind(absPath);
+    return (it != m_thumbCache.constEnd()) ? it->thumbPath : QString();
 }
 
 int MediaViewModel::findRowByPath(const QString& filePath) const {
@@ -451,6 +473,7 @@ void MediaViewModel::finishCurrentThumbnailJob(const QImage& frameImg, qint64 du
                 const QModelIndex idx = index(row, 0);
                 emit dataChanged(idx, idx, {ThumbnailPathRole, DurationMsRole});
             }
+            emit thumbnailReady(path);
         } else {
             m_failedThumbPaths.insert(path);
         }
@@ -463,8 +486,8 @@ void MediaViewModel::finishCurrentThumbnailJob(const QImage& frameImg, qint64 du
 
 bool MediaViewModel::isVideo(const QFileInfo& fileInfo) const {
     const QString ext = fileInfo.suffix().toLower();
-    return ext == QLatin1String("mp4") || ext == QLatin1String("mov") || ext == QLatin1String("avi") ||
-           ext == QLatin1String("mkv") || ext == QLatin1String("webm");
+    return ext == QLatin1String("mp4") || ext == QLatin1String("m4v") || ext == QLatin1String("mov") ||
+           ext == QLatin1String("avi") || ext == QLatin1String("mkv") || ext == QLatin1String("webm");
 }
 
 bool MediaViewModel::isImage(const QFileInfo& fileInfo) const {
