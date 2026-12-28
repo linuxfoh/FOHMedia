@@ -35,6 +35,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#if defined(Q_OS_LINUX)
+#include <unistd.h>
+#endif
 
 namespace StageProtocol {
 
@@ -346,19 +349,59 @@ QString buildCastCacheMp4Path(const QFileInfo& fi, int maxDim, const char* tag) 
 }
 
 QString findFfmpegExecutable() {
-    QString exe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
-    if (!exe.isEmpty()) return exe;
-#ifdef Q_OS_MACOS
-    static const char* kCandidates[] = {"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"};
-    for (const char* cand : kCandidates) {
-        const QFileInfo fi(QString::fromLatin1(cand));
-        if (fi.exists() && fi.isExecutable()) {
-            return fi.absoluteFilePath();
-        }
-    }
+    auto probeOnce = []() -> QString {
+        QString exe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        if (!exe.isEmpty()) return exe;
+#if defined(Q_OS_MACOS)
+        static const char* kCandidates[] = {"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"};
+#elif defined(Q_OS_LINUX)
+        static const char* kCandidates[] = {"/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/snap/bin/ffmpeg"};
+#else
+        static const char* kCandidates[] = {};
 #endif
-    return {};
+        for (const char* cand : kCandidates) {
+            const QFileInfo fi(QString::fromLatin1(cand));
+            if (fi.exists() && fi.isExecutable()) {
+                return fi.absoluteFilePath();
+            }
+        }
+        return {};
+    };
+    static const QString s_cachedExe = probeOnce();
+    return s_cachedExe.isEmpty() ? probeOnce() : s_cachedExe;
 }
+
+#if defined(Q_OS_LINUX)
+bool isLinuxHwVideoEnabled() {
+    const QByteArray env = qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES").trimmed();
+    return env != ",";
+}
+
+QString findLinuxVaapiRenderNode() {
+    if (!isLinuxHwVideoEnabled()) {
+        return {};
+    }
+    static const QString s_node = []() -> QString {
+        for (int idx = 128; idx < 136; ++idx) {
+            const QString candidate = QStringLiteral("/dev/dri/renderD%1").arg(idx);
+            const QByteArray pathBytes = candidate.toLocal8Bit();
+            if (::access(pathBytes.constData(), R_OK | W_OK) == 0) {
+                return candidate;
+            }
+        }
+        return {};
+    }();
+    return s_node;
+}
+
+bool hasLinuxNvidiaDevice() {
+    if (!isLinuxHwVideoEnabled()) {
+        return false;
+    }
+    static const bool s_hasNvidia = (::access("/dev/nvidia0", R_OK | W_OK) == 0);
+    return s_hasNvidia;
+}
+#endif
 
 double probeVideoDurationSeconds(const QString& ffmpegPath, const QString& videoPath) {
     if (!ffmpegPath.isEmpty()) {
@@ -415,13 +458,13 @@ bool commitTempCacheFile(const QString& tmpPath, const QString& finalPath) {
     return QFileInfo::exists(finalPath) && QFileInfo(finalPath).size() > 256;
 }
 
-bool isMp4WithinCastHardwareLevel(const QString& mp4Path) {
+bool isMp4WithinCastHardwareLevel(const QString& mp4Path, int maxLevelIdc = 52) {
     QFile f(mp4Path);
     if (!f.open(QIODevice::ReadOnly)) return false;
     auto checkBuf = [](const QByteArray& buf) -> int {
         const qsizetype idx = buf.indexOf(QByteArrayLiteral("avcC"));
         if (idx >= 4 && idx + 8 <= buf.size()) {
-            return static_cast<unsigned char>(buf.at(idx + 7));
+            return static_cast<int>(static_cast<unsigned char>(buf.at(idx + 7)));
         }
         return -1;
     };
@@ -431,7 +474,116 @@ bool isMp4WithinCastHardwareLevel(const QString& mp4Path) {
         f.seek(std::max<qint64>(0, f.size() - 64 * 1024));
         level = checkBuf(f.read(64 * 1024));
     }
-    return level <= 0 || level <= 52;
+    return level <= 0 || level <= maxLevelIdc;
+}
+
+/// Convert an even-dimension QImage once into contiguous BT.709 limited-range NV12 planes (Y followed by UV).
+/// Feeding Format_NV12 (4:2:0) instead of Format_RGBA8888 (4:4:4) enables hardware VA-API / NVENC / VideoToolbox
+/// encoding across Linux, macOS, and Windows while cutting per-frame memory bandwidth by 62.5%.
+QByteArray convertImageToBt709Nv12(const QImage& srcImg) {
+    const int w = srcImg.width() & ~1;
+    const int h = srcImg.height() & ~1;
+    if (w <= 0 || h <= 0) return {};
+
+    const QImage rgbx = (srcImg.format() == QImage::Format_RGBX8888 ||
+                         srcImg.format() == QImage::Format_RGBA8888)
+        ? srcImg
+        : srcImg.convertToFormat(QImage::Format_RGBX8888);
+
+    const qsizetype yBytes = static_cast<qsizetype>(w) * static_cast<qsizetype>(h);
+    const qsizetype uvBytes = yBytes / 2;
+    QByteArray nv12;
+    nv12.resize(yBytes + uvBytes);
+
+    auto* yBase = reinterpret_cast<uint8_t*>(nv12.data());
+    auto* uvBase = yBase + yBytes;
+
+    for (int y = 0; y < h; y += 2) {
+        const uint8_t* srcRow0 = rgbx.constScanLine(y);
+        const uint8_t* srcRow1 = rgbx.constScanLine(y + 1);
+        uint8_t* dstY0 = yBase + static_cast<qsizetype>(y) * w;
+        uint8_t* dstY1 = dstY0 + w;
+        uint8_t* dstUV = uvBase + static_cast<qsizetype>(y / 2) * w;
+
+        for (int x = 0; x < w; x += 2) {
+            const int o0 = x * 4;
+            const int o1 = o0 + 4;
+
+            const int r00 = srcRow0[o0],     g00 = srcRow0[o0 + 1], b00 = srcRow0[o0 + 2];
+            const int r01 = srcRow0[o1],     g01 = srcRow0[o1 + 1], b01 = srcRow0[o1 + 2];
+            const int r10 = srcRow1[o0],     g10 = srcRow1[o0 + 1], b10 = srcRow1[o0 + 2];
+            const int r11 = srcRow1[o1],     g11 = srcRow1[o1 + 1], b11 = srcRow1[o1 + 2];
+
+            // BT.709 studio range: Y in [16, 235], Cb/Cr in [16, 240]
+            dstY0[x]     = static_cast<uint8_t>(((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16);
+            dstY0[x + 1] = static_cast<uint8_t>(((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16);
+            dstY1[x]     = static_cast<uint8_t>(((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16);
+            dstY1[x + 1] = static_cast<uint8_t>(((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16);
+
+            const int rAvg = (r00 + r01 + r10 + r11 + 2) >> 2;
+            const int gAvg = (g00 + g01 + g10 + g11 + 2) >> 2;
+            const int bAvg = (b00 + b01 + b10 + b11 + 2) >> 2;
+
+            dstUV[x]     = static_cast<uint8_t>(((-26 * rAvg -  87 * gAvg + 113 * bAvg + 128) >> 8) + 128);
+            dstUV[x + 1] = static_cast<uint8_t>(((113 * rAvg - 102 * gAvg -  11 * bAvg + 128) >> 8) + 128);
+        }
+    }
+    return nv12;
+}
+
+QVideoFrame buildVideoFrameFromNv12(const QSize& frameSize,
+                                    const QByteArray& nv12Bytes,
+                                    double fps,
+                                    qint64 startUs,
+                                    qint64 endUs) {
+    const int w = frameSize.width();
+    const int h = frameSize.height();
+    QVideoFrameFormat fmt(frameSize, QVideoFrameFormat::Format_NV12);
+    fmt.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
+    fmt.setColorRange(QVideoFrameFormat::ColorRange_Video);
+    if (fps > 0.0) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        fmt.setStreamFrameRate(fps);
+#else
+        fmt.setFrameRate(fps);
+#endif
+    }
+    QVideoFrame frame(fmt);
+    if (frame.map(QVideoFrame::WriteOnly)) {
+        const auto* srcY = reinterpret_cast<const uint8_t*>(nv12Bytes.constData());
+        const qsizetype yPlaneBytes = static_cast<qsizetype>(w) * static_cast<qsizetype>(h);
+        const auto* srcUV = srcY + yPlaneBytes;
+
+        uchar* dstY = frame.bits(0);
+        const int dstStrideY = frame.bytesPerLine(0);
+        const size_t rowBytes = static_cast<size_t>(w);
+        if (dstStrideY == w) {
+            std::memcpy(dstY, srcY, static_cast<size_t>(yPlaneBytes));
+        } else {
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(dstY + static_cast<qsizetype>(y) * dstStrideY,
+                            srcY + static_cast<qsizetype>(y) * w,
+                            rowBytes);
+            }
+        }
+
+        uchar* dstUV = frame.bits(1);
+        const int dstStrideUV = frame.bytesPerLine(1);
+        const int uvRows = h / 2;
+        if (dstStrideUV == w) {
+            std::memcpy(dstUV, srcUV, static_cast<size_t>(yPlaneBytes / 2));
+        } else {
+            for (int y = 0; y < uvRows; ++y) {
+                std::memcpy(dstUV + static_cast<qsizetype>(y) * dstStrideUV,
+                            srcUV + static_cast<qsizetype>(y) * w,
+                            rowBytes);
+            }
+        }
+        frame.unmap();
+    }
+    frame.setStartTime(startUs);
+    frame.setEndTime(endUs);
+    return frame;
 }
 
 QSize maxEnvelopeForCastDim(int maxDim) {
@@ -479,38 +631,16 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
     if (prepared.width() != evenW || prepared.height() != evenH) {
         prepared = prepared.scaled(evenW, evenH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
-    if (prepared.format() != QImage::Format_RGBA8888) {
-        prepared = prepared.convertToFormat(QImage::Format_RGBA8888);
-    }
+    const QSize targetEvenSize(evenW, evenH);
+    const QByteArray nv12Bytes = convertImageToBt709Nv12(prepared);
+    if (nv12Bytes.isEmpty()) return false;
 
     const QString tmpPath = finalCachePath + QLatin1Char('.') +
                             QUuid::createUuid().toString(QUuid::Id128).left(12) +
                             QStringLiteral(".tmp.mp4");
 
-    auto makeVideoFrame = [&prepared](int frameIndex, qint64 frameDurUs) -> QVideoFrame {
-        QVideoFrameFormat fmt(prepared.size(), QVideoFrameFormat::Format_RGBA8888);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-        fmt.setStreamFrameRate(15.0);
-#else
-        fmt.setFrameRate(15.0);
-#endif
-        QVideoFrame frame(fmt);
-        if (frame.map(QVideoFrame::WriteOnly)) {
-            uchar* dst = frame.bits(0);
-            const int dstStride = frame.bytesPerLine(0);
-            const size_t rowBytes = static_cast<size_t>(prepared.width()) * 4;
-            for (int y = 0; y < prepared.height(); ++y) {
-                std::memcpy(dst + static_cast<qsizetype>(y) * dstStride,
-                            prepared.constScanLine(y),
-                            rowBytes);
-            }
-            frame.unmap();
-        }
-        frame.setStartTime(static_cast<qint64>(frameIndex) * frameDurUs);
-        frame.setEndTime(static_cast<qint64>(frameIndex + 1) * frameDurUs);
-        return frame;
-    };
-
+    // 1. Primary in-process hardware encode via Qt6 Multimedia (VA-API on Linux, VideoToolbox on macOS,
+    //    MediaFoundation/NVENC on Windows) using 4:2:0 Format_NV12 so hardware encoders accept the profile directly.
     {
         QEventLoop loop;
         QMediaCaptureSession session;
@@ -525,7 +655,7 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
         mediaFmt.setAudioCodec(QMediaFormat::AudioCodec::Unspecified);
         recorder.setMediaFormat(mediaFmt);
         recorder.setQuality(QMediaRecorder::VeryHighQuality);
-        recorder.setVideoResolution(prepared.size());
+        recorder.setVideoResolution(targetEvenSize);
         recorder.setVideoFrameRate(15.0);
         recorder.setOutputLocation(QUrl::fromLocalFile(tmpPath));
 
@@ -541,7 +671,9 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
             if (stopping || failed) return;
             if (recorder.recorderState() != QMediaRecorder::RecordingState) return;
             while (framesSent < kTotalFrames) {
-                QVideoFrame frame = makeVideoFrame(framesSent, kFrameDurUs);
+                const qint64 startUs = static_cast<qint64>(framesSent) * kFrameDurUs;
+                QVideoFrame frame = buildVideoFrameFromNv12(
+                    targetEvenSize, nv12Bytes, 15.0, startUs, startUs + kFrameDurUs);
                 if (!videoInput.sendVideoFrame(frame)) {
                     break;
                 }
@@ -585,7 +717,83 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
         }
     }
 
-    return commitTempCacheFile(tmpPath, finalCachePath);
+    if (QFileInfo::exists(tmpPath) && QFileInfo(tmpPath).size() > 256 &&
+        isMp4WithinCastHardwareLevel(tmpPath, 51)) {
+        return commitTempCacheFile(tmpPath, finalCachePath);
+    }
+    QFile::remove(tmpPath);
+
+    // 2. Fallback: pipe the single pre-converted NV12 frame into ffmpeg (VA-API / NVENC / libx264)
+    //    with tpad frame-cloning when Qt's LGPL FFmpeg lacks a software H.264 encoder on headless hosts.
+    const QString ffmpegExe = findFfmpegExecutable();
+    if (!ffmpegExe.isEmpty()) {
+        const QString sizeArg = QStringLiteral("%1x%2").arg(evenW).arg(evenH);
+        auto runFfmpegStill = [&](const QStringList& extraPreArgs, const QStringList& encodeArgs) -> bool {
+            QFile::remove(tmpPath);
+            QStringList args;
+            args << QStringLiteral("-v") << QStringLiteral("error") << QStringLiteral("-y");
+            args << extraPreArgs;
+            args << QStringLiteral("-f") << QStringLiteral("rawvideo")
+                 << QStringLiteral("-pix_fmt") << QStringLiteral("nv12")
+                 << QStringLiteral("-s") << sizeArg
+                 << QStringLiteral("-r") << QStringLiteral("15")
+                 << QStringLiteral("-i") << QStringLiteral("pipe:0");
+            args << encodeArgs;
+            args << QStringLiteral("-movflags") << QStringLiteral("+faststart") << tmpPath;
+
+            QProcess proc;
+            proc.start(ffmpegExe, args);
+            if (!proc.waitForStarted(3000)) {
+                return false;
+            }
+            proc.write(nv12Bytes);
+            proc.closeWriteChannel();
+            return proc.waitForFinished(15000) &&
+                   proc.exitStatus() == QProcess::NormalExit &&
+                   proc.exitCode() == 0 &&
+                   QFileInfo(tmpPath).size() > 256 &&
+                   isMp4WithinCastHardwareLevel(tmpPath, 51);
+        };
+
+#if defined(Q_OS_LINUX)
+        const QString vaapiNode = findLinuxVaapiRenderNode();
+        if (!vaapiNode.isEmpty()) {
+            if (runFfmpegStill(
+                    {QStringLiteral("-vaapi_device"), vaapiNode},
+                    {QStringLiteral("-vf"), QStringLiteral("tpad=stop=23:stop_mode=clone,hwupload"),
+                     QStringLiteral("-c:v"), QStringLiteral("h264_vaapi"),
+                     QStringLiteral("-qp"), QStringLiteral("18"),
+                     QStringLiteral("-level:v"), QStringLiteral("5.1")})) {
+                return commitTempCacheFile(tmpPath, finalCachePath);
+            }
+        }
+        if (hasLinuxNvidiaDevice()) {
+            if (runFfmpegStill(
+                    {},
+                    {QStringLiteral("-vf"), QStringLiteral("tpad=stop=23:stop_mode=clone"),
+                     QStringLiteral("-c:v"), QStringLiteral("h264_nvenc"),
+                     QStringLiteral("-preset"), QStringLiteral("p4"),
+                     QStringLiteral("-cq"), QStringLiteral("18"),
+                     QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                     QStringLiteral("-level:v"), QStringLiteral("5.1")})) {
+                return commitTempCacheFile(tmpPath, finalCachePath);
+            }
+        }
+#endif
+        if (runFfmpegStill(
+                {},
+                {QStringLiteral("-vf"), QStringLiteral("tpad=stop=23:stop_mode=clone"),
+                 QStringLiteral("-c:v"), QStringLiteral("libx264"),
+                 QStringLiteral("-preset"), QStringLiteral("veryfast"),
+                 QStringLiteral("-crf"), QStringLiteral("18"),
+                 QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                 QStringLiteral("-level:v"), QStringLiteral("5.1")})) {
+            return commitTempCacheFile(tmpPath, finalCachePath);
+        }
+        QFile::remove(tmpPath);
+    }
+
+    return false;
 }
 
 /// Transcode an oversized, non-MP4/WebM, or resolution-capped video into a silent VBR H.264 `.mp4`
@@ -609,13 +817,87 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
             maxRateKbps = std::clamp(budgetKbps, 400, maxRateKbps);
         }
         const int bufSizeKbps = maxRateKbps * 2;
+        const int targetRateKbps = std::max(350, (maxRateKbps * 4) / 5);
         const QString vfExpr = QStringLiteral(
             "scale='min(%1,iw)':'min(%2,ih)':force_original_aspect_ratio=decrease,"
             "scale=trunc(iw/2)*2:trunc(ih/2)*2").arg(maxW).arg(maxH);
 
+#if defined(Q_OS_LINUX)
+        // 1a. Linux GPU hardware transcoding (VA-API for Intel/AMD, NVENC for NVIDIA) keeps CPU near 0%
+        //     during live 60/120 Hz presentations while matching exact Cast VBR & Level <= 5.1/5.2 caps.
+        const QString vaapiNode = findLinuxVaapiRenderNode();
+        if (!vaapiNode.isEmpty()) {
+            QFile::remove(tmpPath);
+            QProcess hwProc;
+            hwProc.start(ffmpegExe, {
+                QStringLiteral("-nostdin"),
+                QStringLiteral("-v"), QStringLiteral("error"),
+                QStringLiteral("-y"),
+                QStringLiteral("-hwaccel"), QStringLiteral("auto"),
+                QStringLiteral("-vaapi_device"), vaapiNode,
+                QStringLiteral("-i"), inVideoPath,
+                QStringLiteral("-an"),
+                QStringLiteral("-vf"), vfExpr + QStringLiteral(",format=nv12,hwupload"),
+                QStringLiteral("-c:v"), QStringLiteral("h264_vaapi"),
+                QStringLiteral("-b:v"), QStringLiteral("%1k").arg(targetRateKbps),
+                QStringLiteral("-maxrate"), QStringLiteral("%1k").arg(maxRateKbps),
+                QStringLiteral("-bufsize"), QStringLiteral("%1k").arg(bufSizeKbps),
+                QStringLiteral("-level:v"), QStringLiteral("5.1"),
+                QStringLiteral("-movflags"), QStringLiteral("+faststart"),
+                tmpPath
+            });
+            if (hwProc.waitForFinished(180000) &&
+                hwProc.exitStatus() == QProcess::NormalExit &&
+                hwProc.exitCode() == 0) {
+                const qint64 outBytes = QFileInfo(tmpPath).size();
+                if (outBytes > 256 && outBytes <= kMaxCastVideoCeilingBytes &&
+                    isMp4WithinCastHardwareLevel(tmpPath)) {
+                    return commitTempCacheFile(tmpPath, finalCachePath);
+                }
+            }
+            QFile::remove(tmpPath);
+        }
+
+        if (hasLinuxNvidiaDevice()) {
+            QFile::remove(tmpPath);
+            QProcess nvProc;
+            nvProc.start(ffmpegExe, {
+                QStringLiteral("-nostdin"),
+                QStringLiteral("-v"), QStringLiteral("error"),
+                QStringLiteral("-y"),
+                QStringLiteral("-hwaccel"), QStringLiteral("auto"),
+                QStringLiteral("-i"), inVideoPath,
+                QStringLiteral("-an"),
+                QStringLiteral("-vf"), vfExpr,
+                QStringLiteral("-c:v"), QStringLiteral("h264_nvenc"),
+                QStringLiteral("-preset"), QStringLiteral("p4"),
+                QStringLiteral("-rc"), QStringLiteral("vbr"),
+                QStringLiteral("-cq"), QStringLiteral("23"),
+                QStringLiteral("-b:v"), QStringLiteral("%1k").arg(targetRateKbps),
+                QStringLiteral("-maxrate"), QStringLiteral("%1k").arg(maxRateKbps),
+                QStringLiteral("-bufsize"), QStringLiteral("%1k").arg(bufSizeKbps),
+                QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                QStringLiteral("-level:v"), QStringLiteral("5.1"),
+                QStringLiteral("-movflags"), QStringLiteral("+faststart"),
+                tmpPath
+            });
+            if (nvProc.waitForFinished(180000) &&
+                nvProc.exitStatus() == QProcess::NormalExit &&
+                nvProc.exitCode() == 0) {
+                const qint64 outBytes = QFileInfo(tmpPath).size();
+                if (outBytes > 256 && outBytes <= kMaxCastVideoCeilingBytes &&
+                    isMp4WithinCastHardwareLevel(tmpPath)) {
+                    return commitTempCacheFile(tmpPath, finalCachePath);
+                }
+            }
+            QFile::remove(tmpPath);
+        }
+#endif
+
         QProcess proc;
         proc.start(ffmpegExe, {
             QStringLiteral("-nostdin"),
+            QStringLiteral("-v"), QStringLiteral("error"),
             QStringLiteral("-y"),
             QStringLiteral("-i"), inVideoPath,
             QStringLiteral("-an"),
@@ -626,6 +908,7 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
             QStringLiteral("-maxrate"), QStringLiteral("%1k").arg(maxRateKbps),
             QStringLiteral("-bufsize"), QStringLiteral("%1k").arg(bufSizeKbps),
             QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+            QStringLiteral("-level:v"), QStringLiteral("5.1"),
             QStringLiteral("-movflags"), QStringLiteral("+faststart"),
             tmpPath
         });
@@ -716,29 +999,17 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
             if (img.width() != evenW || img.height() != evenH) {
                 img = img.scaled(evenW, evenH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             }
-            if (img.format() != QImage::Format_RGBA8888) {
-                img = img.convertToFormat(QImage::Format_RGBA8888);
-            }
+            const QByteArray nv12 = convertImageToBt709Nv12(img);
+            if (nv12.isEmpty()) return;
 
             if (!recorderStarted) {
                 recorderStarted = true;
-                recorder.setVideoResolution(img.size());
+                recorder.setVideoResolution(QSize(evenW, evenH));
                 recorder.record();
             }
             if (recorder.recorderState() == QMediaRecorder::RecordingState) {
-                QVideoFrameFormat fmt(img.size(), QVideoFrameFormat::Format_RGBA8888);
-                QVideoFrame outFrame(fmt);
-                if (outFrame.map(QVideoFrame::WriteOnly)) {
-                    uchar* dst = outFrame.bits(0);
-                    const int dstStride = outFrame.bytesPerLine(0);
-                    const size_t rowBytes = static_cast<size_t>(img.width()) * 4;
-                    for (int y = 0; y < img.height(); ++y) {
-                        std::memcpy(dst + static_cast<qsizetype>(y) * dstStride, img.constScanLine(y), rowBytes);
-                    }
-                    outFrame.unmap();
-                }
-                outFrame.setStartTime(frame.startTime());
-                outFrame.setEndTime(frame.endTime());
+                QVideoFrame outFrame = buildVideoFrameFromNv12(
+                    QSize(evenW, evenH), nv12, 0.0, frame.startTime(), frame.endTime());
                 videoInput.sendVideoFrame(outFrame);
             }
         });

@@ -61,11 +61,11 @@ int main(int argc, char *argv[]) {
     // (Bypasses CMake's qtquickcontrols2.conf resource nesting bug)
     qputenv("QT_QUICK_CONTROLS_STYLE", "Fusion");
 
-    // Enable alpha buffer for transparent QQuickWindow / QQuickView instances
-    QQuickWindow::setDefaultAlphaBuffer(true);
-    QSurfaceFormat defaultFormat;
-    defaultFormat.setAlphaBufferSize(8);
-    QSurfaceFormat::setDefaultFormat(defaultFormat);
+    // Keep default window surfaces opaque (XRGB8888) so the main 1920x1080 studio window and
+    // fullscreen physical displays skip per-frame Wayland/X11 desktop background alpha-blending
+    // and remain eligible for direct KMS hardware scanout. Windowed live views that need desktop
+    // transparency request an 8-bit alpha buffer explicitly per window in DisplayEngine::setupView.
+    QQuickWindow::setDefaultAlphaBuffer(false);
 
     QApplication app(argc, argv);
     app.setWindowIcon(QIcon(":/icon.png"));
@@ -121,7 +121,7 @@ int main(int argc, char *argv[]) {
     // to avoid Qt's missing-font alias lookup cost and warning.
     QFont defaultFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
 #ifndef Q_OS_MACOS
-    if (QFontDatabase::families().contains(QStringLiteral("Inter"))) {
+    if (QFontDatabase::hasFamily(QStringLiteral("Inter"))) {
         defaultFont = QFont(QStringLiteral("Inter"));
     }
 #endif

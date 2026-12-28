@@ -92,6 +92,15 @@ bool VirtualDisplayOutput::start() {
 
     m_sink = createPlatformSink();
     if (m_sink) {
+        QPointer<VirtualDisplayOutput> guard(this);
+        m_sink->setConsumerStateCallback([guard](bool connected) {
+            if (!connected || !guard) return;
+            QMetaObject::invokeMethod(guard, [guard]() {
+                if (guard && guard->m_running) {
+                    guard->renderNextFrame(true);
+                }
+            }, Qt::QueuedConnection);
+        });
         m_sink->initialize(m_screenName, m_width, m_height);
     }
 
@@ -219,14 +228,16 @@ void VirtualDisplayOutput::renderNextFrame(bool forceRender) {
         m_renderControl->sync();
         m_renderControl->render();
 
-        bool needCpuReadback = (!m_sink || m_sink->requiresCpuReadback());
+        const bool consumerActive = (!m_sink || m_sink->hasActiveConsumer());
+        bool needCpuReadback = (!m_sink || m_sink->requiresCpuReadback()) &&
+                               (consumerActive || m_renderedFrameCount == 0);
 #if defined(Q_OS_WIN)
         if (m_rhi->backend() != QRhi::D3D11) {
-            needCpuReadback = true;
+            needCpuReadback = (consumerActive || m_renderedFrameCount == 0);
         }
 #elif defined(Q_OS_MACOS)
         if (m_rhi->backend() != QRhi::Metal) {
-            needCpuReadback = true;
+            needCpuReadback = (consumerActive || m_renderedFrameCount == 0);
         }
 #endif
         QRhiReadbackResult readback;

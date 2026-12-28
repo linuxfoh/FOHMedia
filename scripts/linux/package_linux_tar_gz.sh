@@ -135,8 +135,25 @@ EOF
     fi
 fi
 
-# Include multimedia, qml, and svg (for inline SVG images in QML) explicitly
+# Include multimedia, qml, svg, and Wayland/EGL graphics plugins so standalone Linux bundles run
+# natively on Wayland (wayland-egl) with zero-copy VA-API DMA-BUF video instead of falling back to XWayland
 export EXTRA_QT_MODULES="multimedia;qml;svg"
+EXTRA_PLUGIN_LIST=()
+if [ -n "${QT_PLUGINS_DIR:-}" ] && [ -d "${QT_PLUGINS_DIR}" ]; then
+    for pdir in wayland-graphics-integration-client wayland-shell-integration xcbglintegrations; do
+        if [ -d "${QT_PLUGINS_DIR}/${pdir}" ]; then
+            EXTRA_PLUGIN_LIST+=("${pdir}")
+        fi
+    done
+    for wl_qpa in "${QT_PLUGINS_DIR}"/platforms/libqwayland*.so; do
+        if [ -f "$wl_qpa" ]; then
+            EXTRA_PLUGIN_LIST+=("platforms/$(basename "$wl_qpa")")
+        fi
+    done
+fi
+if [ ${#EXTRA_PLUGIN_LIST[@]} -gt 0 ]; then
+    IFS=';' eval 'export EXTRA_QT_PLUGINS="${EXTRA_PLUGIN_LIST[*]}"'
+fi
 export QML_SOURCES_PATHS="${SOURCE_DIR}/qml"
 
 linuxdeploy --appdir "$APP_DIR" \

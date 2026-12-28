@@ -10,6 +10,25 @@ namespace {
 constexpr int kMaxCacheCostKiB = 256 * 1024; // 256 MiB RAM budget
 constexpr int kMaxPreloadWidth = 1920;
 constexpr int kMaxPreloadHeight = 1080;
+
+/// Normalize decoded images on MediaImageProvider's background worker threads into QRhi's native
+/// 32-bit RGBA layout (RGBA8888_Premultiplied for translucent, RGBX8888 for opaque) so Qt Quick's
+/// 60/120 Hz QSGRenderThread uploads directly via memcpy without per-pixel swizzle/premultiply stalls.
+QImage normalizeForRhiUpload(QImage img) {
+    if (img.isNull()) return img;
+    if (img.hasAlphaChannel()) {
+        if (img.format() != QImage::Format_RGBA8888_Premultiplied) {
+            img = std::move(img).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+        }
+    } else {
+        if (img.format() != QImage::Format_RGBX8888 &&
+            img.format() != QImage::Format_RGBA8888 &&
+            img.format() != QImage::Format_RGBA8888_Premultiplied) {
+            img = std::move(img).convertToFormat(QImage::Format_RGBX8888);
+        }
+    }
+    return img;
+}
 } // namespace
 
 QMutex MediaImageProvider::s_instanceMutex;
@@ -89,7 +108,7 @@ void MediaImageProvider::preloadImage(const QString &path) {
                 }
             }
 
-            const QImage img = reader.read();
+            QImage img = normalizeForRhiUpload(reader.read());
             if (img.isNull()) return;
 
             QMutexLocker instLock(&MediaImageProvider::s_instanceMutex);
@@ -135,7 +154,8 @@ QImage MediaImageProvider::requestImage(const QString &id, QSize *size, const QS
             if (requestedSize.isValid()) {
                 const QSize target = fullCopy.size().scaled(requestedSize, aspectMode);
                 if (target.width() < fullCopy.width() || target.height() < fullCopy.height()) {
-                    const QImage scaled = fullCopy.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    const QImage scaled = normalizeForRhiUpload(
+                        fullCopy.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
                     if (!scaledKey.isEmpty()) {
                         QMutexLocker relock(&m_mutex);
                         m_cache.insert(scaledKey, new QImage(scaled), imageCostKiB(scaled));
@@ -186,6 +206,8 @@ QImage MediaImageProvider::requestImage(const QString &id, QSize *size, const QS
             decodedScaled = true;
         }
     }
+
+    img = normalizeForRhiUpload(std::move(img));
 
     {
         QMutexLocker lock(&m_mutex);

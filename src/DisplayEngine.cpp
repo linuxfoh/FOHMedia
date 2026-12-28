@@ -731,16 +731,10 @@ void DisplayEngine::syncTransitionPropertiesToViews() {
 
 void DisplayEngine::updateCursorWatchTimerState() {
     if (!m_cursorWatchTimer) return;
-    bool hasLocalView = false;
-    if (m_running && m_hidePointer) {
-        for (const auto& item : m_screenViews) {
-            if (item.view) {
-                hasLocalView = true;
-                break;
-            }
-        }
-    }
-    if (hasLocalView) {
+    // Only tick the 250 ms watchdog while the cursor is actively hidden over a display window;
+    // enter/leave/hide/close are handled synchronously in eventFilter() with 0 idle timer wakeups.
+    const bool needWatchdog = m_running && m_hidePointer && m_cursorOverridden;
+    if (needWatchdog) {
         if (!m_cursorWatchTimer->isActive()) {
             m_cursorWatchTimer->start();
         }
@@ -802,12 +796,14 @@ void DisplayEngine::updateCursorVisibility() {
         CGDisplayHideCursor(kCGDirectMainDisplay);
 #endif
         m_cursorOverridden = true;
+        updateCursorWatchTimerState();
     } else if (!shouldHide && m_cursorOverridden) {
         QGuiApplication::restoreOverrideCursor();
 #ifdef Q_OS_MACOS
         CGDisplayShowCursor(kCGDirectMainDisplay);
 #endif
         m_cursorOverridden = false;
+        updateCursorWatchTimerState();
     }
 }
 
@@ -1486,28 +1482,61 @@ void DisplayEngine::setupView(QQuickView* view, const ScreenConfig& config, bool
     QList<QScreen*> screens = QGuiApplication::screens();
     if (screens.isEmpty()) return;
 
-    // Request alpha buffer and transparent background for the QQuickView
-    QSurfaceFormat fmt = view->format();
-    fmt.setAlphaBufferSize(8);
-    view->setFormat(fmt);
-    view->setColor(QColor(0, 0, 0, 0));
-
     QScreen* targetScreen = nullptr;
     if (config.hardwareDisplayIndex >= 0 && config.hardwareDisplayIndex < screens.size()) {
         targetScreen = screens[config.hardwareDisplayIndex];
     }
 
+    const bool useFullscreenHardwareScanout = (targetScreen != nullptr && config.isFullscreen);
+    QSurfaceFormat fmt = view->format();
+    if (useFullscreenHardwareScanout) {
+        // Fullscreen physical displays use an opaque XRGB8888 surface so Linux Wayland compositors
+        // (Mutter/KWin) and X11 (_NET_WM_BYPASS_COMPOSITOR) engage direct KMS scanout with 0 alpha-blend pass.
+        fmt.setAlphaBufferSize(0);
+        view->setFormat(fmt);
+        view->setColor(Qt::black);
+    } else {
+        // Windowed outputs retain an 8-bit alpha buffer for transparent desktop overlay workflows.
+        fmt.setAlphaBufferSize(8);
+        view->setFormat(fmt);
+        view->setColor(QColor(0, 0, 0, 0));
+    }
+
     view->setFlags(Qt::Window);
+    view->setTitle("FOHMedia - " + config.name);
+    view->setResizeMode(QQuickView::SizeRootObjectToView);
+
+    if (m_hidePointer) {
+        view->setCursor(QCursor(Qt::BlankCursor));
+    } else {
+        view->unsetCursor();
+    }
+    view->installEventFilter(this);
+
+    // Load QML scene and bind role properties BEFORE mapping/showing the surface so Wayland/X11
+    // never presents an uninitialized intermediate frame and avoids double binding evaluation.
+    view->setSource(QUrl("qrc:/fohmedia/qml/LiveOutputWindow.qml"));
+    if (view->status() == QQuickView::Error) {
+        for (const auto& err : view->errors()) {
+            std::cerr << "LiveOutputWindow QML Error (" << config.name.toStdString() << "): " << err.toString().toStdString() << std::endl;
+        }
+    }
+    if (QQuickItem* root = view->rootObject()) {
+        root->setProperty("isStage", isStage);
+    }
 
     if (targetScreen) {
         view->setScreen(targetScreen);
-        QRect screenGeom = targetScreen->geometry();
-        
+        const QRect screenGeom = targetScreen->geometry();
+
         if (config.isFullscreen) {
+            // Ensure QPlatformWindow exists before setScreen() + showFullScreen() so Wayland's
+            // xdg_toplevel.set_fullscreen(wl_output) binds the exact target physical monitor.
+            view->create();
+            view->setScreen(targetScreen);
             view->setGeometry(screenGeom);
             view->showFullScreen();
         } else {
-            // Stagger or center the window on the target screen
             int x = screenGeom.x() + (screenGeom.width() - config.width) / 2 + (screenIndex * 30);
             int y = screenGeom.y() + (screenGeom.height() - config.height) / 2 + (screenIndex * 30);
             view->setGeometry(x, y, config.width, config.height);
@@ -1520,27 +1549,6 @@ void DisplayEngine::setupView(QQuickView* view, const ScreenConfig& config, bool
         int py = primary ? primary->geometry().y() : 0;
         view->setGeometry(px + 50 + (screenIndex * 30), py + 50 + (screenIndex * 30), config.width, config.height);
         view->show();
-    }
-
-    if (m_hidePointer) {
-        view->setCursor(QCursor(Qt::BlankCursor));
-    } else {
-        view->unsetCursor();
-    }
-    view->installEventFilter(this);
-
-    view->setTitle("FOHMedia - " + config.name);
-    view->setResizeMode(QQuickView::SizeRootObjectToView);
-    view->setSource(QUrl("qrc:/fohmedia/qml/LiveOutputWindow.qml"));
-    
-    if (view->status() == QQuickView::Error) {
-        for (const auto& err : view->errors()) {
-            std::cerr << "LiveOutputWindow QML Error (" << config.name.toStdString() << "): " << err.toString().toStdString() << std::endl;
-        }
-    }
-    
-    if (QQuickItem* root = view->rootObject()) {
-        root->setProperty("isStage", isStage);
     }
 }
 

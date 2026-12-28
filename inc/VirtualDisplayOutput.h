@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QTimer>
 #include <QQuickItem>
+#include <functional>
 #include <memory>
 
 class QQmlEngine;
@@ -39,6 +40,13 @@ public:
     /// Returns true if this sink needs VirtualDisplayOutput to read back the GPU texture to a CPU QImage.
     /// Zero-copy GPU sinks (macOS Metal/IOSurface, Windows D3D11/Spout2, Linux EGL DMA-BUF) return false.
     virtual bool requiresCpuReadback() const { return true; }
+
+    /// Returns true when at least one external receiver (e.g. OBS PipeWire stream) is actively consuming frames.
+    /// Sinks that require CPU readback can skip per-frame GPU readback stalls while no consumer is connected.
+    virtual bool hasActiveConsumer() const { return true; }
+
+    /// Optional callback invoked (potentially from a worker thread) when consumer connection state changes.
+    virtual void setConsumerStateCallback(std::function<void(bool)> /*cb*/) {}
 
     /// Cleanly tear down the virtual stream/device.
     virtual void shutdown() = 0;

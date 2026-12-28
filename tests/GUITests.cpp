@@ -7101,6 +7101,72 @@ private slots:
         QVERIFY(win->isVisible());
         QCOMPARE(win->property("quitDialogOpenCount").toInt(), 1);
     }
+
+    void testLinuxNativePerformanceOptimizations() {
+        // 1. MediaImageProvider normalizes images to QRhi-native 32-bit RGBA layouts on background worker threads
+        //    so Qt Quick's 60/120 Hz QSGRenderThread never stalls swizzling BGRA or premultiplying alpha.
+        {
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+
+            MediaImageProvider provider;
+
+            QImage opaqueSrc(200, 100, QImage::Format_RGB32);
+            opaqueSrc.fill(QColor(220, 60, 40));
+            const QString opaquePath = tempDir.filePath(QStringLiteral("rhi_opaque.jpg"));
+            QVERIFY(opaqueSrc.save(opaquePath, "JPEG", 95));
+
+            QSize outSz;
+            const QImage opaqueDecoded = provider.requestImage(
+                QString::fromLatin1(QUrl::toPercentEncoding(opaquePath)), &outSz, QSize(100, 50));
+            QCOMPARE(opaqueDecoded.size(), QSize(100, 50));
+            QCOMPARE(opaqueDecoded.format(), QImage::Format_RGBX8888);
+
+            QImage alphaSrc(200, 100, QImage::Format_ARGB32);
+            alphaSrc.fill(QColor(0, 200, 100, 128));
+            const QString alphaPath = tempDir.filePath(QStringLiteral("rhi_translucent.png"));
+            QVERIFY(alphaSrc.save(alphaPath, "PNG"));
+
+            const QImage alphaDecoded = provider.requestImage(
+                QString::fromLatin1(QUrl::toPercentEncoding(alphaPath)), &outSz, QSize(100, 50));
+            QCOMPARE(alphaDecoded.size(), QSize(100, 50));
+            QCOMPARE(alphaDecoded.format(), QImage::Format_RGBA8888_Premultiplied);
+            QVERIFY(alphaDecoded.pixelColor(10, 10).alpha() >= 126 && alphaDecoded.pixelColor(10, 10).alpha() <= 130);
+        }
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        // 2. PipeWireFrameSink reports hasActiveConsumer() == false while no PipeWire receiver is streaming
+        //    (allowing VirtualDisplayOutput to skip per-frame GPU glReadPixels stalls when OBS isn't connected).
+        {
+            auto sink = VirtualDisplayOutput::createPlatformSink();
+            QVERIFY(sink != nullptr);
+            bool callbackWired = false;
+            sink->setConsumerStateCallback([&](bool) { callbackWired = true; });
+            Q_UNUSED(callbackWired);
+            QVERIFY(sink->initialize(QStringLiteral("PerfAuditStream"), 320, 180));
+            QVERIFY(sink->isActive());
+            QCOMPARE(sink->hasActiveConsumer(), false);
+            sink->shutdown();
+            QVERIFY(!sink->isActive());
+        }
+#endif
+
+        // 3. Verify startup O(1) font check, opaque default compositor surfaces, and Wayland direct-scanout setup
+        {
+            QFile mainFile(QString(QT_TESTCASE_SOURCEDIR) + "/src/main.cpp");
+            QVERIFY(mainFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString mainSrc = QString::fromUtf8(mainFile.readAll());
+            QVERIFY(mainSrc.contains(QStringLiteral("QQuickWindow::setDefaultAlphaBuffer(false)")));
+            QVERIFY(mainSrc.contains(QStringLiteral("QFontDatabase::hasFamily(QStringLiteral(\"Inter\"))")));
+            QVERIFY(!mainSrc.contains(QStringLiteral("QFontDatabase::families().contains")));
+
+            QFile deFile(QString(QT_TESTCASE_SOURCEDIR) + "/src/DisplayEngine.cpp");
+            QVERIFY(deFile.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString deSrc = QString::fromUtf8(deFile.readAll());
+            QVERIFY(deSrc.contains(QStringLiteral("useFullscreenHardwareScanout")));
+            QVERIFY(deSrc.contains(QStringLiteral("const bool needWatchdog = m_running && m_hidePointer && m_cursorOverridden")));
+        }
+    }
 };
 
 QTEST_MAIN(GUITests)

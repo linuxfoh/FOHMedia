@@ -14,25 +14,24 @@
 #include <spa/pod/builder.h>
 #include <spa/utils/result.h>
 
-#include <fcntl.h>
 #include <unistd.h>
 #include <sys/mman.h>
-#include <gbm.h>
-#include <drm_fourcc.h>
 
+#include <atomic>
 #include <cstring>
 #include <iostream>
 #include <vector>
 
 namespace {
 
+constexpr int64_t kActiveIntervalNs = 16666667LL; // 60 Hz during active motion / transitions
+constexpr int64_t kStaticKeepaliveNs = 250000000LL; // 4 Hz gentle keepalive once all ring buffers hold static slide
+
 struct BufferSlot {
     int fd = -1;
     void* mappedPtr = nullptr;
     size_t mappedSize = 0;
     uint32_t stride = 0;
-    bool isDmaBuf = false;
-    gbm_bo* bo = nullptr;
     uint64_t writtenGeneration = 0;
 };
 
@@ -54,12 +53,6 @@ public:
         if (!s_pwInitialized) {
             pw_init(nullptr, nullptr);
             s_pwInitialized = true;
-        }
-
-        // Open DRM render node for zero-copy GBM DMA-BUF allocation if available
-        m_drmFd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
-        if (m_drmFd >= 0) {
-            m_gbmDevice = gbm_create_device(m_drmFd);
         }
 
         m_loop = pw_thread_loop_new("fohmedia-pw-out", nullptr);
@@ -160,18 +153,10 @@ public:
         pw_stream_set_rate(m_stream, 1.0);
 #endif
 
-        // Drive the PipeWire graph directly on our own PipeWire thread loop at 60 Hz (16.666 ms)
-        // so that graph cycles never stall or depend on the Qt GUI event loop timer.
+        // Create timer disarmed at rest (0 Hz wakeups while no PipeWire consumer is connected);
+        // armed automatically in onStateChanged when OBS / PipeWire consumer enters STREAMING.
         m_pwTimer = pw_loop_add_timer(pw_thread_loop_get_loop(m_loop), &PipeWireFrameSink::onPwTimerTick, this);
-        if (m_pwTimer) {
-            timespec value{};
-            value.tv_sec = 0;
-            value.tv_nsec = 16666667; // 60 Hz
-            timespec interval{};
-            interval.tv_sec = 0;
-            interval.tv_nsec = 16666667; // 60 Hz
-            pw_loop_update_timer(pw_thread_loop_get_loop(m_loop), m_pwTimer, &value, &interval, false);
-        }
+        m_currentTimerIntervalNs = 0;
 
         pw_thread_loop_unlock(m_loop);
 
@@ -181,12 +166,21 @@ public:
             return false;
         }
 
-        m_active = true;
+        m_active.store(true, std::memory_order_release);
         return true;
     }
 
+    bool hasActiveConsumer() const override {
+        return m_streaming.load(std::memory_order_acquire);
+    }
+
+    void setConsumerStateCallback(std::function<void(bool)> cb) override {
+        QMutexLocker locker(&m_callbackMutex);
+        m_consumerCallback = std::move(cb);
+    }
+
     void submitFrame(QRhi* /*rhi*/, QRhiTexture* /*texture*/, const QImage& rgbaImage) override {
-        if (!m_active || !m_stream || rgbaImage.isNull()) return;
+        if (!m_active.load(std::memory_order_acquire) || !m_stream || rgbaImage.isNull()) return;
 
         {
             QMutexLocker locker(&m_frameMutex);
@@ -194,11 +188,27 @@ public:
             m_hasFrame = true;
             m_frameGeneration++;
         }
+
+        // If a consumer is connected and timer throttled down on a static slide, wake immediately to 60 Hz
+        if (m_streaming.load(std::memory_order_acquire) && m_loop) {
+            pw_loop_invoke(
+                pw_thread_loop_get_loop(m_loop),
+                [](spa_loop* /*loop*/, bool /*async*/, uint32_t /*seq*/, const void* /*data*/, size_t /*size*/, void* userData) -> int {
+                    auto* self = static_cast<PipeWireFrameSink*>(userData);
+                    self->m_staticTicks = 0;
+                    self->updateTimerIntervalOnLoop(kActiveIntervalNs);
+                    if (self->m_stream && self->m_streaming.load(std::memory_order_relaxed)) {
+                        pw_stream_trigger_process(self->m_stream);
+                    }
+                    return 0;
+                },
+                0, nullptr, 0, false, this);
+        }
     }
 
     void shutdown() override {
-        m_active = false;
-        m_streaming = false;
+        m_active.store(false, std::memory_order_release);
+        m_streaming.store(false, std::memory_order_release);
 
         if (m_loop) {
             pw_thread_loop_lock(m_loop);
@@ -206,6 +216,7 @@ public:
                 pw_loop_destroy_source(pw_thread_loop_get_loop(m_loop), m_pwTimer);
                 m_pwTimer = nullptr;
             }
+            m_currentTimerIntervalNs = 0;
             if (m_stream) {
                 pw_stream_disconnect(m_stream);
                 pw_stream_destroy(m_stream);
@@ -216,19 +227,10 @@ public:
             pw_thread_loop_destroy(m_loop);
             m_loop = nullptr;
         }
-
-        if (m_gbmDevice) {
-            gbm_device_destroy(m_gbmDevice);
-            m_gbmDevice = nullptr;
-        }
-        if (m_drmFd >= 0) {
-            close(m_drmFd);
-            m_drmFd = -1;
-        }
     }
 
     bool isActive() const override {
-        return m_active;
+        return m_active.load(std::memory_order_acquire);
     }
 
     QString backendDescription() const override {
@@ -236,16 +238,43 @@ public:
     }
 
 private:
+    void updateTimerIntervalOnLoop(int64_t intervalNs) {
+        if (!m_loop || !m_pwTimer || m_currentTimerIntervalNs == intervalNs) return;
+        m_currentTimerIntervalNs = intervalNs;
+        timespec value{};
+        timespec interval{};
+        if (intervalNs > 0) {
+            value.tv_sec = intervalNs / 1000000000LL;
+            value.tv_nsec = intervalNs % 1000000000LL;
+            interval = value;
+        }
+        pw_loop_update_timer(pw_thread_loop_get_loop(m_loop), m_pwTimer, &value, &interval, false);
+    }
+
     static void onPwTimerTick(void* data, uint64_t /*expirations*/) {
         auto* self = static_cast<PipeWireFrameSink*>(data);
-        if (self->m_stream && self->m_streaming) {
+        if (self->m_stream && self->m_streaming.load(std::memory_order_relaxed)) {
             pw_stream_trigger_process(self->m_stream);
         }
     }
 
     static void onStateChanged(void* data, pw_stream_state /*old*/, pw_stream_state state, const char* /*error*/) {
         auto* self = static_cast<PipeWireFrameSink*>(data);
-        self->m_streaming = (state == PW_STREAM_STATE_STREAMING);
+        const bool nowStreaming = (state == PW_STREAM_STATE_STREAMING);
+        const bool wasStreaming = self->m_streaming.exchange(nowStreaming, std::memory_order_acq_rel);
+        self->m_staticTicks = 0;
+        self->updateTimerIntervalOnLoop(nowStreaming ? kActiveIntervalNs : 0);
+
+        if (nowStreaming != wasStreaming) {
+            std::function<void(bool)> cbCopy;
+            {
+                QMutexLocker locker(&self->m_callbackMutex);
+                cbCopy = self->m_consumerCallback;
+            }
+            if (cbCopy) {
+                cbCopy(nowStreaming);
+            }
+        }
     }
 
     static void onParamChanged(void* data, uint32_t id, const spa_pod* param) {
@@ -297,45 +326,7 @@ private:
         const uint32_t defaultStride = static_cast<uint32_t>(self->m_width * 4);
         const size_t defaultSize = static_cast<size_t>(defaultStride) * static_cast<size_t>(self->m_height);
 
-        // 1. Try zero-copy DMA-BUF allocation via GBM if negotiated
-        if ((d->type & (1u << SPA_DATA_DmaBuf)) && self->m_gbmDevice) {
-            uint32_t gbmFormat = (self->m_negotiatedFormat == SPA_VIDEO_FORMAT_RGBA)
-                ? GBM_FORMAT_ABGR8888
-                : GBM_FORMAT_ARGB8888;
-            gbm_bo* bo = gbm_bo_create(
-                self->m_gbmDevice,
-                static_cast<uint32_t>(self->m_width),
-                static_cast<uint32_t>(self->m_height),
-                gbmFormat,
-                GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR
-            );
-            if (bo) {
-                int dmaFd = gbm_bo_get_fd(bo);
-                uint32_t boStride = gbm_bo_get_stride(bo);
-                size_t boSize = static_cast<size_t>(boStride) * static_cast<size_t>(self->m_height);
-                void* mapped = mmap(nullptr, boSize, PROT_READ | PROT_WRITE, MAP_SHARED, dmaFd, 0);
-                if (dmaFd >= 0 && mapped != MAP_FAILED) {
-                    slot->bo = bo;
-                    slot->fd = dmaFd;
-                    slot->mappedPtr = mapped;
-                    slot->mappedSize = boSize;
-                    slot->stride = boStride;
-                    slot->isDmaBuf = true;
-
-                    d->type = SPA_DATA_DmaBuf;
-                    d->flags = SPA_DATA_FLAG_READWRITE;
-                    d->fd = dmaFd;
-                    d->mapoffset = 0;
-                    d->maxsize = static_cast<uint32_t>(boSize);
-                    d->data = nullptr;
-                    return;
-                }
-                if (dmaFd >= 0) close(dmaFd);
-                gbm_bo_destroy(bo);
-            }
-        }
-
-        // 2. Fallback to MemFd shared memory
+        // Allocate cache-coherent MemFd shared memory compatible with OBS Studio's PipeWire Video/Source capture
         int memFd = memfd_create("fohmedia-pw-frame", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         if (memFd >= 0 && ftruncate(memFd, static_cast<off_t>(defaultSize)) == 0) {
             void* mapped = mmap(nullptr, defaultSize, PROT_READ | PROT_WRITE, MAP_SHARED, memFd, 0);
@@ -344,7 +335,6 @@ private:
                 slot->mappedPtr = mapped;
                 slot->mappedSize = defaultSize;
                 slot->stride = defaultStride;
-                slot->isDmaBuf = false;
 
                 d->type = SPA_DATA_MemFd;
                 d->flags = SPA_DATA_FLAG_READWRITE | SPA_DATA_FLAG_MAPPABLE;
@@ -368,9 +358,6 @@ private:
         if (slot->fd >= 0) {
             close(slot->fd);
         }
-        if (slot->bo) {
-            gbm_bo_destroy(slot->bo);
-        }
         delete slot;
         pwBuf->user_data = nullptr;
     }
@@ -381,7 +368,7 @@ private:
     }
 
     void writeNextBufferLocked() {
-        if (!m_stream || !m_streaming) return;
+        if (!m_stream || !m_streaming.load(std::memory_order_relaxed)) return;
 
         pw_buffer* b = pw_stream_dequeue_buffer(m_stream);
         if (!b) return;
@@ -389,6 +376,7 @@ private:
         auto* slot = static_cast<BufferSlot*>(b->user_data);
         spa_buffer* buf = b->buffer;
         spa_data* d = &buf->datas[0];
+        bool wroteNewContent = false;
 
         if (slot && slot->mappedPtr) {
             const uint32_t dstStride = slot->stride > 0 ? slot->stride : static_cast<uint32_t>(m_width * 4);
@@ -435,11 +423,21 @@ private:
                     }
                 }
                 slot->writtenGeneration = gen;
+                wroteNewContent = true;
             }
 
             d->chunk->offset = 0;
             d->chunk->size = static_cast<uint32_t>(slot->mappedSize);
             d->chunk->stride = static_cast<int32_t>(dstStride);
+        }
+
+        if (wroteNewContent) {
+            m_staticTicks = 0;
+            updateTimerIntervalOnLoop(kActiveIntervalNs);
+        } else if (++m_staticTicks >= 6) {
+            // All ring buffers hold the current static frame; throttle to 4 Hz keepalive so OBS doesn't
+            // waste GPU bandwidth re-uploading identical 1080p/4K textures 60 times per second.
+            updateTimerIntervalOnLoop(kStaticKeepaliveNs);
         }
 
         if (auto* h = static_cast<spa_meta_header*>(spa_buffer_find_meta_data(buf, SPA_META_Header, sizeof(spa_meta_header)))) {
@@ -461,16 +459,18 @@ private:
     spa_video_format m_negotiatedFormat = SPA_VIDEO_FORMAT_BGRA;
     uint64_t m_seq = 0;
 
-    int m_drmFd = -1;
-    gbm_device* m_gbmDevice = nullptr;
-
     pw_thread_loop* m_loop = nullptr;
     pw_stream* m_stream = nullptr;
     spa_source* m_pwTimer = nullptr;
+    int64_t m_currentTimerIntervalNs = 0;
+    int m_staticTicks = 0;
     pw_stream_events m_streamEvents{};
 
-    bool m_active = false;
-    bool m_streaming = false;
+    std::atomic<bool> m_active{false};
+    std::atomic<bool> m_streaming{false};
+
+    QMutex m_callbackMutex;
+    std::function<void(bool)> m_consumerCallback;
 
     QMutex m_frameMutex;
     QImage m_latestFrame;
