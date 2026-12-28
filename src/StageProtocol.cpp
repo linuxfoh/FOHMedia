@@ -817,12 +817,12 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
             maxRateKbps = std::clamp(budgetKbps, 400, maxRateKbps);
         }
         const int bufSizeKbps = maxRateKbps * 2;
-        const int targetRateKbps = std::max(350, (maxRateKbps * 4) / 5);
         const QString vfExpr = QStringLiteral(
             "scale='min(%1,iw)':'min(%2,ih)':force_original_aspect_ratio=decrease,"
             "scale=trunc(iw/2)*2:trunc(ih/2)*2").arg(maxW).arg(maxH);
 
 #if defined(Q_OS_LINUX)
+        const int targetRateKbps = std::max(350, (maxRateKbps * 4) / 5);
         // 1a. Linux GPU hardware transcoding (VA-API for Intel/AMD, NVENC for NVIDIA) keeps CPU near 0%
         //     during live 60/120 Hz presentations while matching exact Cast VBR & Level <= 5.1/5.2 caps.
         const QString vaapiNode = findLinuxVaapiRenderNode();
