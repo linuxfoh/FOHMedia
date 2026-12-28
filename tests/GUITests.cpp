@@ -27,6 +27,7 @@
 #include "../inc/ScreenModel.h"
 #include "../inc/VirtualDisplayOutput.h"
 #include "../inc/AppContext.h"
+#include "../inc/QuitEventFilter.h"
 #include "../inc/CastMessageCodec.h"
 #include "../inc/CastV2Client.h"
 #include "../inc/ChromecastDiscovery.h"
@@ -59,6 +60,8 @@
 #include <rhi/qrhi.h>
 #if defined(Q_OS_MACOS)
 #include <IOSurface/IOSurface.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #elif defined(Q_OS_WIN)
 #include <rhi/qrhi_platform.h>
 #include <windows.h>
@@ -7034,6 +7037,69 @@ private slots:
                      qPrintable(QStringLiteral("Expected crisp opaque white foreground glyph pixels, got %1")
                                     .arg(opaqueWhiteGlyphPixels)));
         }
+    }
+
+    void testMacApplicationQuitInterception() {
+        QQmlEngine engine;
+        QQmlComponent comp(&engine);
+        comp.setData(QByteArrayLiteral(R"(
+            import QtQuick
+            import QtQuick.Window
+            Window {
+                width: 320
+                height: 200
+                visible: true
+                property bool forceQuit: false
+                property int quitDialogOpenCount: 0
+                onClosing: function(close_event) {
+                    if (!forceQuit) {
+                        close_event.accepted = false
+                        quitDialogOpenCount += 1
+                    }
+                }
+            }
+        )"), QUrl());
+        QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+        std::unique_ptr<QObject> rootObj(comp.create());
+        auto* win = qobject_cast<QQuickWindow*>(rootObj.get());
+        QVERIFY(win != nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+
+        QuitEventFilter filter(win);
+        QCoreApplication::instance()->installEventFilter(&filter);
+        QSignalSpy aboutToQuitSpy(QCoreApplication::instance(), &QCoreApplication::aboutToQuit);
+
+#if defined(Q_OS_MACOS)
+        // Invoke the REAL Cocoa [QCocoaApplicationDelegate applicationShouldTerminate:NSApp] path triggered by Cmd+Q!
+        id nsApp = reinterpret_cast<id(*)(id, SEL)>(objc_msgSend)(
+            reinterpret_cast<id>(objc_getClass("NSApplication")),
+            sel_registerName("sharedApplication"));
+        id delegate = reinterpret_cast<id(*)(id, SEL)>(objc_msgSend)(
+            nsApp, sel_registerName("delegate"));
+        QVERIFY(delegate != nullptr);
+
+        // Invoke the REAL Cocoa [NSApp terminate:nil] inside a live QEventLoop (exact path executed by macOS Cmd+Q)!
+        bool survivedTerminate = false;
+        QEventLoop loop;
+        QTimer::singleShot(0, &loop, [&]() {
+            reinterpret_cast<void(*)(id, SEL, id)>(objc_msgSend)(
+                nsApp, sel_registerName("terminate:"), nullptr);
+            survivedTerminate = true;
+            loop.quit();
+        });
+        loop.exec();
+        QVERIFY(survivedTerminate);
+#else
+        QEvent quitEvent(QEvent::Quit);
+        QCoreApplication::sendEvent(QCoreApplication::instance(), &quitEvent);
+        QVERIFY(!quitEvent.isAccepted());
+#endif
+
+        // Window must remain open, QCoreApplication must NOT have entered quit/aboutToQuit,
+        // and QML onClosing must have fired to open the confirmation dialog!
+        QCOMPARE(aboutToQuitSpy.count(), 0);
+        QVERIFY(win->isVisible());
+        QCOMPARE(win->property("quitDialogOpenCount").toInt(), 1);
     }
 };
 

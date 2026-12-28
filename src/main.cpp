@@ -20,6 +20,7 @@
 #include <QQuickStyle>
 
 #include "AppContext.h"
+#include "QuitEventFilter.h"
 #include "ShowViewModel.h"
 #include "SlideDeckViewModel.h"
 #include "ArrangementViewModel.h"
@@ -189,6 +190,9 @@ int main(int argc, char *argv[]) {
         &app, []() { QCoreApplication::exit(-1); },
         Qt::QueuedConnection);
     qmlEngine.load(url);
+    if (auto* mainWindow = qobject_cast<QQuickWindow*>(qmlEngine.rootObjects().value(0))) {
+        app.installEventFilter(new QuitEventFilter(mainWindow, &app));
+    }
 
     // if (splash) {
     //     // This tells Qt to run the code inside the brackets after exactly 2000 milliseconds.

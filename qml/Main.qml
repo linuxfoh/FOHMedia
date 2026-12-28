@@ -66,6 +66,9 @@ ApplicationWindow {
     onClosing: function(close_event) {
         if (!forceQuit) {
             close_event.accepted = false
+            if (window.visibility === Window.Minimized) {
+                window.showNormal()
+            }
             if (!quitDialog.visible) {
                 quitDialog.open()
             }
@@ -92,6 +95,9 @@ ApplicationWindow {
 
         onAccepted: {
             window.forceQuit = true
+            if (AppContext.displayEngine && AppContext.displayEngine.isRunning) {
+                AppContext.displayEngine.stop()
+            }
             window.close()
             Qt.quit()
         }
