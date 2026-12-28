@@ -33,6 +33,7 @@
 #include <QVideoFrameInput>
 #include <QVideoSink>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 namespace StageProtocol {
@@ -785,6 +786,18 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
     return commitTempCacheFile(tmpPath, finalCachePath);
 }
 
+QByteArray escapeJsonStringContent(const QString& str) {
+    // Serialize {"v":str} via Qt's RFC-8259 serializer and slice out the inner escaped string content
+    QJsonObject wrapper;
+    wrapper.insert(QStringLiteral("v"), str);
+    const QByteArray compact = QJsonDocument(wrapper).toJson(QJsonDocument::Compact);
+    // Format is always: {"v":"<escaped>"}
+    if (compact.size() >= 8) {
+        return compact.mid(6, compact.size() - 8);
+    }
+    return str.toUtf8();
+}
+
 QList<QByteArray> chunkEncodedBytes(const QString& mediaId,
                                     const QString& mimeType,
                                     const QByteArray& encoded) {
@@ -797,17 +810,33 @@ QList<QByteArray> chunkEncodedBytes(const QString& mediaId,
     const int totalChunks = static_cast<int>((encoded.size() + kRawChunkBytes - 1) / kRawChunkBytes);
     out.reserve(totalChunks);
 
+    // Pre-build static UTF-8 JSON prefix once (avoids per-chunk UTF-16 QString + QJsonObject round-trips)
+    QByteArray prefix;
+    prefix.reserve(96 + mediaId.size() + mimeType.size());
+    prefix.append("{\"type\":\"media_chunk\",\"mediaId\":\"");
+    prefix.append(escapeJsonStringContent(mediaId));
+    prefix.append("\",\"mimeType\":\"");
+    prefix.append(escapeJsonStringContent(mimeType));
+    prefix.append("\",\"totalChunks\":");
+    prefix.append(QByteArray::number(totalChunks));
+    prefix.append(",\"chunkIndex\":");
+
+    const char* rawPtr = encoded.constData();
+    const qsizetype totalSize = encoded.size();
+
     for (int idx = 0; idx < totalChunks; ++idx) {
         const qsizetype offset = static_cast<qsizetype>(idx) * kRawChunkBytes;
-        const QByteArray slice = encoded.mid(offset, kRawChunkBytes);
-        QJsonObject chunkMsg;
-        chunkMsg[QStringLiteral("type")] = QStringLiteral("media_chunk");
-        chunkMsg[QStringLiteral("mediaId")] = mediaId;
-        chunkMsg[QStringLiteral("mimeType")] = mimeType;
-        chunkMsg[QStringLiteral("chunkIndex")] = idx;
-        chunkMsg[QStringLiteral("totalChunks")] = totalChunks;
-        chunkMsg[QStringLiteral("data")] = QString::fromLatin1(slice.toBase64());
-        out.append(serializeCompactJson(chunkMsg));
+        const qsizetype sliceLen = std::min<qsizetype>(kRawChunkBytes, totalSize - offset);
+        const QByteArray b64 = QByteArray::fromRawData(rawPtr + offset, sliceLen).toBase64();
+
+        QByteArray chunkJson;
+        chunkJson.reserve(prefix.size() + b64.size() + 24);
+        chunkJson.append(prefix);
+        chunkJson.append(QByteArray::number(idx));
+        chunkJson.append(",\"data\":\"");
+        chunkJson.append(b64);
+        chunkJson.append("\"}");
+        out.append(std::move(chunkJson));
     }
     return out;
 }
@@ -984,6 +1013,10 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
 }
 
 namespace {
+std::atomic<bool>& castPrewarmEnabledFlag() {
+    static std::atomic<bool> flag{true};
+    return flag;
+}
 QMutex& prewarmMutex() {
     static QMutex m;
     return m;
@@ -1079,8 +1112,16 @@ void warmCastMediaDiskCacheSync(const QString& fullPath, int maxDim, bool cover1
 }
 } // namespace
 
+void setCastPrewarmEnabled(bool enabled) {
+    castPrewarmEnabledFlag().store(enabled, std::memory_order_relaxed);
+}
+
+bool isCastPrewarmEnabled() {
+    return castPrewarmEnabledFlag().load(std::memory_order_relaxed);
+}
+
 void prewarmCastMediaCacheAsync(const QString& filePathOrMediaId, int maxDim, bool cover16x9) {
-    if (filePathOrMediaId.isEmpty() || QCoreApplication::closingDown()) return;
+    if (!isCastPrewarmEnabled() || filePathOrMediaId.isEmpty() || QCoreApplication::closingDown()) return;
 
     QString fullPath = filePathOrMediaId;
     if (fullPath.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {

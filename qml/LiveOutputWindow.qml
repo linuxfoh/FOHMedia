@@ -597,7 +597,7 @@ Rectangle {
         sharedLayoutProps: root.layoutProps
         slideText: ""
         nextSlideText: ""
-        globalBackgroundMedia: root.globalBackgroundMedia
+        globalBackgroundMedia: root.isStage ? "" : root.globalBackgroundMedia
         showBackground: !root.isTransparentLayout && !root.hasGlobalVideo
 
         renderBackground: !root.isTransparentLayout && !root.hasGlobalVideo
@@ -744,7 +744,7 @@ Rectangle {
         objectName: "sourceLayerA"
         anchors.fill: parent
         sourceItem: (root.dissolving && root.useShaderDissolve) ? slideLayerA : null
-        live: slideLayerA.isForegroundVideo
+        live: root.dissolving && root.useShaderDissolve && slideLayerA.isForegroundVideo
         hideSource: root.dissolving && root.useShaderDissolve
         smooth: true
         recursive: false
@@ -756,7 +756,7 @@ Rectangle {
         objectName: "sourceLayerB"
         anchors.fill: parent
         sourceItem: (root.dissolving && root.useShaderDissolve) ? slideLayerB : null
-        live: slideLayerB.isForegroundVideo
+        live: root.dissolving && root.useShaderDissolve && slideLayerB.isForegroundVideo
         hideSource: root.dissolving && root.useShaderDissolve
         smooth: true
         recursive: false

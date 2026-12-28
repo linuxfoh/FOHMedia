@@ -261,6 +261,12 @@ QSize MediaViewModel::getImageDimensions(const QString& filePath) const {
 
 QString MediaViewModel::thumbnailPathForFile(const QString& filePath) {
     if (filePath.isEmpty()) return QString();
+    // Fast O(1) lookup before touching QDir / QFileInfo path canonicalization
+    auto directIt = m_thumbCache.constFind(filePath);
+    if (directIt != m_thumbCache.constEnd()) {
+        return directIt->thumbPath;
+    }
+
     QString resolved = filePath;
     if (resolved.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
         resolved = QUrl(resolved).toLocalFile();
@@ -457,26 +463,40 @@ void MediaViewModel::finishCurrentThumbnailJob(const QImage& frameImg, qint64 du
     }
 
     if (succeeded && !frameImg.isNull() && !path.isEmpty() && !hash.isEmpty()) {
-        QImage scaled = frameImg;
-        if (scaled.width() > kThumbMaxW || scaled.height() > kThumbMaxH) {
-            scaled = scaled.scaled(kThumbMaxW, kThumbMaxH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        }
-        const QString outFile = thumbCacheDir() + QLatin1Char('/') + hash + QStringLiteral(".jpg");
-        if (scaled.save(outFile, "JPEG", 82)) {
-            m_thumbCache.insert(path, VideoThumbInfo{outFile, durationMs});
-            if (durationMs > 0) {
-                m_durationIndex.insert(hash, durationMs);
-                m_durationIndexDirty = true;
+        // Offload 4K -> 480x270 SmoothTransformation downscale and JPEG disk write to QThreadPool
+        // so live Native Display 60/120 Hz presentation never stalls on the Main GUI Thread.
+        QPointer<MediaViewModel> guard(this);
+        const QString outDir = thumbCacheDir();
+        QThreadPool::globalInstance()->start([guard, frameImg, path, hash, durationMs, outDir]() {
+            QImage scaled = frameImg;
+            if (scaled.width() > kThumbMaxW || scaled.height() > kThumbMaxH) {
+                scaled = scaled.scaled(kThumbMaxW, kThumbMaxH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
             }
-            const int row = findRowByPath(path);
-            if (row >= 0) {
-                const QModelIndex idx = index(row, 0);
-                emit dataChanged(idx, idx, {ThumbnailPathRole, DurationMsRole});
-            }
-            emit thumbnailReady(path);
-        } else {
-            m_failedThumbPaths.insert(path);
-        }
+            const QString outFile = outDir + QLatin1Char('/') + hash + QStringLiteral(".jpg");
+            const bool saved = scaled.save(outFile, "JPEG", 82);
+            if (!guard) return;
+            QMetaObject::invokeMethod(guard, [guard, path, hash, outFile, durationMs, saved]() {
+                if (!guard) return;
+                if (saved) {
+                    guard->m_thumbCache.insert(path, VideoThumbInfo{outFile, durationMs});
+                    if (durationMs > 0) {
+                        guard->m_durationIndex.insert(hash, durationMs);
+                        guard->m_durationIndexDirty = true;
+                    }
+                    const int row = guard->findRowByPath(path);
+                    if (row >= 0) {
+                        const QModelIndex idx = guard->index(row, 0);
+                        emit guard->dataChanged(idx, idx, {ThumbnailPathRole, DurationMsRole});
+                    }
+                    emit guard->thumbnailReady(path);
+                } else {
+                    guard->m_failedThumbPaths.insert(path);
+                }
+                if (!guard->m_thumbBusy && guard->m_thumbQueue.isEmpty()) {
+                    guard->flushDurationIndex();
+                }
+            }, Qt::QueuedConnection);
+        });
     } else if (!path.isEmpty()) {
         m_failedThumbPaths.insert(path);
     }

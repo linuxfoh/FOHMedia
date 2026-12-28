@@ -875,22 +875,29 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
                 entryBytes += c.size();
             }
 
+            // Keep host RAM cache lean (64 MiB max; skip caching single >24 MiB video chunk lists in RAM
+            // since cast_media_cache/*.mp4 is persisted on disk and clients track uploadedMediaOrder).
+            // This preserves ~192 MiB of host memory headroom for Native Display 4K textures & video decoders.
+            constexpr qsizetype kMaxMediaCacheBytes = 64 * 1024 * 1024;
+            constexpr qsizetype kMaxSingleCachedEntryBytes = 24 * 1024 * 1024;
             if (guard->m_encodedMediaChunkBytes.contains(cacheKey)) {
-                guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.value(cacheKey);
+                guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(cacheKey);
+                guard->m_encodedMediaCache.remove(cacheKey);
+                guard->m_encodedMediaCacheOrder.removeAll(cacheKey);
             }
-            guard->m_encodedMediaCache.insert(cacheKey, chunks);
-            guard->m_encodedMediaChunkBytes.insert(cacheKey, entryBytes);
-            guard->m_encodedMediaCacheBytes += entryBytes;
-            guard->m_encodedMediaCacheOrder.removeAll(cacheKey);
-            guard->m_encodedMediaCacheOrder.append(cacheKey);
+            if (entryBytes <= kMaxSingleCachedEntryBytes) {
+                guard->m_encodedMediaCache.insert(cacheKey, chunks);
+                guard->m_encodedMediaChunkBytes.insert(cacheKey, entryBytes);
+                guard->m_encodedMediaCacheBytes += entryBytes;
+                guard->m_encodedMediaCacheOrder.append(cacheKey);
 
-            constexpr qsizetype kMaxMediaCacheBytes = 256 * 1024 * 1024;
-            while ((guard->m_encodedMediaCacheOrder.size() > 24 ||
-                    guard->m_encodedMediaCacheBytes > kMaxMediaCacheBytes) &&
-                   guard->m_encodedMediaCacheOrder.size() > 1) {
-                const QString evicted = guard->m_encodedMediaCacheOrder.takeFirst();
-                guard->m_encodedMediaCache.remove(evicted);
-                guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(evicted);
+                while ((guard->m_encodedMediaCacheOrder.size() > 20 ||
+                        guard->m_encodedMediaCacheBytes > kMaxMediaCacheBytes) &&
+                       guard->m_encodedMediaCacheOrder.size() > 1) {
+                    const QString evicted = guard->m_encodedMediaCacheOrder.takeFirst();
+                    guard->m_encodedMediaCache.remove(evicted);
+                    guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(evicted);
+                }
             }
 
             if (guard->m_maxImageDim != encodeMaxDim) {

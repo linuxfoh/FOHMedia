@@ -94,4 +94,9 @@ void prewarmCastMediaCacheAsync(const QString& filePathOrMediaId,
                                 int maxDim = 3840,
                                 bool cover16x9 = false);
 
+/// Enable/disable background editor Cast disk-cache pre-warming (automatically disabled on pure
+/// native-display setups with zero Chromecast screens configured so 100% of CPU/GPU stays dedicated to native output).
+void setCastPrewarmEnabled(bool enabled);
+bool isCastPrewarmEnabled();
+
 } // namespace StageProtocol

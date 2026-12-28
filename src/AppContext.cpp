@@ -1,5 +1,6 @@
 #include "Library.h"
 #include "ShowSerializer.h"
+#include "StageProtocol.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -77,9 +78,11 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
 
     auto syncChromecastPassiveDiscovery = [this]() {
         if (!m_chromecastManager || !m_screenModel) return;
+        bool hasAnyChromecastScreen = false;
         bool needPassiveMdns = false;
         for (const auto& s : m_screenModel->screens()) {
             if (!s.disabled && s.isChromecastDisplay()) {
+                hasAnyChromecastScreen = true;
                 for (const auto& t : s.chromecastTargets) {
                     if (!t.isManual && !t.host.trimmed().isEmpty()) {
                         needPassiveMdns = true;
@@ -87,8 +90,9 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
                     }
                 }
             }
-            if (needPassiveMdns) break;
         }
+        // Pure Native Display rigs (0 Chromecast screens) skip background Cast MP4 pre-warming completely
+        StageProtocol::setCastPrewarmEnabled(hasAnyChromecastScreen);
         m_chromecastManager->setPassiveDiscoveryRequired(needPassiveMdns);
     };
     QObject::connect(m_screenModel, &ScreenModel::screensChanged, this, syncChromecastPassiveDiscovery);

@@ -70,8 +70,14 @@ Rectangle {
     Connections {
         target: AppContext.videoMediaModel
         enabled: root.visible && !root.playVideos && (root.isForegroundVideo || root.isBackgroundVideo)
-        function onThumbnailReady() {
-            root.videoThumbRev++;
+        function onThumbnailReady(readyPath) {
+            // Only invalidate when the newly generated thumbnail matches this preview's active video
+            let fn = String(readyPath || "").split("/").pop().toLowerCase();
+            let fgFn = root.isForegroundVideo ? root.foregroundMedia.split("/").pop().toLowerCase() : "";
+            let bgFn = root.isBackgroundVideo ? root.effectiveBackgroundPath.split("/").pop().toLowerCase() : "";
+            if (!fn || fn === fgFn || fn === bgFn) {
+                root.videoThumbRev++;
+            }
         }
     }
 
@@ -319,10 +325,12 @@ Rectangle {
                 asynchronous: true
                 smooth: true
                 readonly property bool isActiveSlot: slideImageBox.activeIsA
-                visible: slideImageBox.cornerRadius === 0 && (isActiveSlot || source.toString() !== "")
+                readonly property bool hasImageSource: !slideImageBox.useLiveVideoPlayer && source.toString() !== ""
+                visible: !slideImageBox.useLiveVideoPlayer && slideImageBox.cornerRadius === 0 && (isActiveSlot || hasImageSource)
                 opacity: isActiveSlot ? 1.0 : 0.0
                 z: isActiveSlot ? 1 : 0
-                layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0 && isActiveSlot
+                // Never allocate a 4K offscreen FBO texture when live video is active or slot is empty
+                layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0 && isActiveSlot && hasImageSource
                 layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 layer.smooth: true
 
@@ -341,10 +349,11 @@ Rectangle {
                 asynchronous: true
                 smooth: true
                 readonly property bool isActiveSlot: !slideImageBox.activeIsA
-                visible: slideImageBox.cornerRadius === 0 && (isActiveSlot || source.toString() !== "")
+                readonly property bool hasImageSource: !slideImageBox.useLiveVideoPlayer && source.toString() !== ""
+                visible: !slideImageBox.useLiveVideoPlayer && slideImageBox.cornerRadius === 0 && (isActiveSlot || hasImageSource)
                 opacity: isActiveSlot ? 1.0 : 0.0
                 z: isActiveSlot ? 1 : 0
-                layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0 && isActiveSlot
+                layer.enabled: root.visible && slideImageBox.visible && slideImageBox.cornerRadius > 0 && isActiveSlot && hasImageSource
                 layer.textureSize: Qt.size(slideImageBox.targetDecodeW, slideImageBox.targetDecodeH)
                 layer.smooth: true
 
@@ -409,22 +418,17 @@ Rectangle {
                             }
 
                             onMediaStatusChanged: {
-                                if (mediaStatus === MediaPlayer.LoadedMedia ||
-                                    mediaStatus === MediaPlayer.BufferedMedia ||
-                                    mediaStatus === MediaPlayer.EndOfMedia ||
-                                    mediaStatus === MediaPlayer.InvalidMedia) {
+                                // Only mark fallback-ready on terminal/error states; normal playback waits for
+                                // videoSink.onVideoFrameChanged so Cut/Dissolve never swaps before Frame 0 decodes.
+                                if (mediaStatus === MediaPlayer.EndOfMedia ||
+                                    mediaStatus === MediaPlayer.InvalidMedia ||
+                                    mediaStatus === MediaPlayer.NoMedia) {
                                     fgVideoContainer.videoReady = true;
                                 }
                             }
 
                             onErrorOccurred: {
                                 fgVideoContainer.videoReady = true;
-                            }
-
-                            Component.onCompleted: {
-                                if (source.toString() !== "") {
-                                    fgVideoPlayer.play();
-                                }
                             }
 
                             Component.onDestruction: {

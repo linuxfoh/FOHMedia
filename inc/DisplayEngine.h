@@ -259,6 +259,9 @@ private:
     void syncChromecastImageConfig();
     void updateChromecastOutputs(bool forceLayoutRefresh = false);
     void refreshChromecastPrefetch();
+    const StageProtocol::LayoutPayload& getCachedLayoutPayload(const QString& layoutName,
+                                                               const QString& screenName,
+                                                               const QString& deckBgMedia) const;
     QJsonObject buildChromecastStateJson() const;
     QString resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const;
     SlideLayout loadSlideLayout(const QString& layoutName) const;
@@ -274,6 +277,8 @@ private:
     QList<SlideData> m_deck;
     QStringList m_minimapTypes;
     mutable QHash<QString, QString> m_defaultLayoutFileCache;
+    mutable QHash<QString, StageProtocol::LayoutPayload> m_cachedLayoutPayloads;
+    mutable quint64 m_cachedLayoutPayloadsGen = 0;
     int m_currentSlideIndex = 0;
     
     QString m_transitionType = "Cut";

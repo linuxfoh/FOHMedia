@@ -4074,11 +4074,15 @@ private slots:
         QCOMPARE(frozenPrev["globalBackgroundMedia"].toString(), QStringLiteral("motion_bg.mp4"));
         QCOMPARE(frozenPrev["clearForeground"].toBool(), true);
 
-        // Stage was NOT locked, so Stage shows Slide 1 + new background
+        // Stage was NOT locked, so Stage shows Slide 1 (and Stage never inherits deck globalBackgroundMedia);
+        // any non-Stage unlocked screen (e.g. "Lobby") receives the live new_bg.mp4 background.
         QVariantMap stagePrev = engine.screenEffectivePreviewState(QStringLiteral("Stage"));
         QCOMPARE(stagePrev["locked"].toBool(), false);
         QCOMPARE(stagePrev["slideText"].toString(), QStringLiteral("First Slide"));
-        QCOMPARE(stagePrev["globalBackgroundMedia"].toString(), QStringLiteral("new_bg.mp4"));
+        QCOMPARE(stagePrev["globalBackgroundMedia"].toString(), QString());
+        QVariantMap lobbyPrev = engine.screenEffectivePreviewState(QStringLiteral("Lobby"));
+        QCOMPARE(lobbyPrev["slideText"].toString(), QStringLiteral("First Slide"));
+        QCOMPARE(lobbyPrev["globalBackgroundMedia"].toString(), QStringLiteral("new_bg.mp4"));
 
         // 4. Unlocking Audience resets pre-lock clear flags and immediately catches up to Slide 1 + new_bg.mp4
         engine.setScreenLocked(QStringLiteral("Audience"), false);
@@ -5861,8 +5865,34 @@ private slots:
             QFile htmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/index.html");
             QVERIFY(htmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString htmlContent = QString::fromUtf8(htmlFile.readAll());
-            QVERIFY(htmlContent.contains("styles.css?v=3"));
-            QVERIFY(htmlContent.contains("receiver.js?v=3"));
+            QVERIFY(htmlContent.contains("styles.css?v=4"));
+            QVERIFY(htmlContent.contains("receiver.js?v=4"));
+            QVERIFY(rxContent.contains("_syncTimerLoopState"));
+            QVERIFY(rxContent.contains("clockFormattersByTz"));
+
+            // Verify zero-UTF16 direct Base64 framing preserves exact Unicode & escaped characters in mediaId
+            QTemporaryDir escDir;
+            QVERIFY(escDir.isValid());
+            const QString unicodeMediaId = QStringLiteral("Folder\\\"Quote/Screen Recording 11.51.35\u202FPM.mp4");
+            const QString tmpMp4Path = escDir.filePath(QStringLiteral("unicode_test.mp4"));
+            {
+                QFile f(tmpMp4Path);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write(QByteArrayLiteral("\x00\x00\x00\x18""ftypmp42\x00\x00\x00\x00mp42isom"));
+            }
+            const QList<QByteArray> escChunks = StageProtocol::buildMediaChunkPayloads(unicodeMediaId, tmpMp4Path, 3840, false);
+            QCOMPARE(escChunks.size(), 1);
+            QJsonParseError parseErr;
+            const QJsonDocument parsedDoc = QJsonDocument::fromJson(escChunks.first(), &parseErr);
+            QCOMPARE(parseErr.error, QJsonParseError::NoError);
+            QCOMPARE(parsedDoc.object().value(QStringLiteral("mediaId")).toString(), unicodeMediaId);
+            QCOMPARE(parsedDoc.object().value(QStringLiteral("mimeType")).toString(), QStringLiteral("video/mp4"));
+
+            // Verify Native-only prewarm gate disables background Cast pre-warming when 0 Cast screens exist
+            const bool prevPrewarm = StageProtocol::isCastPrewarmEnabled();
+            StageProtocol::setCastPrewarmEnabled(false);
+            QCOMPARE(StageProtocol::isCastPrewarmEnabled(), false);
+            StageProtocol::setCastPrewarmEnabled(prevPrewarm);
         }
 
         // 5. Deck switch (no video bg -> video bg) and Slide 0 (blank [Intro]) -> Slide 1 (text) transition:
@@ -6058,6 +6088,16 @@ private slots:
             }
             QCOMPARE(advanceLayoutCount, 0);
             QCOMPARE(advanceSlideText, QStringLiteral("Joy to the world"));
+
+            // 5c. Stage monitor preview & physical Stage window must NOT inherit deck globalBackgroundMedia
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Audience")).value(QStringLiteral("globalBackgroundMedia")).toString(),
+                     QStringLiteral("christmas_motion_loop.mp4"));
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Stage")).value(QStringLiteral("globalBackgroundMedia")).toString(),
+                     QString());
+            engine.setScreenLocked(QStringLiteral("Stage"), true);
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Stage")).value(QStringLiteral("globalBackgroundMedia")).toString(),
+                     QString());
+            engine.setScreenLocked(QStringLiteral("Stage"), false);
 
             wsSock.disconnectFromHost();
             engine.stop();

@@ -294,6 +294,7 @@ void DisplayEngine::applyLiveRootMetadata(QQuickItem* root) const {
 QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName) const {
     QVariantMap out;
     const QString key = normalizeScreenKey(screenName);
+    const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
     const auto it = m_screenControls.constFind(key);
 
     if (it != m_screenControls.constEnd() && it->locked) {
@@ -301,7 +302,7 @@ QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName
         out[QStringLiteral("slideText")] = it->frozenSlideText;
         out[QStringLiteral("nextSlideText")] = it->frozenNextSlideText;
         out[QStringLiteral("foregroundMedia")] = it->frozenForegroundMedia;
-        out[QStringLiteral("globalBackgroundMedia")] = it->frozenGlobalBackgroundMedia;
+        out[QStringLiteral("globalBackgroundMedia")] = isStage ? QString() : it->frozenGlobalBackgroundMedia;
         out[QStringLiteral("clearForeground")] = it->frozenClearForeground;
         out[QStringLiteral("clearBackground")] = it->frozenClearBackground;
         out[QStringLiteral("locked")] = true;
@@ -328,7 +329,7 @@ QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName
     out[QStringLiteral("slideText")] = currentSlideText();
     out[QStringLiteral("nextSlideText")] = currentNextSlideText();
     out[QStringLiteral("foregroundMedia")] = currentSlide.foregroundImage;
-    out[QStringLiteral("globalBackgroundMedia")] = m_globalBackgroundMedia;
+    out[QStringLiteral("globalBackgroundMedia")] = isStage ? QString() : m_globalBackgroundMedia;
     out[QStringLiteral("clearForeground")] = (it != m_screenControls.constEnd()) ? it->clearForeground : false;
     out[QStringLiteral("clearBackground")] = (it != m_screenControls.constEnd()) ? it->clearBackground : false;
     out[QStringLiteral("locked")] = false;
@@ -446,7 +447,7 @@ void DisplayEngine::setScreenLockedInternal(const QString& screenName, bool lock
             st.frozenSlideText = currentSlideText();
             st.frozenNextSlideText = currentNextSlideText();
             st.frozenForegroundMedia = currentSlide.foregroundImage;
-            st.frozenGlobalBackgroundMedia = m_globalBackgroundMedia;
+            st.frozenGlobalBackgroundMedia = isStage ? QString() : m_globalBackgroundMedia;
             st.frozenSlideIndex = m_currentSlideIndex;
             st.frozenClearForeground = st.clearForeground;
             st.frozenClearBackground = st.clearBackground;
@@ -660,20 +661,12 @@ QJsonArray DisplayEngine::getLayoutTimers(const QString& layoutName) const {
 }
 
 bool DisplayEngine::currentNextAllCaps() const {
-    // Determine the next allCaps state based on current stage layout
     if (m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size()) {
-        const auto& slide = m_deck[m_currentSlideIndex];
-        QString layoutFile = slide.layouts.value("Stage", "StageDefault.fohl");
-        if (!layoutFile.endsWith(".fohl")) layoutFile += ".fohl";
-        QString layoutPath = QDir(Library::layoutsDir()).filePath(layoutFile);
-        
-        QFile file(layoutPath);
-        if (file.open(QIODevice::ReadOnly)) {
-            QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-            if (doc.isObject()) {
-                SlideLayout layout = SlideLayout::fromJson(doc.object());
-                return layout.nextAllCaps;
-            }
+        QString layoutName = m_deck[m_currentSlideIndex].layouts.value(QStringLiteral("Stage"), QStringLiteral("StageDefault"));
+        if (layoutName.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) layoutName.chop(5);
+        const QVariantMap props = Library::getLayoutProperties(layoutName);
+        if (!props.isEmpty()) {
+            return props.value(QStringLiteral("nextAllCaps"), false).toBool();
         }
     }
     return false;
@@ -681,18 +674,11 @@ bool DisplayEngine::currentNextAllCaps() const {
 
 int DisplayEngine::currentNextAlignment() const {
     if (m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size()) {
-        const auto& slide = m_deck[m_currentSlideIndex];
-        QString layoutFile = slide.layouts.value("Stage", "StageDefault.fohl");
-        if (!layoutFile.endsWith(".fohl")) layoutFile += ".fohl";
-        QString layoutPath = QDir(Library::layoutsDir()).filePath(layoutFile);
-        
-        QFile file(layoutPath);
-        if (file.open(QIODevice::ReadOnly)) {
-            QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-            if (doc.isObject()) {
-                SlideLayout layout = SlideLayout::fromJson(doc.object());
-                return static_cast<int>(layout.nextAlignment);
-            }
+        QString layoutName = m_deck[m_currentSlideIndex].layouts.value(QStringLiteral("Stage"), QStringLiteral("StageDefault"));
+        if (layoutName.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) layoutName.chop(5);
+        const QVariantMap props = Library::getLayoutProperties(layoutName);
+        if (!props.isEmpty()) {
+            return props.value(QStringLiteral("nextAlignment"), static_cast<int>(Qt::AlignCenter)).toInt();
         }
     }
     return Qt::AlignCenter;
@@ -1048,34 +1034,50 @@ void DisplayEngine::jumpToSlide(size_t index) {
     emit currentSlideChanged();
 }
 
+const StageProtocol::LayoutPayload& DisplayEngine::getCachedLayoutPayload(const QString& layoutName,
+                                                                          const QString& screenName,
+                                                                          const QString& deckBgMedia) const {
+    const quint64 curGen = Library::layoutCacheGeneration();
+    if (m_cachedLayoutPayloadsGen != curGen) {
+        m_cachedLayoutPayloads.clear();
+        m_cachedLayoutPayloadsGen = curGen;
+    }
+
+    const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
+    const QString bgOverride = isStage ? QString() : deckBgMedia;
+    const QString lowerName = layoutName.toLower();
+    const QString key = lowerName + QLatin1Char('|') + bgOverride;
+    auto it = m_cachedLayoutPayloads.find(key);
+    if (it == m_cachedLayoutPayloads.end()) {
+        // Bound cache growth across hundreds of layout/background combinations
+        if (m_cachedLayoutPayloads.size() > 128) {
+            m_cachedLayoutPayloads.clear();
+        }
+        const bool isDisabled = lowerName.isEmpty() || (lowerName == QLatin1String("disabled"));
+        it = m_cachedLayoutPayloads.insert(
+            key,
+            StageProtocol::buildLayoutPayload(loadSlideLayout(layoutName), layoutName, isDisabled, bgOverride));
+    }
+    return it.value();
+}
+
 void DisplayEngine::clearLayoutCache() {
     m_defaultLayoutFileCache.clear();
+    m_cachedLayoutPayloads.clear();
 }
 
 void DisplayEngine::onLayoutSaved(const QString& layoutName) {
     m_defaultLayoutFileCache.clear();
+    m_cachedLayoutPayloads.clear();
     if (!m_running || layoutName.isEmpty()) return;
     QString normalized = layoutName;
     if (normalized.endsWith(QLatin1String(".fohl"))) normalized.chop(5);
-
-    QHash<QString, StageProtocol::LayoutPayload> builtPayloads;
-    auto ensureBuiltForScreen = [&](const QString& screenName) -> const StageProtocol::LayoutPayload& {
-        const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
-        const QString bgOverride = isStage ? QString() : m_globalBackgroundMedia;
-        const QString key = normalized.toLower() + QLatin1Char('|') + bgOverride;
-        auto it = builtPayloads.find(key);
-        if (it == builtPayloads.end()) {
-            const bool isDisabled = (normalized.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
-            it = builtPayloads.insert(key, StageProtocol::buildLayoutPayload(loadSlideLayout(normalized), normalized, isDisabled, bgOverride));
-        }
-        return it.value();
-    };
 
     for (const auto& item : m_screenViews) {
         if (!item.chromecastOutput) continue;
         if (isScreenLocked(item.screenName)) continue;
         if (item.chromecastOutput->currentLayoutName().compare(normalized, Qt::CaseInsensitive) == 0) {
-            item.chromecastOutput->updateLayout(ensureBuiltForScreen(item.screenName));
+            item.chromecastOutput->updateLayout(getCachedLayoutPayload(normalized, item.screenName, m_globalBackgroundMedia));
         }
     }
 
@@ -1084,7 +1086,7 @@ void DisplayEngine::onLayoutSaved(const QString& layoutName) {
             if (isScreenLocked(it.key())) continue;
             const QString cachedLayout = it.value().section(QLatin1Char('|'), 0, 0);
             if (cachedLayout.compare(normalized, Qt::CaseInsensitive) == 0) {
-                const auto& payload = ensureBuiltForScreen(it.key());
+                const auto& payload = getCachedLayoutPayload(normalized, it.key(), m_globalBackgroundMedia);
                 m_webStageServer->updateScreenLayout(it.key(), payload);
                 it.value() = normalized + QLatin1Char('|') + payload.backgroundImage;
             }
@@ -1275,25 +1277,13 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
 
     // Build & serialize live state JSON ONCE and deduplicate layout disk reads + JSON encoding
     // across all Chromecasts and Web/Tablet viewers sharing the same layout.
+    if (forceLayoutRefresh) {
+        m_cachedLayoutPayloads.clear();
+    }
     const QJsonObject baseStateObj = buildChromecastStateJson();
     const QByteArray stateUtf8 = StageProtocol::serializeCompactJson(baseStateObj);
-    QHash<QString, StageProtocol::LayoutPayload> builtLayouts;
-    auto getOrBuildLayoutWithBg = [&](const QString& layoutName,
-                                      const QString& screenName,
-                                      const QString& deckBgMedia) -> const StageProtocol::LayoutPayload& {
-        const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
-        const QString bgOverride = isStage ? QString() : deckBgMedia;
-        const QString lowerName = layoutName.toLower();
-        const QString key = lowerName + QLatin1Char('|') + bgOverride;
-        auto it = builtLayouts.find(key);
-        if (it == builtLayouts.end()) {
-            const bool isDisabled = lowerName.isEmpty() || (lowerName == QLatin1String("disabled"));
-            it = builtLayouts.insert(key, StageProtocol::buildLayoutPayload(loadSlideLayout(layoutName), layoutName, isDisabled, bgOverride));
-        }
-        return it.value();
-    };
     auto getOrBuildLayout = [&](const QString& layoutName, const QString& screenName) -> const StageProtocol::LayoutPayload& {
-        return getOrBuildLayoutWithBg(layoutName, screenName, m_globalBackgroundMedia);
+        return getCachedLayoutPayload(layoutName, screenName, m_globalBackgroundMedia);
     };
 
     for (const auto& item : m_screenViews) {
@@ -1395,20 +1385,10 @@ void DisplayEngine::refreshChromecastPrefetch() {
         }
     }
 
-    QHash<QString, StageProtocol::LayoutPayload> builtLayouts;
     auto getLayoutInfo = [&](const QString& layoutName,
                              const QString& screenName,
                              const QString& deckBgMedia) -> const StageProtocol::LayoutPayload& {
-        const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
-        const QString bgOverride = isStage ? QString() : deckBgMedia;
-        const QString lowerName = layoutName.toLower();
-        const QString key = lowerName + QLatin1Char('|') + bgOverride;
-        auto it = builtLayouts.find(key);
-        if (it == builtLayouts.end()) {
-            const bool isDisabled = lowerName.isEmpty() || (lowerName == QLatin1String("disabled"));
-            it = builtLayouts.insert(key, StageProtocol::buildLayoutPayload(loadSlideLayout(layoutName), layoutName, isDisabled, bgOverride));
-        }
-        return it.value();
+        return getCachedLayoutPayload(layoutName, screenName, deckBgMedia);
     };
 
     for (const auto& item : m_screenViews) {
@@ -1908,12 +1888,13 @@ void DisplayEngine::reconcileActiveOutputs() {
             for (const auto& item : m_screenViews) {
                 if (normalizeScreenKey(item.screenName) != normalizeScreenKey(addedName)) continue;
                 if (QQuickItem* root = item.rootObject()) {
+                    const bool isStage = (item.screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
                     root->setProperty("layoutName", ctrlIt->frozenLayoutName);
                     root->setProperty("slideText", ctrlIt->frozenSlideText);
                     root->setProperty("nextSlideText", ctrlIt->frozenNextSlideText);
                     root->setProperty("transitionType", QStringLiteral("Cut"));
                     root->setProperty("transitionDurationMs", 0);
-                    root->setProperty("globalBackgroundMedia", ctrlIt->frozenGlobalBackgroundMedia);
+                    root->setProperty("globalBackgroundMedia", isStage ? QString() : ctrlIt->frozenGlobalBackgroundMedia);
                     root->setProperty("foregroundMedia", ctrlIt->frozenForegroundMedia);
                     root->setProperty("clearForeground", ctrlIt->frozenClearForeground);
                     root->setProperty("clearBackground", ctrlIt->frozenClearBackground);
@@ -1932,11 +1913,7 @@ void DisplayEngine::reconcileActiveOutputs() {
                     if (item.virtualOutput) item.virtualOutput->renderNextFrame();
                 }
                 if (item.chromecastOutput) {
-                    const bool isDis = ctrlIt->frozenLayoutName.isEmpty() ||
-                                       (ctrlIt->frozenLayoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
-                    const bool isStage = (item.screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
-                    const QString bgOv = isStage ? QString() : ctrlIt->frozenGlobalBackgroundMedia;
-                    item.chromecastOutput->updateLayout(StageProtocol::buildLayoutPayload(loadSlideLayout(ctrlIt->frozenLayoutName), ctrlIt->frozenLayoutName, isDis, bgOv));
+                    item.chromecastOutput->updateLayout(getCachedLayoutPayload(ctrlIt->frozenLayoutName, item.screenName, ctrlIt->frozenGlobalBackgroundMedia));
                     const QJsonObject screenObj = buildChromecastStateJsonForScreen(item.screenName, buildChromecastStateJson());
                     item.chromecastOutput->updateState(StageProtocol::serializeCompactJson(screenObj), screenObj.value(QStringLiteral("foregroundImage")).toString());
                 }
@@ -1944,11 +1921,7 @@ void DisplayEngine::reconcileActiveOutputs() {
             if (m_webStageServer) {
                 for (auto it = m_activeWebScreens.begin(); it != m_activeWebScreens.end(); ++it) {
                     if (normalizeScreenKey(it.key()) != normalizeScreenKey(addedName)) continue;
-                    const bool isDis = ctrlIt->frozenLayoutName.isEmpty() ||
-                                       (ctrlIt->frozenLayoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
-                    const bool isStage = (it.key().compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
-                    const QString bgOv = isStage ? QString() : ctrlIt->frozenGlobalBackgroundMedia;
-                    const auto payload = StageProtocol::buildLayoutPayload(loadSlideLayout(ctrlIt->frozenLayoutName), ctrlIt->frozenLayoutName, isDis, bgOv);
+                    const auto& payload = getCachedLayoutPayload(ctrlIt->frozenLayoutName, it.key(), ctrlIt->frozenGlobalBackgroundMedia);
                     m_webStageServer->updateScreenLayout(it.key(), payload);
                     it.value() = ctrlIt->frozenLayoutName + QLatin1Char('|') + payload.backgroundImage;
                     const QJsonObject screenObj = buildChromecastStateJsonForScreen(it.key(), buildChromecastStateJson());
@@ -1984,13 +1957,14 @@ void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
         if (normalizeScreenKey(item.screenName) != targetKey) continue;
 
         if (QQuickItem* root = item.rootObject()) {
+            const bool isStage = (item.screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
             const QString layout = resolveLayoutForScreen(item.screenName, currentSlide);
             root->setProperty("layoutName", layout);
             root->setProperty("slideText", slideText);
             root->setProperty("nextSlideText", nextSlideLines);
             root->setProperty("transitionType", m_transitionType);
             root->setProperty("transitionDurationMs", m_transitionDurationMs);
-            root->setProperty("globalBackgroundMedia", m_globalBackgroundMedia);
+            root->setProperty("globalBackgroundMedia", isStage ? QString() : m_globalBackgroundMedia);
             root->setProperty("foregroundMedia", currentSlide.foregroundImage);
             root->setProperty("clearForeground", clearFg);
             root->setProperty("clearBackground", clearBg);
@@ -2004,11 +1978,7 @@ void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
 
         if (item.chromecastOutput) {
             const QString targetLayout = resolveLayoutForChromecastScreen(item.screenName, currentSlide);
-            const bool isDisabled = targetLayout.isEmpty() ||
-                                    (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
-            const bool isStage = (item.screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
-            const QString bgOv = isStage ? QString() : m_globalBackgroundMedia;
-            const auto payload = StageProtocol::buildLayoutPayload(loadSlideLayout(targetLayout), targetLayout, isDisabled, bgOv);
+            const auto& payload = getCachedLayoutPayload(targetLayout, item.screenName, m_globalBackgroundMedia);
             if (!item.chromecastOutput->hasLayout() ||
                 item.chromecastOutput->currentLayoutName() != targetLayout ||
                 item.chromecastOutput->currentBackgroundImage() != payload.backgroundImage) {
@@ -2025,11 +1995,7 @@ void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
         for (auto it = m_activeWebScreens.begin(); it != m_activeWebScreens.end(); ++it) {
             if (normalizeScreenKey(it.key()) != targetKey) continue;
             const QString targetLayout = resolveLayoutForChromecastScreen(it.key(), currentSlide);
-            const bool isDisabled = targetLayout.isEmpty() ||
-                                    (targetLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0);
-            const bool isStage = (it.key().compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
-            const QString bgOv = isStage ? QString() : m_globalBackgroundMedia;
-            const auto payload = StageProtocol::buildLayoutPayload(loadSlideLayout(targetLayout), targetLayout, isDisabled, bgOv);
+            const auto& payload = getCachedLayoutPayload(targetLayout, it.key(), m_globalBackgroundMedia);
             const QString targetSig = targetLayout + QLatin1Char('|') + payload.backgroundImage;
             if (it.value() != targetSig) {
                 m_webStageServer->updateScreenLayout(it.key(), payload);
@@ -2133,7 +2099,7 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             root->setProperty("nextSlideText", nextSlideLines);
             root->setProperty("transitionType", transType);
             root->setProperty("transitionDurationMs", transDur);
-            root->setProperty("globalBackgroundMedia", bgMedia);
+            root->setProperty("globalBackgroundMedia", isStage ? QString() : bgMedia);
             root->setProperty("foregroundMedia", currentSlide.foregroundImage);
             root->setProperty("clearForeground", isScreenForegroundCleared(sName));
             root->setProperty("clearBackground", isScreenBackgroundCleared(sName));

@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#000000" />
   <title>FOHMedia Stage Display</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
   <div id="viewport">
@@ -48,11 +48,11 @@
       var params = new URLSearchParams(window.location.search);
       var isLocalWebClient = params.has("screen") || window.location.protocol === "http:" || window.parent !== window;
       if (isLocalWebClient) {
-        loadScript("receiver.js?v=3");
+        loadScript("receiver.js?v=4");
       } else {
         // Chromecast HTTPS mode: ensure CAF SDK finishes loading before receiver.js runs
         loadScript("https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js", function () {
-          loadScript("receiver.js?v=3");
+          loadScript("receiver.js?v=4");
         });
       }
     })();

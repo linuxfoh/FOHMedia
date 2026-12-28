@@ -51,16 +51,23 @@
     return `${pad2(mins)}:${pad2(secs)}`;
   }
 
+  const clockFormattersByTz = new Map();
+
   function getClockParts(epochMs, timezone, utcOffsetSec) {
     if (timezone) {
       try {
-        const fmt = new Intl.DateTimeFormat("en-US", {
-          timeZone: timezone,
-          hourCycle: "h23",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit"
-        });
+        let fmt = clockFormattersByTz.get(timezone);
+        if (!fmt) {
+          fmt = new Intl.DateTimeFormat("en-US", {
+            timeZone: timezone,
+            hourCycle: "h23",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit"
+          });
+          if (clockFormattersByTz.size > 16) clockFormattersByTz.clear();
+          clockFormattersByTz.set(timezone, fmt);
+        }
         const parts = fmt.formatToParts(new Date(epochMs));
         let h = 0, m = 0, s = 0;
         for (const p of parts) {
@@ -219,8 +226,8 @@
       this._boundDprChange = onViewportChange;
       onViewportChange();
 
+      this._timerTickId = null;
       this._boundTick = this._tickLoop.bind(this);
-      requestAnimationFrame(this._boundTick);
     }
 
     _watchDevicePixelRatio() {
@@ -462,6 +469,7 @@
       }
       this.widgetDomMap.clear();
       this.timerDomEntries = [];
+      this._syncTimerLoopState();
       this.canvasEl.style.display = "none";
       this.waitingEl.style.display = "flex";
       if (this.waitingStatusEl && statusText) {
@@ -1034,6 +1042,7 @@
       }
       this.widgetDomMap.clear();
       this.timerDomEntries = [];
+      this._syncTimerLoopState();
 
       if (layoutMsg.disabled) {
         this._applyBackgroundMedia("", false);
@@ -1178,6 +1187,7 @@
           this.timerDomEntries.push(record);
         }
       }
+      this._syncTimerLoopState();
     }
 
     _applyState(stateMsg) {
@@ -1421,9 +1431,27 @@
       }
     }
 
+    _syncTimerLoopState() {
+      // Zero JS wakeups on Audience layouts without timers so 4K video playback runs purely on MediaCodec/SurfaceFlinger
+      if (this.timerDomEntries.length === 0 || !this.layout || this.layout.disabled) {
+        if (this._timerTickId !== null) {
+          clearTimeout(this._timerTickId);
+          this._timerTickId = null;
+        }
+        return;
+      }
+      if (this._timerTickId === null) {
+        this._timerTickId = setTimeout(this._boundTick, 200);
+      }
+    }
+
     _tickLoop() {
+      this._timerTickId = null;
+      if (this.timerDomEntries.length === 0 || !this.layout || this.layout.disabled) {
+        return;
+      }
       this._renderTimers(false);
-      requestAnimationFrame(this._boundTick);
+      this._timerTickId = setTimeout(this._boundTick, 200);
     }
 
     _showIdentify(msg) {
