@@ -255,14 +255,14 @@ Rectangle {
 
     Timer {
         id: dissolveReadyTimeout
-        interval: 300
+        interval: 1500
         repeat: false
         onTriggered: root.startPendingDissolve()
     }
 
     Timer {
         id: cutReadyTimeout
-        interval: 300
+        interval: 1500
         repeat: false
         onTriggered: root.commitPendingCut()
     }

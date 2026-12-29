@@ -164,6 +164,120 @@
     return /\.(?:mp4|m4v|mov|webm|avi|mkv)$/i.test(String(mediaId || ""));
   }
 
+  function hexByte(b) {
+    return (b & 0xff).toString(16).padStart(2, "0");
+  }
+
+  function uint8ArraysEqual(a, b) {
+    if (!a || !b || a.byteLength !== b.byteLength) return false;
+    for (let i = 0; i < a.byteLength; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Parses a W3C MSE fragmented MP4 (`ftyp + moov + moof + mdat`) produced by `encodeStillImageToMp4()`.
+   * Returns `{ codec, initBytes, mediaBytes, fullBytes }` when valid and supported by `MediaSource`,
+   * or `null` for regular non-fragmented MP4s / environments without MSE.
+   */
+  function parseFmp4Segments(bytes) {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength < 64) return null;
+    if (typeof MediaSource !== "function" || typeof MediaSource.isTypeSupported !== "function") {
+      return null;
+    }
+
+    let pos = 0;
+    let moovStart = -1;
+    let moovEnd = -1;
+    let moofStart = -1;
+    let mdatEnd = -1;
+    const len = bytes.byteLength;
+
+    while (pos + 8 <= len) {
+      const boxSize =
+        ((bytes[pos] << 24) >>> 0) +
+        ((bytes[pos + 1] << 16) >>> 0) +
+        ((bytes[pos + 2] << 8) >>> 0) +
+        (bytes[pos + 3] >>> 0);
+      if (boxSize < 8 || pos + boxSize > len) break;
+
+      const c0 = bytes[pos + 4];
+      const c1 = bytes[pos + 5];
+      const c2 = bytes[pos + 6];
+      const c3 = bytes[pos + 7];
+      // 'moov' = 0x6d 0x6f 0x6f 0x76
+      if (c0 === 0x6d && c1 === 0x6f && c2 === 0x6f && c3 === 0x76) {
+        moovStart = pos;
+        moovEnd = pos + boxSize;
+      } else if (c0 === 0x6d && c1 === 0x6f && c2 === 0x6f && c3 === 0x66) {
+        // 'moof' = 0x6d 0x6f 0x6f 0x66
+        if (moofStart < 0) moofStart = pos;
+      } else if (c0 === 0x6d && c1 === 0x64 && c2 === 0x61 && c3 === 0x74) {
+        // 'mdat' = 0x6d 0x64 0x61 0x74
+        if (moofStart >= 0) mdatEnd = pos + boxSize;
+      }
+      pos += boxSize;
+    }
+
+    if (moovStart < 0 || moofStart <= 0 || mdatEnd <= moofStart) {
+      return null;
+    }
+
+    // Locate 'avcC' inside `moov` to build exact RFC-6381 `avc1.PPCCLL` codec string
+    let codec = 'video/mp4; codecs="avc1.640033"';
+    for (let i = moovStart + 8; i + 8 <= moovEnd; i++) {
+      if (bytes[i] === 0x61 && bytes[i + 1] === 0x76 && bytes[i + 2] === 0x63 && bytes[i + 3] === 0x43) {
+        const ver = bytes[i + 4];
+        if (ver === 1) {
+          const prof = hexByte(bytes[i + 5]);
+          const compat = hexByte(bytes[i + 6]);
+          const level = hexByte(bytes[i + 7]);
+          codec = `video/mp4; codecs="avc1.${prof}${compat}${level}"`;
+          break;
+        }
+      }
+    }
+
+    if (!MediaSource.isTypeSupported(codec)) {
+      const genericHigh = 'video/mp4; codecs="avc1.640033"';
+      if (!MediaSource.isTypeSupported(genericHigh)) {
+        return null;
+      }
+      codec = genericHigh;
+    }
+
+    return {
+      codec,
+      initBytes: bytes.subarray(0, moofStart),
+      mediaBytes: bytes.subarray(moofStart, mdatEnd),
+      fullBytes: mdatEnd === len ? bytes : bytes.subarray(0, mdatEnd)
+    };
+  }
+
+  async function decodeBase64ChunksToUint8Array(b64Chunks, blobFallback) {
+    if (blobFallback && typeof blobFallback.arrayBuffer === "function") {
+      try {
+        const ab = await blobFallback.arrayBuffer();
+        return new Uint8Array(ab);
+      } catch (_) {}
+    }
+    const parts = new Array(b64Chunks.length);
+    let totalBytes = 0;
+    for (let i = 0; i < b64Chunks.length; i++) {
+      const arr = base64ToUint8Array(b64Chunks[i] || "");
+      parts[i] = arr;
+      totalBytes += arr.byteLength;
+    }
+    const out = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const p of parts) {
+      out.set(p, offset);
+      offset += p.byteLength;
+    }
+    return out;
+  }
+
   function scaledPx(px) {
     return `calc(var(--stage-scale, 1) * ${px || 0}px)`;
   }
@@ -198,6 +312,17 @@
       this.useHttpMedia = false;
       this.bgImageEl = null;
       this.bgVideoEl = null;
+      this.bgVideoEls = [];
+      this.bgMseChannel = null;
+      this.bgFreezeCanvasEl = null;
+      this.activeBgVideoIdx = -1;
+      this.standbyBgVideoIdx = -1;
+      this.activeBgMode = "none";
+      this.displayedBgSrc = "";
+      this.displayedBgMediaId = "";
+      this.targetBgSrc = "";
+      this.targetBgMediaId = "";
+      this._bgMediaGen = 0;
       this.widgetsLayerEl = null;
       this.underlayLockEls = [];
       this.activeBgMediaId = "";
@@ -360,32 +485,440 @@
       }
     }
 
+    _createStageVideoElement(className, objectFit) {
+      const vid = document.createElement("video");
+      if (className) {
+        vid.className = className;
+      }
+      vid.muted = true;
+      vid.defaultMuted = true;
+      vid.volume = 0;
+      vid.disableRemotePlayback = true;
+      vid.setAttribute("muted", "");
+      vid.setAttribute("disableremoteplayback", "");
+      vid.playsInline = true;
+      vid.setAttribute("playsinline", "");
+      vid.preload = "auto";
+      vid.loop = false;
+      vid.style.cssText =
+        `position:absolute;left:0;top:0;width:100%;height:100%;object-fit:${objectFit || "cover"};` +
+        "z-index:0;opacity:0;pointer-events:none;display:none;";
+      vid._loadedSrc = "";
+      vid._rvfcHandle = null;
+      vid._readyCleanup = null;
+      return vid;
+    }
+
+    _disarmVideoReadyWait(vid) {
+      if (!vid) return;
+      if (vid._rvfcHandle !== null && vid._rvfcHandle !== undefined) {
+        if (typeof vid.cancelVideoFrameCallback === "function") {
+          try { vid.cancelVideoFrameCallback(vid._rvfcHandle); } catch (_) {}
+        }
+        vid._rvfcHandle = null;
+      }
+      if (typeof vid._readyCleanup === "function") {
+        const fn = vid._readyCleanup;
+        vid._readyCleanup = null;
+        fn();
+      }
+    }
+
+    _resetVideoElement(vid) {
+      if (!vid) return;
+      this._disarmVideoReadyWait(vid);
+      if (!vid.paused) {
+        try { vid.pause(); } catch (_) {}
+      }
+      if (vid.style.display !== "none") {
+        vid.style.display = "none";
+      }
+      vid.style.opacity = "0";
+      if (vid._loadedSrc || vid.getAttribute("src") !== null) {
+        vid._loadedSrc = "";
+        vid.removeAttribute("src");
+        try { vid.load(); } catch (_) {}
+      }
+    }
+
+    _armVideoFirstFrame(vid, onFrameReady, onDecodeError, contentionTimeoutMs) {
+      this._disarmVideoReadyWait(vid);
+      let settled = false;
+      let backupTimer = null;
+      let contentionTimer = null;
+      let raf1 = null;
+      let raf2 = null;
+      const hasRvfc = (typeof vid.requestVideoFrameCallback === "function");
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        this._disarmVideoReadyWait(vid);
+        onFrameReady();
+      };
+
+      const fail = (reason) => {
+        if (settled) return;
+        settled = true;
+        this._disarmVideoReadyWait(vid);
+        if (typeof onDecodeError === "function") {
+          onDecodeError(reason);
+        }
+      };
+
+      if (hasRvfc) {
+        vid._rvfcHandle = vid.requestVideoFrameCallback(() => finish());
+      }
+
+      const onFrameData = () => {
+        if (settled || vid.readyState < 2) return;
+        if (contentionTimer !== null) {
+          clearTimeout(contentionTimer);
+          contentionTimer = null;
+        }
+        if (!hasRvfc) {
+          if (typeof requestAnimationFrame === "function") {
+            if (raf1 === null) {
+              raf1 = requestAnimationFrame(() => {
+                raf2 = requestAnimationFrame(() => finish());
+              });
+            }
+          } else {
+            finish();
+          }
+        } else if (backupTimer === null) {
+          // True fallback only if an embedded WebView never dispatches requestVideoFrameCallback
+          backupTimer = setTimeout(() => finish(), 600);
+        }
+      };
+
+      const onError = () => fail("error");
+
+      vid.addEventListener("loadeddata", onFrameData);
+      vid.addEventListener("canplay", onFrameData);
+      vid.addEventListener("playing", onFrameData);
+      vid.addEventListener("ended", onFrameData);
+      vid.addEventListener("error", onError);
+
+      if (contentionTimeoutMs > 0 && typeof onDecodeError === "function") {
+        contentionTimer = setTimeout(() => {
+          if (!settled && vid.readyState < 2) {
+            fail("timeout");
+          }
+        }, contentionTimeoutMs);
+      }
+
+      vid._readyCleanup = () => {
+        vid.removeEventListener("loadeddata", onFrameData);
+        vid.removeEventListener("canplay", onFrameData);
+        vid.removeEventListener("playing", onFrameData);
+        vid.removeEventListener("ended", onFrameData);
+        vid.removeEventListener("error", onError);
+        if (backupTimer !== null) {
+          clearTimeout(backupTimer);
+          backupTimer = null;
+        }
+        if (contentionTimer !== null) {
+          clearTimeout(contentionTimer);
+          contentionTimer = null;
+        }
+        if (raf1 !== null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(raf1);
+          raf1 = null;
+        }
+        if (raf2 !== null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(raf2);
+          raf2 = null;
+        }
+      };
+    }
+
+    _snapshotVideoToCanvas(videoEl, canvasEl, objectFit) {
+      if (!videoEl || !canvasEl || videoEl.readyState < 2 || !(videoEl.videoWidth > 0) || !(videoEl.videoHeight > 0)) {
+        return false;
+      }
+      try {
+        const hostEl = canvasEl.parentElement || this.canvasEl;
+        const rect = (hostEl && typeof hostEl.getBoundingClientRect === "function")
+          ? hostEl.getBoundingClientRect()
+          : null;
+        const dpr = (window.devicePixelRatio && window.devicePixelRatio > 0) ? window.devicePixelRatio : 1;
+        const boxW = Math.max(2, Math.min(3840, Math.round(((rect && rect.width) || this.canvasWidth || 1920) * dpr)));
+        const boxH = Math.max(2, Math.min(2160, Math.round(((rect && rect.height) || this.canvasHeight || 1080) * dpr)));
+        canvasEl.width = boxW;
+        canvasEl.height = boxH;
+        const ctx = canvasEl.getContext("2d");
+        if (!ctx) return false;
+        ctx.clearRect(0, 0, boxW, boxH);
+
+        const vw = videoEl.videoWidth;
+        const vh = videoEl.videoHeight;
+        if (objectFit === "fill") {
+          ctx.drawImage(videoEl, 0, 0, boxW, boxH);
+        } else if (objectFit === "cover") {
+          const scale = Math.max(boxW / vw, boxH / vh);
+          const dw = vw * scale;
+          const dh = vh * scale;
+          ctx.drawImage(videoEl, (boxW - dw) * 0.5, (boxH - dh) * 0.5, dw, dh);
+        } else {
+          const scale = Math.min(boxW / vw, boxH / vh);
+          const dw = vw * scale;
+          const dh = vh * scale;
+          ctx.drawImage(videoEl, (boxW - dw) * 0.5, (boxH - dh) * 0.5, dw, dh);
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    _hideFreezeCanvas(canvasEl) {
+      if (!canvasEl) return;
+      if (canvasEl.style.display !== "none") {
+        canvasEl.style.display = "none";
+      }
+      if (canvasEl.width > 1 || canvasEl.height > 1) {
+        canvasEl.width = 1;
+        canvasEl.height = 1;
+      }
+    }
+
+    _createMseChannel(videoEl) {
+      return {
+        videoEl,
+        mediaSource: null,
+        sourceBuffer: null,
+        objectUrl: "",
+        lastInitBytes: null,
+        lastCodec: "",
+        activeMediaId: "",
+        pendingItem: null,
+        failed: false
+      };
+    }
+
+    _teardownMseChannel(mse) {
+      if (!mse) return;
+      mse.pendingItem = null;
+      mse.activeMediaId = "";
+      mse.lastInitBytes = null;
+      mse.lastCodec = "";
+      mse.failed = false;
+      if (mse.sourceBuffer) {
+        mse.sourceBuffer.onupdateend = null;
+        mse.sourceBuffer.onerror = null;
+        mse.sourceBuffer = null;
+      }
+      if (mse.mediaSource) {
+        mse.mediaSource.onsourceopen = null;
+        mse.mediaSource = null;
+      }
+      if (mse.videoEl) {
+        this._resetVideoElement(mse.videoEl);
+      }
+      if (mse.objectUrl) {
+        try { URL.revokeObjectURL(mse.objectUrl); } catch (_) {}
+        mse.objectUrl = "";
+      }
+    }
+
+    /**
+     * Appends a fragmented 4K still-image fMP4 onto ONE persistent open `MediaSource` `<video>` stream.
+     * - Never calls `endOfStream()`, so `vid.ended` never fires and Android TV never demotes the 4K underlay.
+     * - Appends pure `moof + mdat` (skipping `ftyp + moov`) whenever resolution/SPS matches, avoiding
+     *   `DemuxerStream::kConfigChanged`, `MediaCodec` re-allocation, or dual-`<video>` plane handoff flicker.
+     */
+    _pushStillToMseChannel(mse, mediaId, fmp4, zIndexStr, hasOtherLayerVisible, onFirstFrameReady, onFallbackNeeded) {
+      if (!mse || !mse.videoEl || !fmp4) return false;
+      const vid = mse.videoEl;
+
+      const drainMseQueue = () => {
+        if (mse.failed || !mse.mediaSource || mse.mediaSource.readyState !== "open") {
+          return;
+        }
+        let sb = mse.sourceBuffer;
+        if (!sb) {
+          if (!mse.pendingItem) return;
+          try {
+            sb = mse.mediaSource.addSourceBuffer(mse.pendingItem.fmp4.codec);
+            sb.mode = "sequence";
+            mse.lastCodec = mse.pendingItem.fmp4.codec;
+            mse.sourceBuffer = sb;
+          } catch (err) {
+            console.warn("FOHMedia Receiver: MSE addSourceBuffer failed, falling back to Blob", err);
+            const fallbackFn = mse.pendingItem ? mse.pendingItem.onFallbackNeeded : null;
+            this._teardownMseChannel(mse);
+            mse.failed = true;
+            if (typeof fallbackFn === "function") fallbackFn();
+            return;
+          }
+
+          sb.onupdateend = () => {
+            if (mse.failed || mse.sourceBuffer !== sb) return;
+            if (vid.paused) {
+              const p = vid.play();
+              if (p && typeof p.catch === "function") p.catch(() => {});
+            }
+            // Only snap playhead forward if rapid button mashing queued >2 segments ahead;
+            // normal slide advances glide across the 0.30s live edge with zero seek/flush.
+            if (!mse.pendingItem && sb.buffered && sb.buffered.length > 0) {
+              const bufEnd = sb.buffered.end(sb.buffered.length - 1);
+              if ((bufEnd - vid.currentTime) > 0.75) {
+                try { vid.currentTime = Math.max(0, bufEnd - 0.28); } catch (_) {}
+              }
+            }
+            drainMseQueue();
+          };
+
+          sb.onerror = () => {
+            if (mse.failed) return;
+            console.warn("FOHMedia Receiver: MSE SourceBuffer error, falling back to Blob");
+            const fallbackFn = mse.pendingItem ? mse.pendingItem.onFallbackNeeded : onFallbackNeeded;
+            this._teardownMseChannel(mse);
+            mse.failed = true;
+            if (typeof fallbackFn === "function") fallbackFn();
+          };
+        }
+
+        if (sb.updating) {
+          return;
+        }
+
+        if (!mse.pendingItem) {
+          // Prune played history >3s behind currentTime so cycling through slides thousands of times uses flat RAM
+          if (vid.currentTime > 12.0 && sb.buffered && sb.buffered.length > 0) {
+            const start0 = sb.buffered.start(0);
+            const pruneEnd = vid.currentTime - 3.0;
+            if ((pruneEnd - start0) > 6.0) {
+              try { sb.remove(start0, pruneEnd); } catch (_) {}
+            }
+          }
+          return;
+        }
+
+        const item = mse.pendingItem;
+        mse.pendingItem = null;
+
+        try {
+          const sameInit = uint8ArraysEqual(mse.lastInitBytes, item.fmp4.initBytes);
+          if (!sameInit) {
+            if (mse.lastCodec && mse.lastCodec !== item.fmp4.codec && typeof sb.changeType === "function") {
+              try {
+                sb.changeType(item.fmp4.codec);
+                mse.lastCodec = item.fmp4.codec;
+              } catch (_) {}
+            }
+            sb.appendBuffer(item.fmp4.fullBytes);
+            mse.lastInitBytes = item.fmp4.initBytes;
+          } else {
+            sb.appendBuffer(item.fmp4.mediaBytes);
+          }
+        } catch (err) {
+          console.warn("FOHMedia Receiver: MSE appendBuffer failed, falling back to Blob", err);
+          this._teardownMseChannel(mse);
+          mse.failed = true;
+          if (typeof item.onFallbackNeeded === "function") item.onFallbackNeeded();
+        }
+      };
+
+      // Case A: Persistent MSE stream is ALREADY live and visible on the 4K hardware underlay!
+      if (mse.mediaSource && !mse.failed && mse.mediaSource.readyState !== "ended" && !hasOtherLayerVisible) {
+        this._yieldKeepAwakeVideoNow();
+        vid.style.zIndex = zIndexStr;
+        vid.style.opacity = "1";
+        vid.style.display = "block";
+        if (mse.activeMediaId === mediaId && !mse.pendingItem) {
+          if (vid.paused) {
+            const p = vid.play();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          }
+          if (typeof onFirstFrameReady === "function") onFirstFrameReady();
+          return true;
+        }
+        mse.activeMediaId = mediaId;
+        mse.pendingItem = { mediaId, fmp4, onFallbackNeeded };
+        drainMseQueue();
+        if (typeof onFirstFrameReady === "function") onFirstFrameReady();
+        return true;
+      }
+
+      // Case B: Opening MSE stream from cold start OR transitioning from a non-MSE layer (e.g. PNG <img> or real video)
+      this._teardownMseChannel(mse);
+      const ms = new MediaSource();
+      const objUrl = URL.createObjectURL(ms);
+      mse.mediaSource = ms;
+      mse.objectUrl = objUrl;
+      mse.activeMediaId = mediaId;
+      mse.pendingItem = { mediaId, fmp4, onFallbackNeeded };
+
+      this._yieldKeepAwakeVideoNow();
+      vid.muted = true;
+      vid.defaultMuted = true;
+      vid.volume = 0;
+      vid.loop = false;
+
+      if (hasOtherLayerVisible) {
+        // Hold outgoing non-MSE layer visible until MSE decodes Frame 0, then hand off cleanly
+        vid.style.zIndex = "1";
+        vid.style.opacity = "0.004";
+        vid.style.display = "block";
+        this._armVideoFirstFrame(
+          vid,
+          () => {
+            if (mse.mediaSource !== ms) return;
+            vid.style.zIndex = zIndexStr;
+            vid.style.opacity = "1";
+            vid.style.display = "block";
+            if (typeof onFirstFrameReady === "function") onFirstFrameReady();
+          },
+          () => {
+            if (mse.mediaSource !== ms) return;
+            this._teardownMseChannel(mse);
+            mse.failed = true;
+            if (typeof onFallbackNeeded === "function") onFallbackNeeded();
+          },
+          0
+        );
+      } else {
+        // Cold start: place directly at opacity 1 so Android TV allocates the 4K hardware underlay immediately
+        vid.style.zIndex = zIndexStr;
+        vid.style.opacity = "1";
+        vid.style.display = "block";
+        if (typeof onFirstFrameReady === "function") onFirstFrameReady();
+      }
+
+      ms.onsourceopen = () => {
+        if (mse.mediaSource !== ms) return;
+        drainMseQueue();
+      };
+      vid._loadedSrc = objUrl;
+      vid.src = objUrl;
+      try { vid.load(); } catch (_) {}
+      const p = vid.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+      return true;
+    }
+
     _ensureCanvasLayers() {
       if (!this.canvasEl) return;
-      if (this.bgVideoEl && this.bgImageEl && this.widgetsLayerEl &&
-          this.bgVideoEl.parentNode === this.canvasEl &&
+      if (this.bgVideoEls.length === 2 && this.bgImageEl && this.widgetsLayerEl &&
+          this.bgVideoEls[0].parentNode === this.canvasEl &&
           this.widgetsLayerEl.parentNode === this.canvasEl) {
         return;
       }
 
       this.canvasEl.textContent = "";
 
-      const bgVideo = document.createElement("video");
-      bgVideo.className = "layout-bg-video";
-      bgVideo.muted = true;
-      bgVideo.defaultMuted = true;
-      bgVideo.volume = 0;
-      bgVideo.disableRemotePlayback = true;
-      bgVideo.setAttribute("muted", "");
-      bgVideo.setAttribute("disableremoteplayback", "");
-      bgVideo.playsInline = true;
-      bgVideo.setAttribute("playsinline", "");
-      bgVideo.preload = "auto";
-      bgVideo.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;display:none;";
-      bgVideo.onerror = () => {
-        console.warn("FOHMedia Receiver: Background video element error", bgVideo.error);
-        bgVideo.style.display = "none";
-      };
+      // Dual ping-pong background <video> elements so switching background images/videos
+      // holds the outgoing 4K frame until the incoming MediaCodec decodes Frame 0 (zero black gap).
+      const bgVideoA = this._createStageVideoElement("layout-bg-video", 0);
+      const bgVideoB = this._createStageVideoElement("layout-bg-video", 0);
+
+      const bgFreezeCanvas = document.createElement("canvas");
+      bgFreezeCanvas.className = "layout-bg-freeze";
+      bgFreezeCanvas.width = 1;
+      bgFreezeCanvas.height = 1;
+      bgFreezeCanvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;z-index:0;pointer-events:none;display:none;";
 
       const bgImg = document.createElement("img");
       bgImg.className = "layout-bg-image";
@@ -412,20 +945,33 @@
       lockCenter.setAttribute("aria-hidden", "true");
       lockCenter.textContent = ".";
 
-      this.canvasEl.appendChild(bgVideo);
+      this.canvasEl.appendChild(bgVideoA);
+      this.canvasEl.appendChild(bgVideoB);
+      this.canvasEl.appendChild(bgFreezeCanvas);
       this.canvasEl.appendChild(bgImg);
       this.canvasEl.appendChild(widgetsLayer);
       this.canvasEl.appendChild(lockTopLeft);
       this.canvasEl.appendChild(lockCenter);
 
-      this.bgVideoEl = bgVideo;
+      this.bgVideoEls = [bgVideoA, bgVideoB];
+      this.bgVideoEl = bgVideoA;
+      this.bgMseChannel = this._createMseChannel(bgVideoA);
+      this.bgFreezeCanvasEl = bgFreezeCanvas;
       this.bgImageEl = bgImg;
       this.widgetsLayerEl = widgetsLayer;
       this.underlayLockEls = [lockTopLeft, lockCenter];
+      this.activeBgVideoIdx = -1;
+      this.standbyBgVideoIdx = -1;
+      this.activeBgMode = "none";
+      this.displayedBgSrc = "";
+      this.displayedBgMediaId = "";
+      this.targetBgSrc = "";
+      this.targetBgMediaId = "";
     }
 
     _clearBackgroundElements() {
       this._bgImgGen = (this._bgImgGen || 0) + 1;
+      this._bgMediaGen = (this._bgMediaGen || 0) + 1;
       if (this.bgImageEl) {
         if (this.bgImageEl.style.display !== "none") {
           this.bgImageEl.style.display = "none";
@@ -434,19 +980,46 @@
           this.bgImageEl.removeAttribute("src");
         }
       }
-      if (this.bgVideoEl) {
-        if (!this.bgVideoEl.paused) {
-          try { this.bgVideoEl.pause(); } catch (_) {}
-        }
-        if (this.bgVideoEl.style.display !== "none") {
-          this.bgVideoEl.style.display = "none";
-        }
-        if (this.bgVideoEl._loadedSrc) {
-          this.bgVideoEl._loadedSrc = "";
-          this.bgVideoEl.removeAttribute("src");
-          try { this.bgVideoEl.load(); } catch (_) {}
-        }
+      this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+      this._teardownMseChannel(this.bgMseChannel);
+      for (const vid of this.bgVideoEls) {
+        this._resetVideoElement(vid);
       }
+      this.activeBgVideoIdx = -1;
+      this.standbyBgVideoIdx = -1;
+      this.activeBgMode = "none";
+      this.displayedBgSrc = "";
+      this.displayedBgMediaId = "";
+      this.targetBgSrc = "";
+      this.targetBgMediaId = "";
+    }
+
+    _releaseRecordMedia(record) {
+      if (!record) return;
+      record._imgGen = (record._imgGen || 0) + 1;
+      record._mediaGen = (record._mediaGen || 0) + 1;
+      if (record.imgEl) {
+        record.imgEl.style.display = "none";
+        record.imgEl.removeAttribute("src");
+      }
+      this._hideFreezeCanvas(record.freezeCanvasEl);
+      this._teardownMseChannel(record.mseChannel);
+      if (Array.isArray(record.videoEls)) {
+        for (const vid of record.videoEls) {
+          this._resetVideoElement(vid);
+        }
+      } else if (record.videoEl) {
+        this._resetVideoElement(record.videoEl);
+      }
+      record.activeVideoIdx = -1;
+      record.standbyVideoIdx = -1;
+      record.activeMode = "none";
+      record.displayedMediaSrc = "";
+      record.displayedMediaId = "";
+      record.targetMediaSrc = "";
+      record.targetMediaId = "";
+      record.lastMediaSrc = "";
+      record.lastMediaId = "";
     }
 
     showWaiting(statusText) {
@@ -455,14 +1028,7 @@
       this.pendingMediaChunks.clear();
       this._clearBackgroundElements();
       for (const record of this.widgetDomMap.values()) {
-        if (record.videoEl) {
-          try { record.videoEl.pause(); } catch (_) {}
-          if (record.videoEl._loadedSrc) {
-            record.videoEl._loadedSrc = "";
-            record.videoEl.removeAttribute("src");
-            try { record.videoEl.load(); } catch (_) {}
-          }
-        }
+        this._releaseRecordMedia(record);
       }
       if (this.widgetsLayerEl) {
         this.widgetsLayerEl.textContent = "";
@@ -564,8 +1130,10 @@
 
     _hasActiveStageVideo() {
       if (this.canvasEl.style.display === "none") return false;
-      if (this.bgVideoEl && this.bgVideoEl.style.display === "block") {
-        return true;
+      for (const v of this.bgVideoEls) {
+        if (v && v.style.display === "block") {
+          return true;
+        }
       }
       // Also keep keep-awake video yielded while a layout background or foreground media asset
       // is expected/downloading so MediaCodec initializes with zero competing WebMediaPlayers.
@@ -578,11 +1146,14 @@
         if (record.spec && record.spec.kind === "slideImage" && pendingFgId) {
           return true;
         }
-        if (record.videoEl &&
-            record.videoEl.style.display === "block" &&
+        if (Array.isArray(record.videoEls) &&
             record.el.style.display !== "none" &&
             record.el.style.visibility !== "hidden") {
-          return true;
+          for (const v of record.videoEls) {
+            if (v && v.style.display === "block") {
+              return true;
+            }
+          }
         }
       }
       return false;
@@ -684,105 +1255,325 @@
         this.mediaBlobs.set(mediaId, info);
         return {
           url: info.url,
-          isVideo: String(info.mimeType || "").toLowerCase().startsWith("video/")
+          isVideo: String(info.mimeType || "").toLowerCase().startsWith("video/"),
+          fmp4: info.fmp4 || null
         };
       }
       return null;
     }
 
     _applyBackgroundMedia(bgMediaId, clearBg) {
-      if (!this.bgImageEl && !this.bgVideoEl) return;
-      if (!bgMediaId) {
-        this.activeBgMediaId = "";
-        this._clearBackgroundElements();
+      if (!this.bgImageEl && this.bgVideoEls.length === 0) return;
+      if (!bgMediaId || clearBg) {
+        this.activeBgMediaId = bgMediaId || "";
+        if (!bgMediaId) {
+          this._clearBackgroundElements();
+        } else {
+          // Clear Background toggled ON: hide layers without destroying warm active decoder
+          if (this.bgImageEl) this.bgImageEl.style.display = "none";
+          this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+          if (this.standbyBgVideoIdx >= 0) {
+            this._resetVideoElement(this.bgVideoEls[this.standbyBgVideoIdx]);
+            this.standbyBgVideoIdx = -1;
+          }
+          if (this.activeBgVideoIdx >= 0) {
+            const activeVid = this.bgVideoEls[this.activeBgVideoIdx];
+            if (!activeVid.paused) {
+              try { activeVid.pause(); } catch (_) {}
+            }
+            activeVid.style.display = "none";
+          }
+        }
         this._syncKeepAwakeVideoYield();
         return;
       }
 
       const media = this._resolveMediaEntry(bgMediaId);
       if (!media || !media.url) {
-        // If switching to a different deck's background whose chunks are still in transit,
-        // clear the previous deck's background and pre-yield keep-awake before MediaCodec starts.
-        if (this.activeBgMediaId && this.activeBgMediaId !== bgMediaId) {
-          this._clearBackgroundElements();
+        // Chunks still in transit over CastV2: keep outgoing background visible rather than flashing black,
+        // cancel any superseded standby preload, and pre-yield keep-awake before MediaCodec starts.
+        if (this.targetBgMediaId !== bgMediaId && this.standbyBgVideoIdx >= 0) {
+          this._bgMediaGen = (this._bgMediaGen || 0) + 1;
+          this._resetVideoElement(this.bgVideoEls[this.standbyBgVideoIdx]);
+          this.standbyBgVideoIdx = -1;
         }
         this.activeBgMediaId = bgMediaId;
+        this.targetBgMediaId = bgMediaId;
+        this.targetBgSrc = "";
+        this._yieldKeepAwakeVideoNow();
         this._syncKeepAwakeVideoYield();
         return;
       }
 
       this.activeBgMediaId = bgMediaId;
 
-      if (media.isVideo && this.bgVideoEl) {
+      if (media.isVideo && this.bgVideoEls.length === 2) {
         this._bgImgGen = (this._bgImgGen || 0) + 1;
-        if (this.bgImageEl) {
-          this.bgImageEl.style.display = "none";
-          this.bgImageEl.removeAttribute("src");
-        }
-        const vid = this.bgVideoEl;
-        vid.muted = true;
-        vid.defaultMuted = true;
-        vid.volume = 0;
-        // Real background videos loop infinitely; Option B still-image 4K MP4s play once and hold final 4K frame
-        vid.loop = isVideoFileId(bgMediaId);
-        const srcChanged = (vid._loadedSrc !== media.url);
-        const wasHidden = (vid.style.display === "none");
-        if (clearBg) {
-          vid.style.display = "none";
-          if (srcChanged) {
-            vid._loadedSrc = media.url;
-            vid.src = media.url;
+
+        // Fast zero-flicker MSE live-stream path for 4K still-image backgrounds (!isVideoFileId)
+        if (media.fmp4 && !isVideoFileId(bgMediaId) && this.bgMseChannel && !this.bgMseChannel.failed) {
+          const otherBgVisible =
+            (this.activeBgMode === "image" && this.bgImageEl && this.bgImageEl.style.display === "block") ||
+            (this.activeBgMode === "video" && this.activeBgVideoIdx === 1 && this.bgVideoEls[1].style.display === "block");
+          if (this.standbyBgVideoIdx === 1) {
+            this._bgMediaGen = (this._bgMediaGen || 0) + 1;
+            this._resetVideoElement(this.bgVideoEls[1]);
+            this.standbyBgVideoIdx = -1;
           }
-          if (!vid.paused) {
-            try { vid.pause(); } catch (_) {}
-          }
-        } else {
-          // Yield any fallback keep-awake video BEFORE making stage <video> visible or starting MediaCodec
-          this._yieldKeepAwakeVideoNow();
-          // Make element visible BEFORE assigning src/play so Android TV allocates hardware MediaCodec surface
-          vid.style.display = "block";
-          if (srcChanged) {
-            vid._loadedSrc = media.url;
-            vid.src = media.url;
-            try { vid.load(); } catch (_) {}
-            const p = vid.play();
-            if (p && typeof p.catch === "function") p.catch(() => {});
-          } else if (vid.paused && (!vid.ended || wasHidden)) {
-            if (vid.ended) {
-              try { vid.currentTime = 0; } catch (_) {}
+          const ok = this._pushStillToMseChannel(
+            this.bgMseChannel,
+            bgMediaId,
+            media.fmp4,
+            "0",
+            otherBgVisible,
+            () => {
+              this.bgVideoEl = this.bgVideoEls[0];
+              this.activeBgMode = "mse";
+              this.activeBgVideoIdx = 0;
+              this.standbyBgVideoIdx = -1;
+              this.displayedBgSrc = media.url;
+              this.displayedBgMediaId = bgMediaId;
+              this.targetBgSrc = media.url;
+              this.targetBgMediaId = bgMediaId;
+              this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+              if (this.bgImageEl && this.bgImageEl.style.display !== "none") {
+                this.bgImageEl.style.display = "none";
+                this.bgImageEl.removeAttribute("src");
+              }
+              this._resetVideoElement(this.bgVideoEls[1]);
+              this._syncKeepAwakeVideoYield();
+            },
+            () => {
+              this._applyBackgroundMedia(bgMediaId, clearBg);
             }
-            const p = vid.play();
-            if (p && typeof p.catch === "function") p.catch(() => {});
+          );
+          if (ok) {
+            this._syncKeepAwakeVideoYield();
+            return;
           }
         }
+
+        // Real background video file (or non-MSE fallback): if switching from MSE on slot 0, play on slot 1 first
+        if (this.activeBgMode === "mse") {
+          this.activeBgMode = "video";
+          this.activeBgVideoIdx = 0;
+        }
+        // Both looping background videos AND fallback still-image MP4s stay active (`loop = true`)
+        const shouldLoop = true;
+
+        // 1. Same background video already active (e.g. un-clearing background or slide advance within deck)
+        if (this.activeBgMode === "video" &&
+            this.activeBgVideoIdx >= 0 &&
+            this.bgVideoEls[this.activeBgVideoIdx]._loadedSrc === media.url &&
+            this.displayedBgSrc === media.url &&
+            this.displayedBgMediaId === bgMediaId) {
+          if (this.standbyBgVideoIdx >= 0) {
+            this._bgMediaGen = (this._bgMediaGen || 0) + 1;
+            this._resetVideoElement(this.bgVideoEls[this.standbyBgVideoIdx]);
+            this.standbyBgVideoIdx = -1;
+          }
+          this.targetBgSrc = media.url;
+          this.targetBgMediaId = bgMediaId;
+          const activeVid = this.bgVideoEls[this.activeBgVideoIdx];
+          activeVid.loop = shouldLoop;
+          const wasHidden = (activeVid.style.display === "none");
+          this._yieldKeepAwakeVideoNow();
+          activeVid.style.zIndex = "0";
+          activeVid.style.opacity = "1";
+          activeVid.style.display = "block";
+          if (activeVid.paused && (!activeVid.ended || wasHidden || shouldLoop)) {
+            if (activeVid.ended) {
+              try { activeVid.currentTime = 0; } catch (_) {}
+            }
+            const p = activeVid.play();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          }
+          this._syncKeepAwakeVideoYield();
+          return;
+        }
+
+        // 2. Already pre-decoding this exact background video in standby slot
+        if (this.standbyBgVideoIdx >= 0 &&
+            this.targetBgSrc === media.url &&
+            this.targetBgMediaId === bgMediaId) {
+          return;
+        }
+
+        // 3. Cold start (nothing currently displayed on background layer): start slot 0 directly
+        const hasOutgoingBg =
+          (this.activeBgMode === "video" && this.activeBgVideoIdx >= 0 &&
+           this.bgVideoEls[this.activeBgVideoIdx].style.display === "block") ||
+          (this.activeBgMode === "image" && this.bgImageEl && this.bgImageEl.style.display === "block");
+
+        if (!hasOutgoingBg) {
+          this._bgMediaGen = (this._bgMediaGen || 0) + 1;
+          if (this.bgImageEl) {
+            this.bgImageEl.style.display = "none";
+            this.bgImageEl.removeAttribute("src");
+          }
+          this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+          this._resetVideoElement(this.bgVideoEls[1]);
+
+          const vid = this.bgVideoEls[0];
+          this._disarmVideoReadyWait(vid);
+          this._yieldKeepAwakeVideoNow();
+          vid.muted = true;
+          vid.defaultMuted = true;
+          vid.volume = 0;
+          vid.loop = shouldLoop;
+          vid.style.zIndex = "0";
+          vid.style.opacity = "1";
+          vid.style.display = "block";
+          vid._loadedSrc = media.url;
+          vid.src = media.url;
+          try { vid.load(); } catch (_) {}
+          const p = vid.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+
+          this.bgVideoEl = vid;
+          this.activeBgMode = "video";
+          this.activeBgVideoIdx = 0;
+          this.standbyBgVideoIdx = -1;
+          this.displayedBgSrc = media.url;
+          this.displayedBgMediaId = bgMediaId;
+          this.targetBgSrc = media.url;
+          this.targetBgMediaId = bgMediaId;
+          this._syncKeepAwakeVideoYield();
+          return;
+        }
+
+        // 4. Seamless ping-pong transition: keep outgoing background visible while standby decodes Frame 0
+        const prevIdx = this.activeBgVideoIdx;
+        const nextIdx = (prevIdx === 0) ? 1 : 0;
+        const standbyVid = this.bgVideoEls[nextIdx];
+        const gen = (this._bgMediaGen = (this._bgMediaGen || 0) + 1);
+        this.standbyBgVideoIdx = nextIdx;
+        this.targetBgSrc = media.url;
+        this.targetBgMediaId = bgMediaId;
+
+        this._disarmVideoReadyWait(standbyVid);
+        this._yieldKeepAwakeVideoNow();
+
+        // Ensure standby sits earlier in stacking/opacity than outgoing active background until Frame 0 is ready
+        if (prevIdx >= 0) {
+          this.bgVideoEls[prevIdx].style.zIndex = "0";
+          this.bgVideoEls[prevIdx].style.opacity = "1";
+        }
+        standbyVid.muted = true;
+        standbyVid.defaultMuted = true;
+        standbyVid.volume = 0;
+        standbyVid.loop = shouldLoop;
+        standbyVid.style.zIndex = "0";
+        standbyVid.style.opacity = "0.004";
+        standbyVid.style.display = "block";
+
+        let retriedSingleDecoder = false;
+        const commitBgSwap = () => {
+          if (this._bgMediaGen !== gen) return;
+          standbyVid.style.zIndex = "0";
+          standbyVid.style.opacity = "1";
+          standbyVid.style.display = "block";
+          this.bgVideoEl = standbyVid;
+
+          const outgoingIdx = this.activeBgVideoIdx;
+          this.activeBgMode = "video";
+          this.activeBgVideoIdx = nextIdx;
+          this.standbyBgVideoIdx = -1;
+          this.displayedBgSrc = media.url;
+          this.displayedBgMediaId = bgMediaId;
+
+          this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+          if (this.bgImageEl && this.bgImageEl.style.display !== "none") {
+            this.bgImageEl.style.display = "none";
+            this.bgImageEl.removeAttribute("src");
+          }
+          if (outgoingIdx >= 0 && outgoingIdx !== nextIdx) {
+            const outgoingVid = this.bgVideoEls[outgoingIdx];
+            this._disarmVideoReadyWait(outgoingVid);
+            outgoingVid.style.display = "none";
+            outgoingVid.style.opacity = "0";
+            setTimeout(() => {
+              if (this._bgMediaGen === gen && this.activeBgVideoIdx !== outgoingIdx && this.standbyBgVideoIdx !== outgoingIdx) {
+                if (outgoingIdx === 0 && this.bgMseChannel && this.bgMseChannel.mediaSource) {
+                  this._teardownMseChannel(this.bgMseChannel);
+                } else {
+                  this._resetVideoElement(outgoingVid);
+                }
+              }
+            }, 0);
+          }
+          this._syncKeepAwakeVideoYield();
+        };
+
+        const handleBgDecodeFail = () => {
+          if (this._bgMediaGen !== gen) return;
+          // Single-decoder hardware fallback: freeze outgoing frame to canvas, release decoder, and retry
+          if (!retriedSingleDecoder && this.activeBgVideoIdx >= 0 && this.activeBgVideoIdx !== nextIdx) {
+            retriedSingleDecoder = true;
+            const outgoingVid = this.bgVideoEls[this.activeBgVideoIdx];
+            if (this._snapshotVideoToCanvas(outgoingVid, this.bgFreezeCanvasEl, "cover")) {
+              this.bgFreezeCanvasEl.style.display = "block";
+            }
+            this._resetVideoElement(outgoingVid);
+            this.activeBgVideoIdx = -1;
+            this._armVideoFirstFrame(standbyVid, commitBgSwap, handleBgDecodeFail, 0);
+            standbyVid._loadedSrc = media.url;
+            standbyVid.src = media.url;
+            try { standbyVid.load(); } catch (_) {}
+            const pRetry = standbyVid.play();
+            if (pRetry && typeof pRetry.catch === "function") pRetry.catch(() => {});
+            return;
+          }
+          console.warn("FOHMedia Receiver: Background video element error", standbyVid.error);
+          this._resetVideoElement(standbyVid);
+          if (this.standbyBgVideoIdx === nextIdx) {
+            this.standbyBgVideoIdx = -1;
+          }
+          this._syncKeepAwakeVideoYield();
+        };
+
+        this._armVideoFirstFrame(standbyVid, commitBgSwap, handleBgDecodeFail, 700);
+        standbyVid._loadedSrc = media.url;
+        standbyVid.src = media.url;
+        try { standbyVid.load(); } catch (_) {}
+        const p = standbyVid.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
         this._syncKeepAwakeVideoYield();
         return;
       }
 
-      // Image path (translucent PNG overlays or Web Display HTTP images)
-      if (this.bgVideoEl) {
-        try { this.bgVideoEl.pause(); } catch (_) {}
-        this.bgVideoEl.style.display = "none";
-        if (this.bgVideoEl._loadedSrc) {
-          this.bgVideoEl._loadedSrc = "";
-          this.bgVideoEl.removeAttribute("src");
-          try { this.bgVideoEl.load(); } catch (_) {}
-        }
-      }
+      // Image path (translucent PNG overlays or Web Display HTTP images):
+      // Pre-decode incoming image BEFORE hiding outgoing <video> or <img> so cross-type swaps never flash black.
       if (this.bgImageEl) {
         this._bgImgGen = (this._bgImgGen || 0) + 1;
+        this._bgMediaGen = (this._bgMediaGen || 0) + 1;
         const gen = this._bgImgGen;
+        if (this.standbyBgVideoIdx >= 0) {
+          this._resetVideoElement(this.bgVideoEls[this.standbyBgVideoIdx]);
+          this.standbyBgVideoIdx = -1;
+        }
         const targetBgEl = this.bgImageEl;
         const hasCurrentBg =
-          targetBgEl.style.display === "block" &&
-          targetBgEl.complete &&
-          targetBgEl.naturalWidth > 0;
+          (targetBgEl.style.display === "block" && targetBgEl.complete && targetBgEl.naturalWidth > 0) ||
+          ((this.activeBgMode === "video" || this.activeBgMode === "mse") && this.activeBgVideoIdx >= 0);
         const commitBg = () => {
           if (this._bgImgGen !== gen || this.bgImageEl !== targetBgEl) return;
           if (targetBgEl.getAttribute("src") !== media.url) {
             targetBgEl.src = media.url;
           }
-          targetBgEl.style.display = clearBg ? "none" : "block";
+          targetBgEl.style.display = "block";
+          this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+          this._teardownMseChannel(this.bgMseChannel);
+          for (const vid of this.bgVideoEls) {
+            this._resetVideoElement(vid);
+          }
+          this.activeBgVideoIdx = -1;
+          this.standbyBgVideoIdx = -1;
+          this.activeBgMode = "image";
+          this.displayedBgSrc = media.url;
+          this.displayedBgMediaId = bgMediaId;
+          this.targetBgSrc = media.url;
+          this.targetBgMediaId = bgMediaId;
           this._syncKeepAwakeVideoYield();
         };
         if (hasCurrentBg && targetBgEl.getAttribute("src") !== media.url) {
@@ -803,89 +1594,318 @@
     }
 
     _applyForegroundMedia(record, mediaId) {
-      if (!record || (!record.imgEl && !record.videoEl)) return;
+      if (!record || (!record.imgEl && !Array.isArray(record.videoEls))) return;
       if (!mediaId) {
-        record._imgGen = (record._imgGen || 0) + 1;
-        if (record.imgEl) {
-          record.imgEl.style.display = "none";
-          record.imgEl.removeAttribute("src");
-        }
-        if (record.videoEl) {
-          try { record.videoEl.pause(); } catch (_) {}
-          record.videoEl.style.display = "none";
-          if (record.videoEl._loadedSrc) {
-            record.videoEl._loadedSrc = "";
-            record.videoEl.removeAttribute("src");
-            try { record.videoEl.load(); } catch (_) {}
-          }
-        }
+        this._releaseRecordMedia(record);
         record.el.style.display = "none";
-        record.lastMediaSrc = "";
-        record.lastMediaId = "";
         this._syncKeepAwakeVideoYield();
         return;
       }
 
       const media = this._resolveMediaEntry(mediaId);
       if (!media || !media.url) {
-        // Chunks still in transit over CastV2: keep outgoing frame visible rather than flashing black
+        // Chunks still in transit over CastV2: keep outgoing frame visible rather than flashing black,
+        // while cancelling any superseded standby decode from an earlier skipped slide.
+        if (record.targetMediaId !== mediaId && record.standbyVideoIdx >= 0) {
+          record._mediaGen = (record._mediaGen || 0) + 1;
+          this._resetVideoElement(record.videoEls[record.standbyVideoIdx]);
+          record.standbyVideoIdx = -1;
+        }
+        record.targetMediaId = mediaId;
+        record.targetMediaSrc = "";
+        this._yieldKeepAwakeVideoNow();
+        this._syncKeepAwakeVideoYield();
         return;
       }
 
-      if (media.isVideo && record.videoEl) {
+      if (media.isVideo && Array.isArray(record.videoEls) && record.videoEls.length === 2) {
         record._imgGen = (record._imgGen || 0) + 1;
-        if (record.imgEl) {
-          record.imgEl.style.display = "none";
-          record.imgEl.removeAttribute("src");
+
+        // Primary broadcast-grade path for 4K still-image fMP4s (!isVideoFileId):
+        // Append pure `moof + mdat` fragments into ONE persistent open `MediaSource` `<video>` stream
+        // locked permanently on Android TV's 4K hardware underlay (zero MediaCodec churn, zero plane flicker).
+        if (media.fmp4 && !isVideoFileId(mediaId) && record.mseChannel && !record.mseChannel.failed) {
+          const otherFgVisible =
+            record.el.style.display !== "none" &&
+            ((record.activeMode === "image" && record.imgEl && record.imgEl.style.display === "block") ||
+             (record.activeMode === "video" && record.activeVideoIdx === 1 && record.videoEls[1].style.display === "block"));
+          if (record.standbyVideoIdx === 1) {
+            record._mediaGen = (record._mediaGen || 0) + 1;
+            this._resetVideoElement(record.videoEls[1]);
+            record.standbyVideoIdx = -1;
+          }
+          record.el.style.display = "block";
+          const ok = this._pushStillToMseChannel(
+            record.mseChannel,
+            mediaId,
+            media.fmp4,
+            "2",
+            otherFgVisible,
+            () => {
+              record.videoEl = record.videoEls[0];
+              record.activeMode = "mse";
+              record.activeVideoIdx = 0;
+              record.standbyVideoIdx = -1;
+              record.displayedMediaSrc = media.url;
+              record.displayedMediaId = mediaId;
+              record.targetMediaSrc = media.url;
+              record.targetMediaId = mediaId;
+              record.lastMediaSrc = media.url;
+              record.lastMediaId = mediaId;
+              record.el.style.display = "block";
+              this._hideFreezeCanvas(record.freezeCanvasEl);
+              if (record.imgEl && record.imgEl.style.display !== "none") {
+                record.imgEl.style.display = "none";
+                record.imgEl.removeAttribute("src");
+              }
+              this._resetVideoElement(record.videoEls[1]);
+              this._syncKeepAwakeVideoYield();
+            },
+            () => {
+              this._applyForegroundMedia(record, mediaId);
+            }
+          );
+          if (ok) {
+            this._syncKeepAwakeVideoYield();
+            return;
+          }
         }
-        // Yield any fallback keep-awake video BEFORE making stage <video> visible or starting MediaCodec
-        this._yieldKeepAwakeVideoNow();
-        const vid = record.videoEl;
-        // Foreground videos & Option B 4K still-image MP4s: muted, play 1 time, freeze on last frame
-        vid.muted = true;
-        vid.defaultMuted = true;
-        vid.volume = 0;
-        vid.loop = false;
-        vid.style.display = "block";
-        record.el.style.display = "block";
-        if (record.lastMediaSrc !== media.url || record.lastMediaId !== mediaId) {
-          record.lastMediaSrc = media.url;
-          record.lastMediaId = mediaId;
+
+        // Real foreground video clips (.mp4/.mov/.webm) or non-MSE fallback:
+        if (record.activeMode === "mse") {
+          record.activeMode = "video";
+          record.activeVideoIdx = 0;
+        }
+        const shouldLoopFg = !isVideoFileId(mediaId);
+
+        // 1. Already displaying this exact asset on the active <video> slot
+        if (record.activeMode === "video" &&
+            record.activeVideoIdx >= 0 &&
+            record.videoEls[record.activeVideoIdx]._loadedSrc === media.url &&
+            record.displayedMediaSrc === media.url &&
+            record.displayedMediaId === mediaId) {
+          if (record.standbyVideoIdx >= 0) {
+            record._mediaGen = (record._mediaGen || 0) + 1;
+            this._resetVideoElement(record.videoEls[record.standbyVideoIdx]);
+            record.standbyVideoIdx = -1;
+          }
+          record.targetMediaSrc = media.url;
+          record.targetMediaId = mediaId;
+          const activeVid = record.videoEls[record.activeVideoIdx];
+          activeVid.loop = shouldLoopFg;
+          activeVid.style.zIndex = "2";
+          activeVid.style.opacity = "1";
+          activeVid.style.display = "block";
+          record.el.style.display = "block";
+          this._syncKeepAwakeVideoYield();
+          return;
+        }
+
+        // 2. Standby <video> slot is already decoding this exact asset
+        if (record.standbyVideoIdx >= 0 &&
+            record.targetMediaSrc === media.url &&
+            record.targetMediaId === mediaId) {
+          record.el.style.display = "block";
+          return;
+        }
+
+        const hasOutgoingFrame =
+          record.el.style.display !== "none" &&
+          ((record.activeMode === "video" && record.activeVideoIdx >= 0 &&
+            record.videoEls[record.activeVideoIdx].style.display === "block") ||
+           (record.activeMode === "image" && record.imgEl && record.imgEl.style.display === "block"));
+
+        // 3. Cold start (first image/video shown when slideImage was empty): load directly on slot 0
+        if (!hasOutgoingFrame) {
+          record._mediaGen = (record._mediaGen || 0) + 1;
+          if (record.imgEl) {
+            record.imgEl.style.display = "none";
+            record.imgEl.removeAttribute("src");
+          }
+          this._hideFreezeCanvas(record.freezeCanvasEl);
+          this._resetVideoElement(record.videoEls[1]);
+
+          this._yieldKeepAwakeVideoNow();
+          const vid = record.videoEls[0];
+          this._disarmVideoReadyWait(vid);
+          vid.muted = true;
+          vid.defaultMuted = true;
+          vid.volume = 0;
+          vid.loop = shouldLoopFg;
+          vid.style.zIndex = "2";
+          vid.style.opacity = "1";
+          vid.style.display = "block";
+          record.el.style.display = "block";
           vid._loadedSrc = media.url;
           vid.src = media.url;
           try { vid.load(); } catch (_) {}
           const p = vid.play();
           if (p && typeof p.catch === "function") p.catch(() => {});
+
+          record.videoEl = vid;
+          record.activeMode = "video";
+          record.activeVideoIdx = 0;
+          record.standbyVideoIdx = -1;
+          record.displayedMediaSrc = media.url;
+          record.displayedMediaId = mediaId;
+          record.targetMediaSrc = media.url;
+          record.targetMediaId = mediaId;
+          record.lastMediaSrc = media.url;
+          record.lastMediaId = mediaId;
+          this._syncKeepAwakeVideoYield();
+          return;
         }
+
+        // 4. Zero-black ping-pong handoff: keep outgoing 4K frame untouched at z-index 2 / opacity 1
+        //    while the alternate <video> decodes Frame 0 behind it at z-index 1 / opacity 0.004.
+        const prevIdx = record.activeVideoIdx;
+        const nextIdx = (prevIdx === 0) ? 1 : 0;
+        const standbyVid = record.videoEls[nextIdx];
+        const gen = (record._mediaGen = (record._mediaGen || 0) + 1);
+        record.standbyVideoIdx = nextIdx;
+        record.targetMediaSrc = media.url;
+        record.targetMediaId = mediaId;
+
+        this._disarmVideoReadyWait(standbyVid);
+        this._yieldKeepAwakeVideoNow();
+
+        if (prevIdx >= 0) {
+          record.videoEls[prevIdx].style.zIndex = "2";
+          record.videoEls[prevIdx].style.opacity = "1";
+        }
+        standbyVid.muted = true;
+        standbyVid.defaultMuted = true;
+        standbyVid.volume = 0;
+        standbyVid.loop = shouldLoopFg;
+        standbyVid.style.zIndex = "1";
+        standbyVid.style.opacity = "0.004";
+        standbyVid.style.display = "block";
+        record.el.style.display = "block";
+
+        let retriedSingleDecoder = false;
+        const objFit = standbyVid.style.objectFit || "contain";
+
+        const commitFgSwap = () => {
+          if (record._mediaGen !== gen) return;
+          standbyVid.style.zIndex = "2";
+          standbyVid.style.opacity = "1";
+          standbyVid.style.display = "block";
+          record.el.style.display = "block";
+          record.videoEl = standbyVid;
+
+          const outgoingIdx = record.activeVideoIdx;
+          record.activeMode = "video";
+          record.activeVideoIdx = nextIdx;
+          record.standbyVideoIdx = -1;
+          record.displayedMediaSrc = media.url;
+          record.displayedMediaId = mediaId;
+          record.lastMediaSrc = media.url;
+          record.lastMediaId = mediaId;
+
+          this._hideFreezeCanvas(record.freezeCanvasEl);
+          if (record.imgEl && record.imgEl.style.display !== "none") {
+            record.imgEl.style.display = "none";
+            record.imgEl.removeAttribute("src");
+          }
+
+          // Hide outgoing video in the exact same style commit, then release its MediaCodec
+          // asynchronously so decoder teardown IPC never stalls the frame swap.
+          if (outgoingIdx >= 0 && outgoingIdx !== nextIdx) {
+            const outgoingVid = record.videoEls[outgoingIdx];
+            this._disarmVideoReadyWait(outgoingVid);
+            outgoingVid.style.display = "none";
+            outgoingVid.style.opacity = "0";
+            outgoingVid.style.zIndex = "1";
+            setTimeout(() => {
+              if (record._mediaGen === gen && record.activeVideoIdx !== outgoingIdx && record.standbyVideoIdx !== outgoingIdx) {
+                if (outgoingIdx === 0 && record.mseChannel && record.mseChannel.mediaSource) {
+                  this._teardownMseChannel(record.mseChannel);
+                } else {
+                  this._resetVideoElement(outgoingVid);
+                }
+              }
+            }, 0);
+          }
+          this._syncKeepAwakeVideoYield();
+        };
+
+        const handleFgDecodeFail = () => {
+          if (record._mediaGen !== gen) return;
+          // Single-decoder hardware contention fallback: bridge outgoing frame via <canvas>,
+          // release outgoing MediaCodec, and retry incoming stream with zero competing decoders.
+          if (!retriedSingleDecoder && record.activeVideoIdx >= 0 && record.activeVideoIdx !== nextIdx) {
+            retriedSingleDecoder = true;
+            const outgoingVid = record.videoEls[record.activeVideoIdx];
+            if (this._snapshotVideoToCanvas(outgoingVid, record.freezeCanvasEl, objFit)) {
+              record.freezeCanvasEl.style.zIndex = "2";
+              record.freezeCanvasEl.style.display = "block";
+            }
+            this._resetVideoElement(outgoingVid);
+            record.activeVideoIdx = -1;
+            this._armVideoFirstFrame(standbyVid, commitFgSwap, handleFgDecodeFail, 0);
+            standbyVid._loadedSrc = media.url;
+            standbyVid.src = media.url;
+            try { standbyVid.load(); } catch (_) {}
+            const pRetry = standbyVid.play();
+            if (pRetry && typeof pRetry.catch === "function") pRetry.catch(() => {});
+            return;
+          }
+          console.warn("FOHMedia Receiver: Foreground video element error", standbyVid.error);
+          this._resetVideoElement(standbyVid);
+          if (record.standbyVideoIdx === nextIdx) {
+            record.standbyVideoIdx = -1;
+          }
+          this._syncKeepAwakeVideoYield();
+        };
+
+        this._armVideoFirstFrame(standbyVid, commitFgSwap, handleFgDecodeFail, 700);
+        standbyVid._loadedSrc = media.url;
+        standbyVid.src = media.url;
+        try { standbyVid.load(); } catch (_) {}
+        const p = standbyVid.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
         this._syncKeepAwakeVideoYield();
         return;
       }
 
-      // Image path (translucent PNG overlays or Web Display HTTP images)
-      if (record.videoEl) {
-        try { record.videoEl.pause(); } catch (_) {}
-        record.videoEl.style.display = "none";
-        if (record.videoEl._loadedSrc) {
-          record.videoEl._loadedSrc = "";
-          record.videoEl.removeAttribute("src");
-          try { record.videoEl.load(); } catch (_) {}
-        }
-      }
+      // Image path (translucent PNG overlays or Web Display HTTP images):
+      // Hold any active outgoing <video> or <img> until pre.decode() finishes so cross-type swaps never flash black.
       if (record.imgEl) {
-        if (record.lastMediaSrc !== media.url || record.lastMediaId !== mediaId) {
-          record.lastMediaSrc = media.url;
-          record.lastMediaId = mediaId;
+        if (record.standbyVideoIdx >= 0) {
+          record._mediaGen = (record._mediaGen || 0) + 1;
+          this._resetVideoElement(record.videoEls[record.standbyVideoIdx]);
+          record.standbyVideoIdx = -1;
+        }
+        if (record.activeMode !== "image" || record.displayedMediaSrc !== media.url || record.displayedMediaId !== mediaId) {
+          record.targetMediaSrc = media.url;
+          record.targetMediaId = mediaId;
           record._imgGen = (record._imgGen || 0) + 1;
+          record._mediaGen = (record._mediaGen || 0) + 1;
           const gen = record._imgGen;
           const hasCurrent =
-            record.imgEl.style.display === "block" &&
-            record.imgEl.complete &&
-            record.imgEl.naturalWidth > 0;
+            record.el.style.display !== "none" &&
+            ((record.imgEl.style.display === "block" && record.imgEl.complete && record.imgEl.naturalWidth > 0) ||
+             ((record.activeMode === "video" || record.activeMode === "mse") && record.activeVideoIdx >= 0));
           const commit = () => {
             if (record._imgGen !== gen) return;
             record.imgEl.src = media.url;
+            record.imgEl.style.zIndex = "2";
             record.imgEl.style.display = "block";
             record.el.style.display = "block";
+            this._hideFreezeCanvas(record.freezeCanvasEl);
+            this._teardownMseChannel(record.mseChannel);
+            if (Array.isArray(record.videoEls)) {
+              for (const vid of record.videoEls) {
+                this._resetVideoElement(vid);
+              }
+            }
+            record.activeVideoIdx = -1;
+            record.standbyVideoIdx = -1;
+            record.activeMode = "image";
+            record.displayedMediaSrc = media.url;
+            record.displayedMediaId = mediaId;
+            record.lastMediaSrc = media.url;
+            record.lastMediaId = mediaId;
             this._syncKeepAwakeVideoYield();
           };
           if (hasCurrent) {
@@ -957,6 +1977,11 @@
 
         try {
           const blob = await decodeBase64ChunksToBlob(chunksSnapshot, mimeSnapshot);
+          let fmp4 = null;
+          if (mimeSnapshot === "video/mp4" && !isVideoFileId(mediaId) && blob.size > 64 && blob.size <= 4 * 1024 * 1024) {
+            const rawBytes = await decodeBase64ChunksToUint8Array(chunksSnapshot, blob);
+            fmp4 = parseFmp4Segments(rawBytes);
+          }
           if (this._mediaDecodeGen.get(mediaId) !== decodeGen) {
             return; // Superseded by a newer upload of the same mediaId
           }
@@ -964,6 +1989,7 @@
           if (existing && existing.size === blob.size && existing.mimeType === mimeSnapshot) {
             // Identical asset already cached in receiver RAM: touch LRU and preserve its live object URL
             // so an actively playing <video> never revokes/reloads or restarts from 0:00.
+            if (fmp4 && !existing.fmp4) existing.fmp4 = fmp4;
             this.mediaBlobs.delete(mediaId);
             this.mediaBlobs.set(mediaId, existing);
           } else {
@@ -973,7 +1999,7 @@
               this.mediaBlobTotalBytes = Math.max(0, this.mediaBlobTotalBytes - (existing.size || 0));
               this.mediaBlobs.delete(mediaId);
             }
-            this.mediaBlobs.set(mediaId, { url: blobUrl, mimeType: mimeSnapshot, size: blob.size });
+            this.mediaBlobs.set(mediaId, { url: blobUrl, mimeType: mimeSnapshot, size: blob.size, fmp4 });
             this.mediaBlobTotalBytes += blob.size;
           }
 
@@ -1024,21 +2050,43 @@
       this.waitingEl.style.display = "none";
       this.updateScale();
 
-      // Stop and release any outgoing foreground widget videos, while keeping persistent
-      // background media (this.bgVideoEl / this.bgImageEl) intact across layout switches!
-      for (const record of this.widgetDomMap.values()) {
-        if (record.videoEl) {
-          try { record.videoEl.pause(); } catch (_) {}
-          if (record.videoEl._loadedSrc) {
-            record.videoEl._loadedSrc = "";
-            record.videoEl.removeAttribute("src");
-            try { record.videoEl.load(); } catch (_) {}
-          }
+      // Preserve an active slideImage DOM record in-place (without detaching its live <video> from the DOM!)
+      // when the incoming layout also contains that slideImage widget, preventing black flashes across
+      // layout refreshes or deck switches between two image/media decks.
+      const widgets = (!layoutMsg.disabled && Array.isArray(layoutMsg.widgets)) ? layoutMsg.widgets : [];
+      let incomingSlideImageId = null;
+      for (const w of widgets) {
+        if (w && w.kind === "slideImage") {
+          incomingSlideImageId = w.id;
+          break;
         }
       }
 
+      let preservedSlideRecord = null;
+      for (const [id, record] of this.widgetDomMap.entries()) {
+        if (incomingSlideImageId !== null && id === incomingSlideImageId && record.spec && record.spec.kind === "slideImage") {
+          preservedSlideRecord = record;
+          continue;
+        }
+        this._releaseRecordMedia(record);
+      }
+
       if (this.widgetsLayerEl) {
-        this.widgetsLayerEl.textContent = "";
+        if (preservedSlideRecord && preservedSlideRecord.el.parentNode === this.widgetsLayerEl) {
+          let child = this.widgetsLayerEl.firstChild;
+          while (child) {
+            const next = child.nextSibling;
+            if (child !== preservedSlideRecord.el) {
+              this.widgetsLayerEl.removeChild(child);
+            }
+            child = next;
+          }
+        } else {
+          this.widgetsLayerEl.textContent = "";
+          preservedSlideRecord = null;
+        }
+      } else {
+        preservedSlideRecord = null;
       }
       this.widgetDomMap.clear();
       this.timerDomEntries = [];
@@ -1058,7 +2106,6 @@
       this._applyBackgroundMedia(bgMediaId, bgCleared);
 
       const widgetsTargetEl = this.widgetsLayerEl || this.canvasEl;
-      const widgets = Array.isArray(layoutMsg.widgets) ? layoutMsg.widgets : [];
       let minWidgetZ = 0;
       for (const w of widgets) {
         if (typeof w.z === "number" && w.z < minWidgetZ) {
@@ -1071,6 +2118,29 @@
         const zIdx = String((typeof w.z === "number" ? w.z : 0) + zOffset);
 
         if (w.kind === "slideImage") {
+          const objFit = w.fitMode === "fill" ? "cover" : (w.fitMode === "stretch" ? "fill" : "contain");
+
+          if (preservedSlideRecord && preservedSlideRecord.spec && w.id === incomingSlideImageId) {
+            const el = preservedSlideRecord.el;
+            el.style.left = scaledPx(w.x);
+            el.style.top = scaledPx(w.y);
+            el.style.width = scaledPx(w.w);
+            el.style.height = scaledPx(w.h);
+            el.style.zIndex = zIdx;
+            el.style.borderRadius = w.cornerRadius > 0 ? scaledPx(w.cornerRadius) : "";
+            el.style.border = w.borderWidth > 0 ? `${scaledPx(w.borderWidth)} solid ${w.borderColor || "#ffffff"}` : "";
+            for (const vid of preservedSlideRecord.videoEls) {
+              vid.style.objectFit = objFit;
+            }
+            if (preservedSlideRecord.imgEl) {
+              preservedSlideRecord.imgEl.style.objectFit = objFit;
+            }
+            preservedSlideRecord.spec = w;
+            this.widgetDomMap.set(w.id, preservedSlideRecord);
+            preservedSlideRecord = null;
+            continue;
+          }
+
           const el = document.createElement("div");
           el.className = "stage-slide-image";
           el.style.position = "absolute";
@@ -1089,41 +2159,26 @@
             el.style.border = `${scaledPx(w.borderWidth)} solid ${w.borderColor || "#ffffff"}`;
           }
 
-          const objFit = w.fitMode === "fill" ? "cover" : (w.fitMode === "stretch" ? "fill" : "contain");
+          // Dual ping-pong <video> slots so advancing between 4K image MP4s / videos holds the
+          // outgoing frame on screen until the incoming MediaCodec decodes Frame 0 (zero black flash).
+          const videoA = this._createStageVideoElement("", objFit);
+          const videoB = this._createStageVideoElement("", objFit);
 
-          const video = document.createElement("video");
-          video.muted = true;
-          video.defaultMuted = true;
-          video.volume = 0;
-          video.disableRemotePlayback = true;
-          video.setAttribute("muted", "");
-          video.setAttribute("disableremoteplayback", "");
-          video.playsInline = true;
-          video.setAttribute("playsinline", "");
-          video.preload = "auto";
-          video.loop = false;
-          video.style.width = "100%";
-          video.style.height = "100%";
-          video.style.objectFit = objFit;
-          video.style.display = "none";
-          video.onerror = () => {
-            console.warn("FOHMedia Receiver: Foreground video element error", video.error);
-            video.style.display = "none";
-            el.style.display = "none";
-          };
+          const freezeCanvas = document.createElement("canvas");
+          freezeCanvas.width = 1;
+          freezeCanvas.height = 1;
+          freezeCanvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;z-index:2;pointer-events:none;display:none;";
 
           const img = document.createElement("img");
           img.decoding = "async";
-          img.style.width = "100%";
-          img.style.height = "100%";
-          img.style.objectFit = objFit;
-          img.style.display = "none";
+          img.style.cssText = `position:absolute;left:0;top:0;width:100%;height:100%;object-fit:${objFit};z-index:2;pointer-events:none;display:none;`;
           img.onerror = () => {
             img.style.display = "none";
-            el.style.display = "none";
           };
 
-          el.appendChild(video);
+          el.appendChild(videoA);
+          el.appendChild(videoB);
+          el.appendChild(freezeCanvas);
           el.appendChild(img);
           widgetsTargetEl.appendChild(el);
           this.widgetDomMap.set(w.id, {
@@ -1131,9 +2186,21 @@
             el,
             innerEl: el,
             imgEl: img,
-            videoEl: video,
+            videoEl: videoA,
+            videoEls: [videoA, videoB],
+            mseChannel: this._createMseChannel(videoA),
+            freezeCanvasEl: freezeCanvas,
+            activeVideoIdx: -1,
+            standbyVideoIdx: -1,
+            activeMode: "none",
+            displayedMediaSrc: "",
+            displayedMediaId: "",
+            targetMediaSrc: "",
+            targetMediaId: "",
             lastMediaSrc: "",
-            lastMediaId: ""
+            lastMediaId: "",
+            _mediaGen: 0,
+            _imgGen: 0
           });
           continue;
         }

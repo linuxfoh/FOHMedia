@@ -5868,10 +5868,15 @@ private slots:
             QFile htmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/index.html");
             QVERIFY(htmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString htmlContent = QString::fromUtf8(htmlFile.readAll());
-            QVERIFY(htmlContent.contains("styles.css?v=4"));
-            QVERIFY(htmlContent.contains("receiver.js?v=4"));
+            QVERIFY(htmlContent.contains("styles.css?v=7"));
+            QVERIFY(htmlContent.contains("receiver.js?v=7"));
             QVERIFY(rxContent.contains("_syncTimerLoopState"));
             QVERIFY(rxContent.contains("clockFormattersByTz"));
+            QVERIFY(rxContent.contains("_armVideoFirstFrame"));
+            QVERIFY(rxContent.contains("requestVideoFrameCallback"));
+            QVERIFY(rxContent.contains("videoEls: [videoA, videoB]"));
+            QVERIFY(rxContent.contains("parseFmp4Segments"));
+            QVERIFY(rxContent.contains("_pushStillToMseChannel"));
 
             // Verify zero-UTF16 direct Base64 framing preserves exact Unicode & escaped characters in mediaId
             QTemporaryDir escDir;
@@ -7165,6 +7170,34 @@ private slots:
             const QString deSrc = QString::fromUtf8(deFile.readAll());
             QVERIFY(deSrc.contains(QStringLiteral("useFullscreenHardwareScanout")));
             QVERIFY(deSrc.contains(QStringLiteral("const bool needWatchdog = m_running && m_hidePointer && m_cursorOverridden")));
+        }
+
+        // 4. Verify still-image Cast MP4 encoding emits zero B-frames (no `ctts` reorder atom, zero negative PTS
+        //    packet duration warnings) and places `+faststart` `moov` header ahead of `mdat` when ffmpeg is available.
+        if (!QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()) {
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            QImage testStill(1280, 720, QImage::Format_RGB32);
+            testStill.fill(QColor(35, 95, 165));
+            const QString stillPath = tempDir.filePath(QStringLiteral("bf0_faststart_check.jpg"));
+            QVERIFY(testStill.save(stillPath, "JPEG", 92));
+
+            const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads(
+                QStringLiteral("bf0_faststart_check.jpg"), stillPath, 1920, false);
+            QVERIFY(!chunks.isEmpty());
+            QByteArray rawMp4;
+            for (const QByteArray& chunkJson : chunks) {
+                const QJsonObject obj = QJsonDocument::fromJson(chunkJson).object();
+                QCOMPARE(obj.value(QStringLiteral("mimeType")).toString(), QStringLiteral("video/mp4"));
+                rawMp4.append(QByteArray::fromBase64(obj.value(QStringLiteral("data")).toString().toLatin1()));
+            }
+            const qsizetype moovPos = rawMp4.indexOf(QByteArrayLiteral("moov"));
+            const qsizetype mvexPos = rawMp4.indexOf(QByteArrayLiteral("mvex"));
+            const qsizetype moofPos = rawMp4.indexOf(QByteArrayLiteral("moof"));
+            const qsizetype mdatPos = rawMp4.indexOf(QByteArrayLiteral("mdat"));
+            QVERIFY(moovPos > 0 && mvexPos > moovPos && moofPos > moovPos && mdatPos > moofPos);
+            QCOMPARE(rawMp4.indexOf(QByteArrayLiteral("ctts")), qsizetype(-1));
+            QCOMPARE(rawMp4.indexOf(QByteArrayLiteral("mfra")), qsizetype(-1));
         }
     }
 };
