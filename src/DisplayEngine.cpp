@@ -867,7 +867,17 @@ DisplayEngine::~DisplayEngine() {
 void DisplayEngine::setSlidesContent(const QList<SlideData>& slides)
 {
     m_deck = slides;
-    m_currentSlideIndex = 0;
+    const int pendingInit = m_pendingDeckInitialSlide;
+    m_pendingDeckInitialSlide = -2;
+    if (m_deck.isEmpty()) {
+        m_currentSlideIndex = 0;
+    } else if (pendingInit == -1) {
+        m_currentSlideIndex = static_cast<int>(m_deck.size()) - 1;
+    } else if (pendingInit >= 0) {
+        m_currentSlideIndex = qBound(0, pendingInit, static_cast<int>(m_deck.size()) - 1);
+    } else {
+        m_currentSlideIndex = 0;
+    }
     const bool hasAssoc = hasAssociatedLayouts();
     m_lastHadAssociatedLayouts = hasAssoc;
     m_lastEmptyDeckDisplayLayouts = (hasAssoc && m_deck.isEmpty() && m_showViewModel)
@@ -1967,12 +1977,12 @@ void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
         if (QQuickItem* root = item.rootObject()) {
             const bool isStage = (item.screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
             const QString layout = resolveLayoutForScreen(item.screenName, currentSlide);
+            root->setProperty("globalBackgroundMedia", isStage ? QString() : m_globalBackgroundMedia);
             root->setProperty("layoutName", layout);
             root->setProperty("slideText", slideText);
             root->setProperty("nextSlideText", nextSlideLines);
             root->setProperty("transitionType", m_transitionType);
             root->setProperty("transitionDurationMs", m_transitionDurationMs);
-            root->setProperty("globalBackgroundMedia", isStage ? QString() : m_globalBackgroundMedia);
             root->setProperty("foregroundMedia", currentSlide.foregroundImage);
             root->setProperty("clearForeground", clearFg);
             root->setProperty("clearBackground", clearBg);
@@ -2047,12 +2057,12 @@ void DisplayEngine::applyAudienceUpdate() {
         const QString layout = resolveLayoutForScreen(sName, currentSlide);
         QString slideText = currentSlide.lines.join("\n");
 
+        root->setProperty("globalBackgroundMedia", bgMedia);
         root->setProperty("layoutName", layout);
         root->setProperty("slideText", slideText);
         root->setProperty("nextSlideText", nextSlideLines);
         root->setProperty("transitionType", transType);
         root->setProperty("transitionDurationMs", transDur);
-        root->setProperty("globalBackgroundMedia", bgMedia);
         root->setProperty("foregroundMedia", currentSlide.foregroundImage);
         root->setProperty("clearForeground", isScreenForegroundCleared(sName));
         root->setProperty("clearBackground", isScreenBackgroundCleared(sName));
@@ -2102,12 +2112,12 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             const QString layout = resolveLayoutForScreen(sName, currentSlide);
 
             // Stage and non-delayed updates apply immediately (0 ms latency)
+            root->setProperty("globalBackgroundMedia", isStage ? QString() : bgMedia);
             root->setProperty("layoutName", layout);
             root->setProperty("slideText", slideText);
             root->setProperty("nextSlideText", nextSlideLines);
             root->setProperty("transitionType", transType);
             root->setProperty("transitionDurationMs", transDur);
-            root->setProperty("globalBackgroundMedia", isStage ? QString() : bgMedia);
             root->setProperty("foregroundMedia", currentSlide.foregroundImage);
             root->setProperty("clearForeground", isScreenForegroundCleared(sName));
             root->setProperty("clearBackground", isScreenBackgroundCleared(sName));

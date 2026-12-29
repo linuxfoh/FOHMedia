@@ -1212,8 +1212,11 @@ QJsonObject ControlServer::executeCommand(const QString& cmd, const QJsonObject&
         if (crossDeck && m_showModel && m_showModel->activeIndex() >= 0 &&
             m_showModel->activeIndex() + 1 < m_showModel->rowCount() &&
             m_showModel->isSameShow(m_showModel->activeIndex(), m_showModel->activeIndex() + 1)) {
+            m_displayEngine->setPendingDeckInitialSlide(0);
             m_showModel->setActiveIndex(m_showModel->activeIndex() + 1);
-            m_displayEngine->jumpToSlide(0);
+            if (m_displayEngine->totalSlideCount() > 0 && m_displayEngine->currentSlideNumber() != 1) {
+                m_displayEngine->jumpToSlide(0);
+            }
             if (m_deckModel) m_deckModel->setSelectedSlideIndex(0);
             return okResp(buildSlideStateJson());
         }
@@ -1231,9 +1234,12 @@ QJsonObject ControlServer::executeCommand(const QString& cmd, const QJsonObject&
         }
         if (crossDeck && m_showModel && m_showModel->activeIndex() > 0 &&
             m_showModel->isSameShow(m_showModel->activeIndex(), m_showModel->activeIndex() - 1)) {
+            m_displayEngine->setPendingDeckInitialSlide(-1);
             m_showModel->setActiveIndex(m_showModel->activeIndex() - 1);
             const int lastIdx = std::max(0, m_displayEngine->totalSlideCount() - 1);
-            m_displayEngine->jumpToSlide(static_cast<size_t>(lastIdx));
+            if (m_displayEngine->totalSlideCount() > 0 && (m_displayEngine->currentSlideNumber() - 1) != lastIdx) {
+                m_displayEngine->jumpToSlide(static_cast<size_t>(lastIdx));
+            }
             if (m_deckModel) m_deckModel->setSelectedSlideIndex(lastIdx);
             return okResp(buildSlideStateJson());
         }

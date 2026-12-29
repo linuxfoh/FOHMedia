@@ -178,6 +178,9 @@ public slots:
     /// Replace the current slide deck with new content
     void setSlidesContent(const QList<SlideData>& slides);
 
+    /// Specify the initial slide index for the next setSlidesContent() call (-1 = last slide, >= 0 = target index)
+    Q_INVOKABLE void setPendingDeckInitialSlide(int index) { m_pendingDeckInitialSlide = index; }
+
     /// Update the current slide deck without resetting the index (or optionally setting a new slide index)
     void updateSlidesContent(const QList<SlideData>& slides, int newSlideIndex = -1);
 
@@ -280,6 +283,7 @@ private:
     mutable QHash<QString, StageProtocol::LayoutPayload> m_cachedLayoutPayloads;
     mutable quint64 m_cachedLayoutPayloadsGen = 0;
     int m_currentSlideIndex = 0;
+    int m_pendingDeckInitialSlide = -2;
     
     QString m_transitionType = "Cut";
     int m_transitionDurationMs = 0;

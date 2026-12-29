@@ -156,6 +156,18 @@ Rectangle {
     property real slideOutOffset: 0
     property real slideInStartOffset: 0
 
+    readonly property bool backgroundVideoSwapPending:
+        Boolean(backgroundVideoLoader.active && backgroundVideoLoader.item && backgroundVideoLoader.item.swapPending)
+
+    function onBackgroundVideoSwapReady() {
+        let incoming = root.inactiveLayer;
+        if (root.pendingDissolve && incoming.foregroundImageReady) {
+            root.startPendingDissolve();
+        } else if (root.pendingCut && incoming.foregroundImageReady) {
+            root.commitPendingCut();
+        }
+    }
+
     function setLayerContent(layer, layout, text, nextText, fgMedia, clearFg) {
         layer.clearForeground = Boolean(clearFg);
         layer.layoutName = layout;
@@ -333,6 +345,9 @@ Rectangle {
 
     function checkTransition() {
         root.transitionCheckScheduled = false;
+        if (backgroundVideoLoader.active && backgroundVideoLoader.item) {
+            backgroundVideoLoader.item.flushSyncNow();
+        }
         if (!root.bgTransitionInitialized) {
             syncBackgroundTransition(true);
         }
@@ -396,11 +411,11 @@ Rectangle {
         }
 
         // Cut / no-duration / stage: swap instantly, no animation.
-        // Stage incoming image slides on the inactive ping-pong buffer until decoded
-        // so Cut never flickers to black while asynchronous image loading finishes.
+        // Stage incoming image slides (or cross-deck background video swaps) on the inactive ping-pong buffer
+        // until Frame 0 is decoded so Cut never flickers or zooms outgoing video to the incoming layout geometry.
         if (root.isStage || root.transitionType === "Cut" || root.transitionDurationMs <= 0) {
             stopAllTransitions();
-            if (root.effectiveForegroundMedia !== "") {
+            if (root.effectiveForegroundMedia !== "" || root.backgroundVideoSwapPending) {
                 let outgoing = currentActive;
                 outgoing.x = 0;
                 outgoing.y = 0;
@@ -416,7 +431,7 @@ Rectangle {
                 incoming.visible = true;
 
                 root.pendingCut = true;
-                if (incoming.foregroundImageReady) {
+                if (incoming.foregroundImageReady && !root.backgroundVideoSwapPending) {
                     commitPendingCut();
                 } else {
                     cutReadyTimeout.restart();
@@ -453,10 +468,10 @@ Rectangle {
             incoming.opacity = 0.0;
             incoming.visible = true;
 
-            if (incoming.foregroundImageReady) {
+            if (incoming.foregroundImageReady && !root.backgroundVideoSwapPending) {
                 beginDissolveAnimation();
             } else {
-                // Wait briefly for asynchronous foreground image decode so Dissolve doesn't dip/pop.
+                // Wait briefly for asynchronous foreground image or incoming background video Frame 0 decode.
                 root.pendingDissolve = true;
                 dissolveReadyTimeout.restart();
             }
@@ -514,8 +529,11 @@ Rectangle {
 
     property bool hasGlobalVideo: root.effectiveBackgroundVideo !== ""
 
-    // Layer 0: Global Background Media (Video) — kept warm for the duration of a video deck so
-    // Clear Background pauses & scene-graph-culls without tearing down VAAPI/VideoToolbox/D3D11VA surfaces.
+    // Layer 0: Global Background Media (Video) — dual ping-pong slots with per-slot latched layout geometry.
+    // - Keeps VA-API/VideoToolbox/D3D11VA decoders warm across Clear Background (`backgroundPlayer.pause()`).
+    // - Latches `(canvasW, canvasH)` per slot so switching between decks of different layout geometry
+    //   (e.g. 1920x640 <-> 1920x1080) NEVER zooms the outgoing video before incoming Frame 0 is decoded.
+    // - Swaps atomically on `videoSink.onVideoFrameChanged` so native video transitions have zero flicker.
     Loader {
         id: backgroundVideoLoader
         anchors.fill: parent
@@ -524,60 +542,265 @@ Rectangle {
         visible: root.hasGlobalVideo && !root.bgFullyCleared
         sourceComponent: Component {
             Item {
+                id: bgVideoHost
                 anchors.fill: parent
 
-                Connections {
-                    target: root
-                    function onBgFullyClearedChanged() {
-                        if (root.bgFullyCleared) {
-                            backgroundPlayer.pause()
-                        } else if (backgroundPlayer.source.toString() !== "") {
-                            backgroundPlayer.play()
-                        }
-                    }
+                property bool activeIsA: true
+                property bool swapPending: false
+                property string activeUrlStr: ""
+                property string targetUrlStr: ""
+                readonly property Item activeSlot: activeIsA ? bgSlotA : bgSlotB
+                readonly property Item standbySlot: activeIsA ? bgSlotB : bgSlotA
+
+                function currentLayoutW() {
+                    return (root.layoutProps && root.layoutProps.width > 0) ? root.layoutProps.width : 1920;
+                }
+                function currentLayoutH() {
+                    return (root.layoutProps && root.layoutProps.height > 0) ? root.layoutProps.height : 1080;
                 }
 
-                MediaPlayer {
-                    id: backgroundPlayer
-                    source: root.hasGlobalVideo ? AppContext.getLocalFileUrl(root.effectiveBackgroundVideo) : ""
-                    audioOutput: null
-                    loops: MediaPlayer.Infinite
-                    videoOutput: backgroundVideo
+                component BgVideoSlot : Item {
+                    id: slotRoot
+                    anchors.fill: parent
+                    property url videoUrl: ""
+                    property int canvasW: 1920
+                    property int canvasH: 1080
+                    property bool isActiveSlot: false
+                    property bool frameReady: false
+                    signal firstFrameDecoded()
 
-                    onSourceChanged: {
-                        if (source.toString() !== "") {
+                    z: isActiveSlot ? 1 : 0
+                    opacity: isActiveSlot ? 1.0 : 0.0
+
+                    Connections {
+                        target: root
+                        function onBgFullyClearedChanged() {
                             if (root.bgFullyCleared) {
                                 backgroundPlayer.pause()
-                            } else {
+                            } else if (backgroundPlayer.source.toString() !== "") {
                                 backgroundPlayer.play()
                             }
-                        } else {
+                        }
+                    }
+
+                    MediaPlayer {
+                        id: backgroundPlayer
+                        source: slotRoot.videoUrl
+                        audioOutput: null
+                        loops: MediaPlayer.Infinite
+                        videoOutput: backgroundVideo
+
+                        onSourceChanged: {
+                            if (source.toString() !== "") {
+                                if (root.bgFullyCleared) {
+                                    backgroundPlayer.pause()
+                                } else {
+                                    backgroundPlayer.play()
+                                }
+                            } else {
+                                backgroundPlayer.stop()
+                                backgroundVideo.clearOutput()
+                            }
+                        }
+
+                        onErrorOccurred: {
+                            if (!slotRoot.frameReady && slotRoot.videoUrl.toString() !== "") {
+                                slotRoot.frameReady = true
+                                slotRoot.firstFrameDecoded()
+                            }
+                        }
+
+                        onMediaStatusChanged: {
+                            if (mediaStatus === MediaPlayer.InvalidMedia && !slotRoot.frameReady && slotRoot.videoUrl.toString() !== "") {
+                                slotRoot.frameReady = true
+                                slotRoot.firstFrameDecoded()
+                            }
+                        }
+
+                        Component.onCompleted: {
+                            if (source.toString() !== "") {
+                                if (root.bgFullyCleared) {
+                                    backgroundPlayer.pause()
+                                } else {
+                                    backgroundPlayer.play()
+                                }
+                            }
+                        }
+
+                        Component.onDestruction: {
                             backgroundPlayer.stop()
                             backgroundVideo.clearOutput()
                         }
                     }
 
-                    Component.onCompleted: {
-                        if (source.toString() !== "") {
-                            if (root.bgFullyCleared) {
-                                backgroundPlayer.pause()
-                            } else {
-                                backgroundPlayer.play()
-                            }
+                    Item {
+                        id: slotViewport
+                        readonly property real slotScale: Math.min(
+                            slotRoot.width / Math.max(1, slotRoot.canvasW),
+                            slotRoot.height / Math.max(1, slotRoot.canvasH)
+                        )
+                        width: Math.max(1, Math.round(slotRoot.canvasW * slotScale))
+                        height: Math.max(1, Math.round(slotRoot.canvasH * slotScale))
+                        anchors.centerIn: parent
+                        clip: true
+
+                        VideoOutput {
+                            id: backgroundVideo
+                            anchors.fill: parent
+                            fillMode: VideoOutput.PreserveAspectCrop
+                            endOfStreamPolicy: VideoOutput.KeepLastFrame
                         }
                     }
 
-                    Component.onDestruction: {
-                        backgroundPlayer.stop()
-                        backgroundVideo.clearOutput()
+                    Connections {
+                        target: backgroundVideo.videoSink
+                        enabled: !slotRoot.frameReady && slotRoot.videoUrl.toString() !== ""
+                        function onVideoFrameChanged() {
+                            slotRoot.frameReady = true
+                            slotRoot.firstFrameDecoded()
+                        }
                     }
                 }
 
-                VideoOutput {
-                    id: backgroundVideo
-                    anchors.fill: parent
-                    fillMode: VideoOutput.PreserveAspectCrop
-                    endOfStreamPolicy: VideoOutput.KeepLastFrame
+                Timer {
+                    id: bgSwapFallbackTimer
+                    interval: 600
+                    repeat: false
+                    onTriggered: bgVideoHost.commitStandbySwap()
+                }
+
+                function commitStandbySwap() {
+                    if (!bgVideoHost.swapPending) return;
+                    bgSwapFallbackTimer.stop();
+                    let outgoing = bgVideoHost.activeSlot;
+                    bgVideoHost.activeIsA = !bgVideoHost.activeIsA;
+                    bgVideoHost.activeUrlStr = bgVideoHost.targetUrlStr;
+                    bgVideoHost.swapPending = false;
+                    outgoing.frameReady = false;
+                    outgoing.videoUrl = "";
+                    root.onBackgroundVideoSwapReady();
+                }
+
+                function syncTargetVideo() {
+                    let nextUrl = root.hasGlobalVideo ? AppContext.getLocalFileUrl(root.effectiveBackgroundVideo) : "";
+                    let nextStr = nextUrl.toString();
+                    let w = currentLayoutW();
+                    let h = currentLayoutH();
+
+                    if (nextStr === "") {
+                        bgSwapFallbackTimer.stop();
+                        bgVideoHost.swapPending = false;
+                        bgVideoHost.activeUrlStr = "";
+                        bgVideoHost.targetUrlStr = "";
+                        bgSlotA.frameReady = false;
+                        bgSlotA.videoUrl = "";
+                        bgSlotB.frameReady = false;
+                        bgSlotB.videoUrl = "";
+                        return;
+                    }
+
+                    if (bgVideoHost.activeUrlStr === "") {
+                        // Cold start: load directly onto active slot with current layout canvas dimensions
+                        bgSwapFallbackTimer.stop();
+                        bgVideoHost.swapPending = false;
+                        let act = bgVideoHost.activeSlot;
+                        act.canvasW = w;
+                        act.canvasH = h;
+                        act.frameReady = false;
+                        act.videoUrl = nextUrl;
+                        bgVideoHost.activeUrlStr = nextStr;
+                        bgVideoHost.targetUrlStr = nextStr;
+                        return;
+                    }
+
+                    if (nextStr === bgVideoHost.activeUrlStr) {
+                        // Returning to / staying on the already-playing active video: cancel any aborted standby preload
+                        bgSwapFallbackTimer.stop();
+                        if (bgVideoHost.swapPending) {
+                            let stby = bgVideoHost.standbySlot;
+                            stby.frameReady = false;
+                            stby.videoUrl = "";
+                            bgVideoHost.swapPending = false;
+                        }
+                        bgVideoHost.targetUrlStr = nextStr;
+                        bgVideoHost.activeSlot.canvasW = w;
+                        bgVideoHost.activeSlot.canvasH = h;
+                        return;
+                    }
+
+                    if (bgVideoHost.swapPending && nextStr === bgVideoHost.targetUrlStr) {
+                        bgVideoHost.standbySlot.canvasW = w;
+                        bgVideoHost.standbySlot.canvasH = h;
+                        return;
+                    }
+
+                    // Cross-video switch: keep activeSlot playing at its latched (canvasW, canvasH)
+                    // while standbySlot decodes Frame 0 of the incoming video at the incoming (w, h)!
+                    let stby = bgVideoHost.standbySlot;
+                    stby.canvasW = w;
+                    stby.canvasH = h;
+                    stby.frameReady = false;
+                    bgVideoHost.targetUrlStr = nextStr;
+                    bgVideoHost.swapPending = true;
+                    stby.videoUrl = nextUrl;
+                    if (stby.frameReady) {
+                        commitStandbySwap();
+                    } else {
+                        bgSwapFallbackTimer.restart();
+                    }
+                }
+
+                function syncLayoutDimsIfSameVideo() {
+                    let nextUrl = root.hasGlobalVideo ? AppContext.getLocalFileUrl(root.effectiveBackgroundVideo).toString() : "";
+                    if (!bgVideoHost.swapPending && nextUrl !== "" && nextUrl === bgVideoHost.activeUrlStr) {
+                        bgVideoHost.activeSlot.canvasW = currentLayoutW();
+                        bgVideoHost.activeSlot.canvasH = currentLayoutH();
+                    } else if (bgVideoHost.swapPending) {
+                        bgVideoHost.standbySlot.canvasW = currentLayoutW();
+                        bgVideoHost.standbySlot.canvasH = currentLayoutH();
+                    }
+                }
+
+                property bool syncScheduled: false
+                function flushSyncNow() {
+                    if (bgVideoHost.syncScheduled) {
+                        bgVideoHost.syncScheduled = false;
+                        bgVideoHost.syncTargetVideo();
+                    }
+                }
+                function scheduleSyncTargetVideo() {
+                    if (!bgVideoHost.syncScheduled) {
+                        bgVideoHost.syncScheduled = true;
+                        Qt.callLater(bgVideoHost.flushSyncNow);
+                    }
+                }
+
+                Connections {
+                    target: root
+                    function onEffectiveBackgroundVideoChanged() { bgVideoHost.scheduleSyncTargetVideo() }
+                    function onLayoutPropsChanged() { bgVideoHost.scheduleSyncTargetVideo() }
+                }
+
+                Component.onCompleted: syncTargetVideo()
+
+                BgVideoSlot {
+                    id: bgSlotA
+                    isActiveSlot: bgVideoHost.activeIsA
+                    onFirstFrameDecoded: {
+                        if (!isActiveSlot && bgVideoHost.swapPending) {
+                            bgVideoHost.commitStandbySwap()
+                        }
+                    }
+                }
+
+                BgVideoSlot {
+                    id: bgSlotB
+                    isActiveSlot: !bgVideoHost.activeIsA
+                    onFirstFrameDecoded: {
+                        if (!isActiveSlot && bgVideoHost.swapPending) {
+                            bgVideoHost.commitStandbySwap()
+                        }
+                    }
                 }
             }
         }
@@ -666,7 +889,7 @@ Rectangle {
         textRenderQuality: Text.HighRenderTypeQuality
 
         onForegroundImageReadyChanged: {
-            if (root.inactiveLayer === slideLayerA && foregroundImageReady) {
+            if (root.inactiveLayer === slideLayerA && foregroundImageReady && !root.backgroundVideoSwapPending) {
                 if (root.pendingDissolve) {
                     root.startPendingDissolve();
                 } else if (root.pendingCut) {
@@ -705,7 +928,7 @@ Rectangle {
         textRenderQuality: Text.HighRenderTypeQuality
 
         onForegroundImageReadyChanged: {
-            if (root.inactiveLayer === slideLayerB && foregroundImageReady) {
+            if (root.inactiveLayer === slideLayerB && foregroundImageReady && !root.backgroundVideoSwapPending) {
                 if (root.pendingDissolve) {
                     root.startPendingDissolve();
                 } else if (root.pendingCut) {

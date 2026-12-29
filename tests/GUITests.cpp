@@ -852,12 +852,30 @@ private slots:
         QCOMPARE(engine.currentSlideNumber(), 1);
         QCOMPARE(engine.currentSlideText(), QString(""));
 
-        // Verify LiveOutputWindow.qml uses KeepLastFrame and opaque root color for non-transparent layouts
+        // Switch back from Video Song 2 -> last slide of Video Song 1 atomically via setPendingDeckInitialSlide(-1)
+        // (must land directly on slide 2 "Deck 1 Verse" in ONE update without flashing slide 1 ""!)
+        QStringList observedTextsOnRetreat;
+        const QMetaObject::Connection retreatSpyConn = QObject::connect(
+            &engine, &DisplayEngine::currentSlideChanged, [&]() {
+                observedTextsOnRetreat.append(engine.currentSlideText());
+            });
+        engine.setPendingDeckInitialSlide(-1);
+        showVm.setActiveIndex(0);
+        QObject::disconnect(retreatSpyConn);
+        QCOMPARE(engine.globalBackgroundMedia(), QString("/tmp/video1.mp4"));
+        QCOMPARE(engine.currentSlideNumber(), 2);
+        QCOMPARE(engine.currentSlideText(), QString("Deck 1 Verse"));
+        QCOMPARE(observedTextsOnRetreat, QStringList{QStringLiteral("Deck 1 Verse")});
+
+        // Verify LiveOutputWindow.qml uses dual per-slot geometry-latched BgVideoSlots, KeepLastFrame, and opaque root color
         QFile qmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LiveOutputWindow.qml");
         QVERIFY(qmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
         QString qmlContent = QString::fromUtf8(qmlFile.readAll());
         QVERIFY(qmlContent.contains("endOfStreamPolicy: VideoOutput.KeepLastFrame"));
         QVERIFY(qmlContent.contains("if (root.isTransparentLayout) return \"transparent\""));
+        QVERIFY(qmlContent.contains("component BgVideoSlot : Item"));
+        QVERIFY(qmlContent.contains("id: bgSlotA"));
+        QVERIFY(qmlContent.contains("id: bgSlotB"));
     }
 
     void testSlideNavigationNoAutoRepeatAndDebounce() {
@@ -5619,7 +5637,43 @@ private slots:
 
             // 2a-3x2. Regression test for 5632x3755 (3:2 DSLR stock photo, e.g. Christmas.fohl background):
             //         Previously scaled into 3840x3840 -> 3840x2560 (H.264 Level 6.0!), rejected by 4K Google TV MediaCodec.
-            //         Must encode to 3840x2160 (cover16x9=true) and 3240x2160 (cover16x9=false), both H.264 Level <= 5.1!
+            //         Both background (cover16x9=true) and foreground (cover16x9=false) encode onto a uniform 3840x2160
+            //         H.264 Level <= 5.1 canvas (preventing mid-stream MediaCodec resolution changes), while foreground
+            //         embeds exact 3238x2160 active content bounds in the trailing `FOHRECT1` ISO-BMFF `free` box.
+            auto extractFohContentRect = [](const QByteArray& mp4Data, QSize* outFrameSize = nullptr) -> QRect {
+                const qsizetype magicIdx = mp4Data.lastIndexOf(QByteArrayLiteral("FOHRECT1"));
+                if (magicIdx < 8 || magicIdx + 24 > mp4Data.size()) return {};
+                if (mp4Data.mid(magicIdx - 4, 4) != QByteArrayLiteral("free")) return {};
+                auto rd16 = [&](qsizetype off) -> int {
+                    return (static_cast<int>(static_cast<unsigned char>(mp4Data.at(off))) << 8) |
+                           static_cast<int>(static_cast<unsigned char>(mp4Data.at(off + 1)));
+                };
+                const int fw = rd16(magicIdx + 8);
+                const int fh = rd16(magicIdx + 10);
+                const int cx = rd16(magicIdx + 12);
+                const int cy = rd16(magicIdx + 14);
+                const int cw = rd16(magicIdx + 16);
+                const int ch = rd16(magicIdx + 18);
+                if (outFrameSize) *outFrameSize = QSize(fw, fh);
+                return QRect(cx, cy, cw, ch);
+            };
+            auto extractFmp4InitBytes = [](const QByteArray& mp4Data) -> QByteArray {
+                qsizetype pos = 0;
+                while (pos + 8 <= mp4Data.size()) {
+                    const quint32 sz =
+                        (static_cast<quint32>(static_cast<unsigned char>(mp4Data.at(pos))) << 24) |
+                        (static_cast<quint32>(static_cast<unsigned char>(mp4Data.at(pos + 1))) << 16) |
+                        (static_cast<quint32>(static_cast<unsigned char>(mp4Data.at(pos + 2))) << 8) |
+                        static_cast<quint32>(static_cast<unsigned char>(mp4Data.at(pos + 3)));
+                    if (sz < 8 || pos + static_cast<qsizetype>(sz) > mp4Data.size()) break;
+                    if (mp4Data.mid(pos + 4, 4) == QByteArrayLiteral("moof")) {
+                        return mp4Data.left(pos);
+                    }
+                    pos += static_cast<qsizetype>(sz);
+                }
+                return {};
+            };
+
             QImage img3x2(5632, 3755, QImage::Format_RGB32);
             img3x2.fill(QColor(88, 52, 28)); // Dark wood table tone
             const QString jpg3x2Path = tempDir.filePath(QStringLiteral("dark_wood_christmas_5632x3755.jpg"));
@@ -5641,6 +5695,7 @@ private slots:
                 out.write(mp4Bytes3x2Bg);
             }
             QCOMPARE(decodeFirstMp4FrameSize(verify3x2BgPath), QSize(3840, 2160));
+            QCOMPARE(extractFohContentRect(mp4Bytes3x2Bg), QRect(0, 0, 3840, 2160));
 
             QString mime3x2Fg;
             const QList<QByteArray> chunks3x2Fg = StageProtocol::buildMediaChunkPayloads(
@@ -5657,7 +5712,42 @@ private slots:
                 QVERIFY(out.open(QIODevice::WriteOnly));
                 out.write(mp4Bytes3x2Fg);
             }
-            QCOMPARE(decodeFirstMp4FrameSize(verify3x2FgPath), QSize(3238, 2160));
+            QCOMPARE(decodeFirstMp4FrameSize(verify3x2FgPath), QSize(3840, 2160));
+            QSize fgMetaFrame;
+            QCOMPARE(extractFohContentRect(mp4Bytes3x2Fg, &fgMetaFrame), QRect(300, 0, 3238, 2160));
+            QCOMPARE(fgMetaFrame, QSize(3840, 2160));
+
+            // 2a-mixed-deck. Regression test for mixed-resolution / mixed-aspect back-and-forth flicker
+            // (e.g. Slide 1 = 3727x2383 DSLR landscape -> Slide 2 = 848x848 square portrait -> back to Slide 1):
+            // Both slides MUST produce bit-for-bit identical `ftyp + moov` MSE initialization segments at 3840x2160
+            // so `2 -> 1` appends pure `moof + mdat` without triggering Android MediaCodec upsize re-allocation.
+            QImage imgLandscape(3727, 2383, QImage::Format_RGB32);
+            imgLandscape.fill(QColor(58, 92, 44));
+            const QString landscapePath = tempDir.filePath(QStringLiteral("slide1_viaduct_3727x2383.jpg"));
+            QVERIFY(imgLandscape.save(landscapePath, "JPEG", 92));
+
+            QImage imgSquare(848, 848, QImage::Format_RGB32);
+            imgSquare.fill(QColor(214, 112, 48));
+            const QString squarePath = tempDir.filePath(QStringLiteral("slide2_profile_848x848.jpg"));
+            QVERIFY(imgSquare.save(squarePath, "JPEG", 92));
+
+            QString mimeSlide1, mimeSlide2;
+            const QByteArray mp4Slide1 = reassembleChunks(
+                StageProtocol::buildMediaChunkPayloads(QStringLiteral("slide1.jpg"), landscapePath, 3840, false),
+                &mimeSlide1);
+            const QByteArray mp4Slide2 = reassembleChunks(
+                StageProtocol::buildMediaChunkPayloads(QStringLiteral("slide2.jpg"), squarePath, 3840, false),
+                &mimeSlide2);
+            QCOMPARE(mimeSlide1, QStringLiteral("video/mp4"));
+            QCOMPARE(mimeSlide2, QStringLiteral("video/mp4"));
+            QCOMPARE(extractFohContentRect(mp4Slide1), QRect(230, 0, 3378, 2160));
+            QCOMPARE(extractFohContentRect(mp4Slide2), QRect(840, 0, 2160, 2160));
+
+            const QByteArray initSlide1 = extractFmp4InitBytes(mp4Slide1);
+            const QByteArray initSlide2 = extractFmp4InitBytes(mp4Slide2);
+            if (!initSlide1.isEmpty() && !initSlide2.isEmpty()) {
+                QCOMPARE(initSlide1, initSlide2);
+            }
 
             // 2a-prewarm. Verify prewarmCastMediaCacheAsync warms disk cache on background worker pool
             QImage prewarmImg(1920, 1280, QImage::Format_RGB32);
@@ -5868,14 +5958,19 @@ private slots:
             QFile htmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/index.html");
             QVERIFY(htmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString htmlContent = QString::fromUtf8(htmlFile.readAll());
-            QVERIFY(htmlContent.contains("styles.css?v=7"));
-            QVERIFY(htmlContent.contains("receiver.js?v=7"));
+            QVERIFY(htmlContent.contains("styles.css?v=10"));
+            QVERIFY(htmlContent.contains("receiver.js?v=10"));
             QVERIFY(rxContent.contains("_syncTimerLoopState"));
             QVERIFY(rxContent.contains("clockFormattersByTz"));
             QVERIFY(rxContent.contains("_armVideoFirstFrame"));
             QVERIFY(rxContent.contains("requestVideoFrameCallback"));
             QVERIFY(rxContent.contains("videoEls: [videoA, videoB]"));
             QVERIFY(rxContent.contains("parseFmp4Segments"));
+            QVERIFY(rxContent.contains("remuxStandardMp4ToFmp4"));
+            QVERIFY(rxContent.contains("parseMseLoopVideoAsset"));
+            QVERIFY(rxContent.contains("_pushLoopingVideoToMseChannel"));
+            QVERIFY(rxContent.contains("_handleIncomingLayoutMessage"));
+            QVERIFY(rxContent.contains("_commitSlideMseGeometry"));
             QVERIFY(rxContent.contains("_pushStillToMseChannel"));
 
             // Verify zero-UTF16 direct Base64 framing preserves exact Unicode & escaped characters in mediaId

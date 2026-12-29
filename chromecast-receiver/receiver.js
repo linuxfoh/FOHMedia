@@ -176,10 +176,654 @@
     return true;
   }
 
+  function readU16BE(b, o) {
+    return (((b[o] << 8) | b[o + 1]) >>> 0);
+  }
+
+  function readU32BE(b, o) {
+    return (
+      ((b[o] << 24) >>> 0) +
+      ((b[o + 1] << 16) >>> 0) +
+      ((b[o + 2] << 8) >>> 0) +
+      (b[o + 3] >>> 0)
+    );
+  }
+
+  function readI32BE(b, o) {
+    return (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3];
+  }
+
+  function writeU32BE(b, o, v) {
+    b[o] = (v >>> 24) & 0xff;
+    b[o + 1] = (v >>> 16) & 0xff;
+    b[o + 2] = (v >>> 8) & 0xff;
+    b[o + 3] = v & 0xff;
+  }
+
+  function boxTypeIs(b, o, fourcc) {
+    return (
+      b[o] === fourcc.charCodeAt(0) &&
+      b[o + 1] === fourcc.charCodeAt(1) &&
+      b[o + 2] === fourcc.charCodeAt(2) &&
+      b[o + 3] === fourcc.charCodeAt(3)
+    );
+  }
+
+  function makeMp4Box(fourcc, payloads) {
+    let total = 8;
+    for (const p of payloads) total += p.byteLength;
+    const out = new Uint8Array(total);
+    writeU32BE(out, 0, total);
+    out[4] = fourcc.charCodeAt(0);
+    out[5] = fourcc.charCodeAt(1);
+    out[6] = fourcc.charCodeAt(2);
+    out[7] = fourcc.charCodeAt(3);
+    let off = 8;
+    for (const p of payloads) {
+      out.set(p, off);
+      off += p.byteLength;
+    }
+    return out;
+  }
+
+  function concatTwoUint8(a, b) {
+    const out = new Uint8Array(a.byteLength + b.byteLength);
+    out.set(a, 0);
+    out.set(b, a.byteLength);
+    return out;
+  }
+
+  function extractAvcCodecFromMoov(bytes, moovStart, moovEnd) {
+    for (let i = moovStart + 8; i + 8 <= moovEnd; i++) {
+      if (bytes[i] === 0x61 && bytes[i + 1] === 0x76 && bytes[i + 2] === 0x63 && bytes[i + 3] === 0x43) {
+        if (bytes[i + 4] === 1) {
+          const prof = hexByte(bytes[i + 5]);
+          const compat = hexByte(bytes[i + 6]);
+          const level = hexByte(bytes[i + 7]);
+          return `video/mp4; codecs="avc1.${prof}${compat}${level}"`;
+        }
+      }
+    }
+    return "";
+  }
+
+  function resolveSupportedMseAvcCodec(rawCodec) {
+    if (typeof MediaSource !== "function" || typeof MediaSource.isTypeSupported !== "function") {
+      return "";
+    }
+    if (rawCodec && MediaSource.isTypeSupported(rawCodec)) {
+      return rawCodec;
+    }
+    const genericHigh = 'video/mp4; codecs="avc1.640033"';
+    if (MediaSource.isTypeSupported(genericHigh)) {
+      return genericHigh;
+    }
+    return "";
+  }
+
+  function findDirectBoxes(bytes, start, end) {
+    const list = [];
+    let pos = start;
+    while (pos + 8 <= end) {
+      let sz = readU32BE(bytes, pos);
+      let hdr = 8;
+      if (sz === 1) {
+        if (pos + 16 > end) break;
+        const hi = readU32BE(bytes, pos + 8);
+        const lo = readU32BE(bytes, pos + 12);
+        sz = hi * 4294967296 + lo;
+        hdr = 16;
+      } else if (sz === 0) {
+        sz = end - pos;
+      }
+      if (sz < hdr || pos + sz > end) break;
+      const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+      list.push({ type, start: pos, dataStart: pos + hdr, end: pos + sz, size: sz });
+      pos += sz;
+    }
+    return list;
+  }
+
+  function parseFohContentRectFromFreeBox(bytes, boxStart, boxSize) {
+    // 32-byte ISO-BMFF `free` box: [size=32]['free']['FOHRECT1'][uint16 fw, fh, cx, cy, cw, ch][0,0,0,0]
+    if (boxSize !== 32 || boxStart + 32 > bytes.byteLength) return null;
+    const magic = "FOHRECT1";
+    for (let i = 0; i < 8; i++) {
+      if (bytes[boxStart + 8 + i] !== magic.charCodeAt(i)) return null;
+    }
+    const fw = readU16BE(bytes, boxStart + 16);
+    const fh = readU16BE(bytes, boxStart + 18);
+    const cx = readU16BE(bytes, boxStart + 20);
+    const cy = readU16BE(bytes, boxStart + 22);
+    const cw = readU16BE(bytes, boxStart + 24);
+    const ch = readU16BE(bytes, boxStart + 26);
+    if (fw < 2 || fh < 2 || cw < 2 || ch < 2 || cx + cw > fw || cy + ch > fh) {
+      return null;
+    }
+    return { fw, fh, cx, cy, cw, ch };
+  }
+
+  function extractVideoDimensionsFromTrak(bytes, tkhd, stsd) {
+    let codedW = 0;
+    let codedH = 0;
+    if (stsd && stsd.dataStart + 8 <= stsd.end) {
+      const entryStart = stsd.dataStart + 8;
+      if (entryStart + 36 <= stsd.end) {
+        codedW = readU16BE(bytes, entryStart + 32);
+        codedH = readU16BE(bytes, entryStart + 34);
+      }
+    }
+    let dispW = 0;
+    let dispH = 0;
+    if (tkhd) {
+      const ver = bytes[tkhd.start + 8];
+      if (ver === 0 && tkhd.size >= 92 && tkhd.start + 92 <= bytes.byteLength) {
+        dispW = readU32BE(bytes, tkhd.start + 84) >>> 16;
+        dispH = readU32BE(bytes, tkhd.start + 88) >>> 16;
+      } else if (ver === 1 && tkhd.size >= 104 && tkhd.start + 104 <= bytes.byteLength) {
+        dispW = readU32BE(bytes, tkhd.start + 96) >>> 16;
+        dispH = readU32BE(bytes, tkhd.start + 100) >>> 16;
+      }
+    }
+    const width = (dispW > 1 && dispH > 1) ? dispW : (codedW > 1 ? codedW : 1920);
+    const height = (dispW > 1 && dispH > 1) ? dispH : (codedH > 1 ? codedH : 1080);
+    return { width, height };
+  }
+
+  function extractVideoDimensionsFromMoov(bytes, moovStart, moovEnd) {
+    const moovBoxes = findDirectBoxes(bytes, moovStart, moovEnd);
+    const moov = moovBoxes.find((b) => b.type === "moov");
+    const kids = moov
+      ? findDirectBoxes(bytes, moov.dataStart, moov.end)
+      : findDirectBoxes(bytes, moovStart + 8, moovEnd);
+    for (const tb of kids) {
+      if (tb.type !== "trak") continue;
+      const tkids = findDirectBoxes(bytes, tb.dataStart, tb.end);
+      const tkhd = tkids.find((b) => b.type === "tkhd");
+      const mdia = tkids.find((b) => b.type === "mdia");
+      if (!mdia) continue;
+      const minf = findDirectBoxes(bytes, mdia.dataStart, mdia.end).find((b) => b.type === "minf");
+      if (!minf) continue;
+      const minfKids = findDirectBoxes(bytes, minf.dataStart, minf.end);
+      if (!minfKids.some((b) => b.type === "vmhd")) continue;
+      const stbl = minfKids.find((b) => b.type === "stbl");
+      const stsd = stbl ? findDirectBoxes(bytes, stbl.dataStart, stbl.end).find((b) => b.type === "stsd") : null;
+      return extractVideoDimensionsFromTrak(bytes, tkhd, stsd);
+    }
+    return { width: 1920, height: 1080 };
+  }
+
   /**
-   * Parses a W3C MSE fragmented MP4 (`ftyp + moov + moof + mdat`) produced by `encodeStillImageToMp4()`.
-   * Returns `{ codec, initBytes, mediaBytes, fullBytes }` when valid and supported by `MediaSource`,
-   * or `null` for regular non-fragmented MP4s / environments without MSE.
+   * Builds a multi-GOP fragmented W3C MSE asset (`{ codec, initBytes, fragments, fragDurationsSec,
+   * firstPtsSec, durationSec, totalBytes, contentRect }`) from either a standard non-fragmented H.264
+   * `.mp4` (stripping any audio track) or an already-fragmented H.264 `.mp4`.
+   * Used for both 4K still-image fMP4s and real multi-minute looping background videos so all background
+   * videos share ONE persistent `MediaSource` `<video>` element locked on Android TV's 4K hardware underlay.
+   */
+  function buildMseVideoAssetFromStandardMp4(bytes, maxSamples, targetFragSec) {
+    const topBoxes = findDirectBoxes(bytes, 0, bytes.byteLength);
+    const moovBox = topBoxes.find((b) => b.type === "moov");
+    if (!moovBox) return null;
+
+    const codec = resolveSupportedMseAvcCodec(extractAvcCodecFromMoov(bytes, moovBox.start, moovBox.end));
+    if (!codec) return null;
+
+    const moovKids = findDirectBoxes(bytes, moovBox.dataStart, moovBox.end);
+    const mvhdBox = moovKids.find((b) => b.type === "mvhd");
+    if (!mvhdBox || mvhdBox.size < 32) return null;
+
+    let videoTrak = null;
+    for (const tb of moovKids) {
+      if (tb.type !== "trak") continue;
+      const tkids = findDirectBoxes(bytes, tb.dataStart, tb.end);
+      const tkhd = tkids.find((b) => b.type === "tkhd");
+      const mdia = tkids.find((b) => b.type === "mdia");
+      if (!tkhd || !mdia) continue;
+      const mkids = findDirectBoxes(bytes, mdia.dataStart, mdia.end);
+      const mdhd = mkids.find((b) => b.type === "mdhd");
+      const hdlr = mkids.find((b) => b.type === "hdlr");
+      const minf = mkids.find((b) => b.type === "minf");
+      if (!mdhd || !hdlr || !minf) continue;
+      const minfKids = findDirectBoxes(bytes, minf.dataStart, minf.end);
+      const vmhd = minfKids.find((b) => b.type === "vmhd");
+      const dinf = minfKids.find((b) => b.type === "dinf");
+      const stbl = minfKids.find((b) => b.type === "stbl");
+      if (vmhd && dinf && stbl) {
+        videoTrak = { tkhd, mdhd, hdlr, vmhd, dinf, stbl };
+        break;
+      }
+    }
+    if (!videoTrak) return null;
+
+    const stblKids = findDirectBoxes(bytes, videoTrak.stbl.dataStart, videoTrak.stbl.end);
+    const stsd = stblKids.find((b) => b.type === "stsd");
+    const stts = stblKids.find((b) => b.type === "stts");
+    const stsc = stblKids.find((b) => b.type === "stsc");
+    const stsz = stblKids.find((b) => b.type === "stsz");
+    const stco = stblKids.find((b) => b.type === "stco");
+    const co64 = stblKids.find((b) => b.type === "co64");
+    const stss = stblKids.find((b) => b.type === "stss");
+    const ctts = stblKids.find((b) => b.type === "ctts");
+    if (!stsd || !stts || !stsc || !stsz || (!stco && !co64)) return null;
+    if (!extractAvcCodecFromMoov(bytes, stsd.start, stsd.end)) return null;
+
+    const mdhdOrigVer = bytes[videoTrak.mdhd.start + 8];
+    const timescale = mdhdOrigVer === 1
+      ? readU32BE(bytes, videoTrak.mdhd.start + 28)
+      : readU32BE(bytes, videoTrak.mdhd.start + 20);
+    if (!timescale || timescale <= 0) return null;
+
+    // 1. Sample sizes (`stsz`)
+    if (stsz.dataStart + 12 > stsz.end) return null;
+    const defaultSampleSize = readU32BE(bytes, stsz.dataStart + 4);
+    const sampleCount = readU32BE(bytes, stsz.dataStart + 8);
+    if (sampleCount < 1 || sampleCount > (maxSamples || 60000)) return null;
+    const sampleSizes = new Uint32Array(sampleCount);
+    if (defaultSampleSize > 0) {
+      sampleSizes.fill(defaultSampleSize);
+    } else {
+      if (stsz.dataStart + 12 + sampleCount * 4 > stsz.end) return null;
+      for (let i = 0; i < sampleCount; i++) {
+        const s = readU32BE(bytes, stsz.dataStart + 12 + i * 4);
+        if (s <= 0) return null;
+        sampleSizes[i] = s;
+      }
+    }
+
+    // 2. Chunk offsets (`stco` / `co64`) + Sample-to-Chunk (`stsc`) -> per-sample file offsets
+    let chunkOffsets = null;
+    if (stco) {
+      const nChunks = readU32BE(bytes, stco.dataStart + 4);
+      if (nChunks < 1 || stco.dataStart + 8 + nChunks * 4 > stco.end) return null;
+      chunkOffsets = new Float64Array(nChunks);
+      for (let i = 0; i < nChunks; i++) chunkOffsets[i] = readU32BE(bytes, stco.dataStart + 8 + i * 4);
+    } else {
+      const nChunks = readU32BE(bytes, co64.dataStart + 4);
+      if (nChunks < 1 || co64.dataStart + 8 + nChunks * 8 > co64.end) return null;
+      chunkOffsets = new Float64Array(nChunks);
+      for (let i = 0; i < nChunks; i++) {
+        const hi = readU32BE(bytes, co64.dataStart + 8 + i * 8);
+        const lo = readU32BE(bytes, co64.dataStart + 12 + i * 8);
+        chunkOffsets[i] = hi * 4294967296 + lo;
+      }
+    }
+
+    const stscEntries = readU32BE(bytes, stsc.dataStart + 4);
+    if (stscEntries < 1 || stsc.dataStart + 8 + stscEntries * 12 > stsc.end) return null;
+    const sampleOffsets = new Float64Array(sampleCount);
+    let sampleIdx = 0;
+    for (let e = 0; e < stscEntries && sampleIdx < sampleCount; e++) {
+      const firstChunk1 = readU32BE(bytes, stsc.dataStart + 8 + e * 12);
+      const samplesPerChunk = readU32BE(bytes, stsc.dataStart + 12 + e * 12);
+      const nextFirstChunk1 = (e + 1 < stscEntries)
+        ? readU32BE(bytes, stsc.dataStart + 8 + (e + 1) * 12)
+        : (chunkOffsets.length + 1);
+      if (firstChunk1 < 1) return null;
+      if (samplesPerChunk === 0) continue;
+      for (let c1 = firstChunk1; c1 < nextFirstChunk1 && c1 <= chunkOffsets.length && sampleIdx < sampleCount; c1++) {
+        let curOff = chunkOffsets[c1 - 1];
+        for (let k = 0; k < samplesPerChunk && sampleIdx < sampleCount; k++) {
+          if (curOff < 0 || curOff + sampleSizes[sampleIdx] > bytes.byteLength) return null;
+          sampleOffsets[sampleIdx] = curOff;
+          curOff += sampleSizes[sampleIdx];
+          sampleIdx++;
+        }
+      }
+    }
+    if (sampleIdx !== sampleCount) return null;
+
+    // 3. Per-sample durations (`stts`), sync flags (`stss`), and optional composition offsets (`ctts`)
+    const sttsEntries = readU32BE(bytes, stts.dataStart + 4);
+    const sampleDurations = new Uint32Array(sampleCount);
+    const fallbackDelta = Math.max(1, Math.round(timescale / 30));
+    sampleDurations.fill(fallbackDelta);
+    let dIdx = 0;
+    for (let e = 0; e < sttsEntries && dIdx < sampleCount; e++) {
+      if (stts.dataStart + 8 + (e + 1) * 8 > stts.end) break;
+      const cnt = readU32BE(bytes, stts.dataStart + 8 + e * 8);
+      const delta = readU32BE(bytes, stts.dataStart + 12 + e * 8) || fallbackDelta;
+      for (let k = 0; k < cnt && dIdx < sampleCount; k++) {
+        sampleDurations[dIdx++] = delta;
+      }
+    }
+
+    const isSync = new Uint8Array(sampleCount);
+    if (stss && stss.dataStart + 8 <= stss.end) {
+      const syncCount = readU32BE(bytes, stss.dataStart + 4);
+      for (let i = 0; i < syncCount && stss.dataStart + 8 + (i + 1) * 4 <= stss.end; i++) {
+        const s1 = readU32BE(bytes, stss.dataStart + 8 + i * 4);
+        if (s1 >= 1 && s1 <= sampleCount) isSync[s1 - 1] = 1;
+      }
+    } else {
+      isSync.fill(1);
+    }
+    isSync[0] = 1;
+
+    let ctsOffsets = null;
+    if (ctts && ctts.dataStart + 8 <= ctts.end) {
+      const cttsEntries = readU32BE(bytes, ctts.dataStart + 4);
+      if (cttsEntries > 0) {
+        ctsOffsets = new Int32Array(sampleCount);
+        let cIdx = 0;
+        for (let e = 0; e < cttsEntries && cIdx < sampleCount; e++) {
+          if (ctts.dataStart + 8 + (e + 1) * 8 > ctts.end) break;
+          const cnt = readU32BE(bytes, ctts.dataStart + 8 + e * 8);
+          const off = readI32BE(bytes, ctts.dataStart + 12 + e * 8);
+          for (let k = 0; k < cnt && cIdx < sampleCount; k++) {
+            ctsOffsets[cIdx++] = off;
+          }
+        }
+      }
+    }
+
+    const sampleDts = new Float64Array(sampleCount + 1);
+    const minFuturePts = new Float64Array(sampleCount);
+    let curDts = 0;
+    let minPts = Infinity;
+    let maxEndPts = -Infinity;
+    for (let i = 0; i < sampleCount; i++) {
+      sampleDts[i] = curDts;
+      const cts = ctsOffsets ? ctsOffsets[i] : 0;
+      const pts = curDts + cts;
+      const endPts = pts + sampleDurations[i];
+      if (pts < minPts) minPts = pts;
+      if (endPts > maxEndPts) maxEndPts = endPts;
+      curDts += sampleDurations[i];
+    }
+    sampleDts[sampleCount] = curDts;
+    if (!Number.isFinite(minPts) || !(maxEndPts > minPts)) return null;
+
+    let runningMinPts = Infinity;
+    for (let i = sampleCount - 1; i >= 0; i--) {
+      const pts = sampleDts[i] + (ctsOffsets ? ctsOffsets[i] : 0);
+      if (pts < runningMinPts) runningMinPts = pts;
+      minFuturePts[i] = runningMinPts;
+    }
+
+    // 4. Normalize `mvhd`, `tkhd`, and `mdhd` (zero timestamps & duration so initBytes stays deterministic!)
+    const tkhdClone = bytes.slice(videoTrak.tkhd.start, videoTrak.tkhd.end);
+    const tkhdVer = tkhdClone[8];
+    const trackId = tkhdVer === 1 ? readU32BE(tkhdClone, 28) : readU32BE(tkhdClone, 20);
+    if (tkhdVer === 1 && tkhdClone.byteLength >= 44) {
+      tkhdClone.fill(0, 12, 28);
+      tkhdClone.fill(0, 36, 44);
+    } else if (tkhdClone.byteLength >= 32) {
+      tkhdClone.fill(0, 12, 20);
+      tkhdClone.fill(0, 28, 32);
+    }
+
+    const mvhdClone = bytes.slice(mvhdBox.start, mvhdBox.end);
+    const mvhdVer = mvhdClone[8];
+    if (mvhdVer === 1 && mvhdClone.byteLength >= 40) {
+      mvhdClone.fill(0, 12, 28);
+      mvhdClone.fill(0, 32, 40);
+    } else if (mvhdClone.byteLength >= 28) {
+      mvhdClone.fill(0, 12, 20);
+      mvhdClone.fill(0, 24, 28);
+    }
+
+    const mdhdClone = bytes.slice(videoTrak.mdhd.start, videoTrak.mdhd.end);
+    const mdhdVer = mdhdClone[8];
+    if (mdhdVer === 1 && mdhdClone.byteLength >= 40) {
+      mdhdClone.fill(0, 12, 28);
+      mdhdClone.fill(0, 32, 40);
+    } else if (mdhdClone.byteLength >= 28) {
+      mdhdClone.fill(0, 12, 20);
+      mdhdClone.fill(0, 24, 28);
+    }
+
+    const empty8 = new Uint8Array(8);
+    const empty12 = new Uint8Array(12);
+    const newStbl = makeMp4Box("stbl", [
+      bytes.subarray(stsd.start, stsd.end),
+      makeMp4Box("stts", [empty8]),
+      makeMp4Box("stsc", [empty8]),
+      makeMp4Box("stsz", [empty12]),
+      makeMp4Box("stco", [empty8])
+    ]);
+    const newMinf = makeMp4Box("minf", [
+      bytes.subarray(videoTrak.vmhd.start, videoTrak.vmhd.end),
+      bytes.subarray(videoTrak.dinf.start, videoTrak.dinf.end),
+      newStbl
+    ]);
+    const newMdia = makeMp4Box("mdia", [
+      mdhdClone,
+      bytes.subarray(videoTrak.hdlr.start, videoTrak.hdlr.end),
+      newMinf
+    ]);
+    const newTrak = makeMp4Box("trak", [tkhdClone, newMdia]);
+
+    const trexPayload = new Uint8Array(24);
+    writeU32BE(trexPayload, 4, trackId || 1);
+    writeU32BE(trexPayload, 8, 1);
+    const mvex = makeMp4Box("mvex", [makeMp4Box("trex", [trexPayload])]);
+    const newMoov = makeMp4Box("moov", [mvhdClone, newTrak, mvex]);
+
+    const ftypPayload = new Uint8Array([
+      0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00,
+      0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x35, 0x6d, 0x70, 0x34, 0x32
+    ]);
+    const ftypBox = makeMp4Box("ftyp", [ftypPayload]);
+    const initBytes = concatTwoUint8(ftypBox, newMoov);
+
+    // 5. Partition samples into closed-GOP `[moof + mdat]` fragments
+    const gopRanges = [];
+    if (targetFragSec > 0) {
+      const targetTicks = targetFragSec * timescale;
+      let segStart = 0;
+      for (let i = 1; i < sampleCount; i++) {
+        if (isSync[i] === 1 && (sampleDts[i] - sampleDts[segStart]) >= targetTicks) {
+          const idrPts = sampleDts[i] + (ctsOffsets ? ctsOffsets[i] : 0);
+          if (minFuturePts[i] >= idrPts) {
+            gopRanges.push([segStart, i]);
+            segStart = i;
+          }
+        }
+      }
+      gopRanges.push([segStart, sampleCount]);
+    } else {
+      gopRanges.push([0, sampleCount]);
+    }
+
+    const hasCtts = Boolean(ctsOffsets);
+    const entryBytes = hasCtts ? 16 : 12;
+    const trunFlags = 0x000001 | 0x000100 | 0x000200 | 0x000400 | (hasCtts ? 0x000800 : 0);
+    const tfhdPayload = new Uint8Array(8);
+    writeU32BE(tfhdPayload, 0, 0x00020000);
+    writeU32BE(tfhdPayload, 4, trackId || 1);
+    const tfhdBox = makeMp4Box("tfhd", [tfhdPayload]);
+
+    const fragments = new Array(gopRanges.length);
+    const fragDurationsSec = new Array(gopRanges.length);
+    let totalBytes = initBytes.byteLength;
+
+    for (let g = 0; g < gopRanges.length; g++) {
+      const s0 = gopRanges[g][0];
+      const s1 = gopRanges[g][1];
+      const count = s1 - s0;
+      let segPayloadBytes = 0;
+      for (let i = s0; i < s1; i++) segPayloadBytes += sampleSizes[i];
+
+      const mfhdPayload = new Uint8Array(8);
+      writeU32BE(mfhdPayload, 4, g + 1);
+      const mfhdBox = makeMp4Box("mfhd", [mfhdPayload]);
+
+      const baseDts = sampleDts[s0];
+      const tfdtPayload = new Uint8Array(12);
+      tfdtPayload[0] = 1;
+      const hi = Math.floor(baseDts / 4294967296) >>> 0;
+      const lo = (baseDts - hi * 4294967296) >>> 0;
+      writeU32BE(tfdtPayload, 4, hi);
+      writeU32BE(tfdtPayload, 8, lo);
+      const tfdtBox = makeMp4Box("tfdt", [tfdtPayload]);
+
+      const trunPayload = new Uint8Array(12 + count * entryBytes);
+      writeU32BE(trunPayload, 0, ((hasCtts ? 1 : 0) << 24) | trunFlags);
+      writeU32BE(trunPayload, 4, count);
+
+      const trafSize = 8 + tfhdBox.byteLength + tfdtBox.byteLength + (8 + trunPayload.byteLength);
+      const moofSize = 8 + mfhdBox.byteLength + trafSize;
+      writeU32BE(trunPayload, 8, moofSize + 8);
+
+      for (let k = 0; k < count; k++) {
+        const i = s0 + k;
+        const base = 12 + k * entryBytes;
+        writeU32BE(trunPayload, base, sampleDurations[i]);
+        writeU32BE(trunPayload, base + 4, sampleSizes[i]);
+        writeU32BE(trunPayload, base + 8, (k === 0 || isSync[i]) ? 0x02000000 : 0x01010000);
+        if (hasCtts) {
+          writeU32BE(trunPayload, base + 12, ctsOffsets[i] >>> 0);
+        }
+      }
+      const trunBox = makeMp4Box("trun", [trunPayload]);
+      const trafBox = makeMp4Box("traf", [tfhdBox, tfdtBox, trunBox]);
+      const moofBox = makeMp4Box("moof", [mfhdBox, trafBox]);
+
+      const frag = new Uint8Array(moofBox.byteLength + 8 + segPayloadBytes);
+      frag.set(moofBox, 0);
+      let mOff = moofBox.byteLength;
+      writeU32BE(frag, mOff, 8 + segPayloadBytes);
+      frag[mOff + 4] = 0x6d; frag[mOff + 5] = 0x64; frag[mOff + 6] = 0x61; frag[mOff + 7] = 0x74;
+      mOff += 8;
+      for (let i = s0; i < s1; i++) {
+        const sOff = sampleOffsets[i];
+        const sLen = sampleSizes[i];
+        frag.set(bytes.subarray(sOff, sOff + sLen), mOff);
+        mOff += sLen;
+      }
+      fragments[g] = frag;
+      fragDurationsSec[g] = Math.max(0.016, (sampleDts[s1] - sampleDts[s0]) / timescale);
+      totalBytes += frag.byteLength;
+    }
+
+    let contentRect = null;
+    for (const b of topBoxes) {
+      if (b.type === "free") {
+        const r = parseFohContentRectFromFreeBox(bytes, b.start, b.size);
+        if (r) contentRect = r;
+      }
+    }
+
+    const dims = extractVideoDimensionsFromTrak(bytes, videoTrak.tkhd, stsd);
+
+    return {
+      codec,
+      width: dims.width,
+      height: dims.height,
+      initBytes,
+      fragments,
+      fragDurationsSec,
+      firstPtsSec: minPts / timescale,
+      durationSec: Math.max(0.033, (maxEndPts - minPts) / timescale),
+      totalBytes,
+      contentRect
+    };
+  }
+
+  function remuxStandardMp4ToFmp4(bytes) {
+    const asset = buildMseVideoAssetFromStandardMp4(bytes, 512, 0);
+    if (!asset || asset.fragments.length === 0) return null;
+    return {
+      codec: asset.codec,
+      width: asset.width,
+      height: asset.height,
+      initBytes: asset.initBytes,
+      mediaBytes: asset.fragments[0],
+      fullBytes: concatTwoUint8(asset.initBytes, asset.fragments[0]),
+      contentRect: asset.contentRect
+    };
+  }
+
+  function parseMseLoopVideoAsset(bytes) {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength < 64) return null;
+    if (typeof MediaSource !== "function" || typeof MediaSource.isTypeSupported !== "function") {
+      return null;
+    }
+    const topBoxes = findDirectBoxes(bytes, 0, bytes.byteLength);
+    const moovBox = topBoxes.find((b) => b.type === "moov");
+    if (!moovBox) return null;
+    const hasMoof = topBoxes.some((b) => b.type === "moof");
+    if (!hasMoof) {
+      return buildMseVideoAssetFromStandardMp4(bytes, 60000, 1.8);
+    }
+
+    const codec = resolveSupportedMseAvcCodec(extractAvcCodecFromMoov(bytes, moovBox.start, moovBox.end));
+    if (!codec) return null;
+
+    let timescale = 30000;
+    const moovKids = findDirectBoxes(bytes, moovBox.dataStart, moovBox.end);
+    for (const tb of moovKids) {
+      if (tb.type !== "trak") continue;
+      const mdia = findDirectBoxes(bytes, tb.dataStart, tb.end).find((b) => b.type === "mdia");
+      if (!mdia) continue;
+      const mdhd = findDirectBoxes(bytes, mdia.dataStart, mdia.end).find((b) => b.type === "mdhd");
+      if (mdhd) {
+        const ver = bytes[mdhd.start + 8];
+        const ts = ver === 1 ? readU32BE(bytes, mdhd.start + 28) : readU32BE(bytes, mdhd.start + 20);
+        if (ts > 0) { timescale = ts; break; }
+      }
+    }
+
+    let firstMoofIdx = -1;
+    const fragments = [];
+    const fragDurationsSec = [];
+    let totalDurationSec = 0;
+    for (let i = 0; i < topBoxes.length; i++) {
+      if (topBoxes[i].type === "moof" && i + 1 < topBoxes.length && topBoxes[i + 1].type === "mdat") {
+        if (firstMoofIdx < 0) firstMoofIdx = i;
+        const m0 = topBoxes[i];
+        const m1 = topBoxes[i + 1];
+        fragments.push(bytes.slice(m0.start, m1.end));
+
+        let ticks = 0;
+        const traf = findDirectBoxes(bytes, m0.dataStart, m0.end).find((b) => b.type === "traf");
+        if (traf) {
+          const trun = findDirectBoxes(bytes, traf.dataStart, traf.end).find((b) => b.type === "trun");
+          if (trun && trun.dataStart + 8 <= trun.end) {
+            const flags = readU32BE(bytes, trun.dataStart) & 0xffffff;
+            const sc = readU32BE(bytes, trun.dataStart + 4);
+            let off = trun.dataStart + 8 + ((flags & 0x1) ? 4 : 0) + ((flags & 0x4) ? 4 : 0);
+            const hasDur = Boolean(flags & 0x100);
+            const step = (hasDur ? 4 : 0) + ((flags & 0x200) ? 4 : 0) + ((flags & 0x400) ? 4 : 0) + ((flags & 0x800) ? 4 : 0);
+            if (hasDur && step > 0) {
+              for (let k = 0; k < sc && off + step <= trun.end; k++) {
+                ticks += readU32BE(bytes, off);
+                off += step;
+              }
+            }
+          }
+        }
+        const durSec = ticks > 0 ? (ticks / timescale) : 0.5;
+        fragDurationsSec.push(durSec);
+        totalDurationSec += durSec;
+      }
+    }
+    if (firstMoofIdx <= 0 || fragments.length === 0) return null;
+    const initBytes = bytes.slice(0, topBoxes[firstMoofIdx].start);
+    let totalBytes = initBytes.byteLength;
+    for (const f of fragments) totalBytes += f.byteLength;
+
+    const dims = extractVideoDimensionsFromMoov(bytes, moovBox.start, moovBox.end);
+
+    return {
+      codec,
+      width: dims.width,
+      height: dims.height,
+      initBytes,
+      fragments,
+      fragDurationsSec,
+      firstPtsSec: 0,
+      durationSec: Math.max(0.033, totalDurationSec),
+      totalBytes,
+      contentRect: null
+    };
+  }
+
+  /**
+   * Parses a W3C MSE fragmented MP4 (`ftyp + moov + moof + mdat`) produced by `encodeStillImageToMp4()`
+   * (or transparently remuxes a standard single-track H.264 MP4 from `QMediaRecorder`).
+   * Returns `{ codec, initBytes, mediaBytes, fullBytes, contentRect }` when valid and supported by `MediaSource`,
+   * or `null` for environments without MSE.
    */
   function parseFmp4Segments(bytes) {
     if (!(bytes instanceof Uint8Array) || bytes.byteLength < 64) return null;
@@ -192,32 +836,29 @@
     let moovEnd = -1;
     let moofStart = -1;
     let mdatEnd = -1;
+    let contentRect = null;
     const len = bytes.byteLength;
 
     while (pos + 8 <= len) {
-      const boxSize =
-        ((bytes[pos] << 24) >>> 0) +
-        ((bytes[pos + 1] << 16) >>> 0) +
-        ((bytes[pos + 2] << 8) >>> 0) +
-        (bytes[pos + 3] >>> 0);
+      const boxSize = readU32BE(bytes, pos);
       if (boxSize < 8 || pos + boxSize > len) break;
 
-      const c0 = bytes[pos + 4];
-      const c1 = bytes[pos + 5];
-      const c2 = bytes[pos + 6];
-      const c3 = bytes[pos + 7];
-      // 'moov' = 0x6d 0x6f 0x6f 0x76
-      if (c0 === 0x6d && c1 === 0x6f && c2 === 0x6f && c3 === 0x76) {
+      if (boxTypeIs(bytes, pos + 4, "moov")) {
         moovStart = pos;
         moovEnd = pos + boxSize;
-      } else if (c0 === 0x6d && c1 === 0x6f && c2 === 0x6f && c3 === 0x66) {
-        // 'moof' = 0x6d 0x6f 0x6f 0x66
+      } else if (boxTypeIs(bytes, pos + 4, "moof")) {
         if (moofStart < 0) moofStart = pos;
-      } else if (c0 === 0x6d && c1 === 0x64 && c2 === 0x61 && c3 === 0x74) {
-        // 'mdat' = 0x6d 0x64 0x61 0x74
+      } else if (boxTypeIs(bytes, pos + 4, "mdat")) {
         if (moofStart >= 0) mdatEnd = pos + boxSize;
+      } else if (boxTypeIs(bytes, pos + 4, "free")) {
+        const parsedRect = parseFohContentRectFromFreeBox(bytes, pos, boxSize);
+        if (parsedRect) contentRect = parsedRect;
       }
       pos += boxSize;
+    }
+
+    if (moovStart >= 0 && moofStart < 0) {
+      return remuxStandardMp4ToFmp4(bytes);
     }
 
     if (moovStart < 0 || moofStart <= 0 || mdatEnd <= moofStart) {
@@ -247,11 +888,16 @@
       codec = genericHigh;
     }
 
+    const dims = extractVideoDimensionsFromMoov(bytes, moovStart, moovEnd);
+
     return {
       codec,
+      width: dims.width,
+      height: dims.height,
       initBytes: bytes.subarray(0, moofStart),
       mediaBytes: bytes.subarray(moofStart, mdatEnd),
-      fullBytes: mdatEnd === len ? bytes : bytes.subarray(0, mdatEnd)
+      fullBytes: mdatEnd === len ? bytes : bytes.subarray(0, mdatEnd),
+      contentRect
     };
   }
 
@@ -302,6 +948,12 @@
       this.stageScale = 1;
       this.layout = null;
       this.state = null;
+      this._appliedCanvasRect = { left: 0, top: 0, width: 1920, height: 1080 };
+      this._pinnedBgViewportRect = null;
+      this._displayedBgVideoWidth = 1920;
+      this._displayedBgVideoHeight = 1080;
+      this._pendingLayoutMsg = null;
+      this._pendingSceneTimer = null;
 
       this.widgetDomMap = new Map();
       this.timerDomEntries = [];
@@ -414,13 +1066,115 @@
       const cssH = physH / dpr;
       const effectiveScale = cssW / cw;
 
+      const cssLeft = physLeft / dpr;
+      const cssTop = physTop / dpr;
+
       this.stageScale = effectiveScale;
-      this.canvasEl.style.left = `${physLeft / dpr}px`;
-      this.canvasEl.style.top = `${physTop / dpr}px`;
+      this._appliedCanvasRect = { left: cssLeft, top: cssTop, width: cssW, height: cssH };
+      this.canvasEl.style.left = `${cssLeft}px`;
+      this.canvasEl.style.top = `${cssTop}px`;
       this.canvasEl.style.width = `${cssW}px`;
       this.canvasEl.style.height = `${cssH}px`;
       this.canvasEl.style.transform = "none";
       this.canvasEl.style.setProperty("--stage-scale", String(effectiveScale));
+      this._syncPinnedBgElementStyles();
+    }
+
+    _syncPinnedBgElementStyles() {
+      const dpr = (window.devicePixelRatio && window.devicePixelRatio > 0) ? window.devicePixelRatio : 1;
+      const vw = window.innerWidth || 1920;
+      const vh = window.innerHeight || 1080;
+      const pin = this._pinnedBgViewportRect;
+      const cur = this._appliedCanvasRect || { left: 0, top: 0, width: vw, height: vh };
+      const box = pin || cur;
+
+      // Keep background `<video>` layout bounds permanently fixed at `(vw, vh)` with `object-fit: fill`
+      // and apply `cover` scaling/centering via `transform: translate3d(...) scale(...)`.
+      // Because `<video>`'s CSS width/height NEVER changes across layout resizes (e.g. 1920x1080 <-> 1920x640),
+      // Chromium's `VideoFrameSubmitter` never allocates a new `viz::LocalSurfaceId`, eliminating the 1-2 frame
+      // `SurfaceAggregator` top-left corner letterbox flash on Android TV / Google TV.
+      const vidW = (this._displayedBgVideoWidth > 1) ? this._displayedBgVideoWidth : 1920;
+      const vidH = (this._displayedBgVideoHeight > 1) ? this._displayedBgVideoHeight : 1080;
+      const coverScale = Math.max(Math.max(1, box.width) / vidW, Math.max(1, box.height) / vidH);
+      const physDestW = Math.max(1, Math.round(vidW * coverScale * dpr));
+      const physDestH = Math.max(1, Math.round(vidH * coverScale * dpr));
+      const physBoxLeft = Math.round(box.left * dpr);
+      const physBoxTop = Math.round(box.top * dpr);
+      const physBoxW = Math.round(box.width * dpr);
+      const physBoxH = Math.round(box.height * dpr);
+      const physCurLeft = Math.round(cur.left * dpr);
+      const physCurTop = Math.round(cur.top * dpr);
+
+      const localX = ((physBoxLeft - physCurLeft) + Math.round((physBoxW - physDestW) * 0.5)) / dpr;
+      const localY = ((physBoxTop - physCurTop) + Math.round((physBoxH - physDestH) * 0.5)) / dpr;
+      const sx = (physDestW / dpr) / Math.max(1, vw);
+      const sy = (physDestH / dpr) / Math.max(1, vh);
+      const transformStr = `translate3d(${localX}px, ${localY}px, 0) scale(${sx}, ${sy})`;
+
+      for (const vid of (this.bgVideoEls || [])) {
+        if (!vid) continue;
+        vid.style.left = "0px";
+        vid.style.top = "0px";
+        vid.style.width = `${vw}px`;
+        vid.style.height = `${vh}px`;
+        vid.style.objectFit = "fill";
+        vid.style.transformOrigin = "0 0";
+        vid.style.transform = transformStr;
+      }
+
+      if (this.bgImageEl) {
+        if (pin) {
+          this.bgImageEl.style.left = `${pin.left - cur.left}px`;
+          this.bgImageEl.style.top = `${pin.top - cur.top}px`;
+          this.bgImageEl.style.width = `${pin.width}px`;
+          this.bgImageEl.style.height = `${pin.height}px`;
+        } else {
+          this.bgImageEl.style.left = "0";
+          this.bgImageEl.style.top = "0";
+          this.bgImageEl.style.width = "100%";
+          this.bgImageEl.style.height = "100%";
+        }
+      }
+    }
+
+    _unpinBgGeometry() {
+      this._pinnedBgViewportRect = null;
+      this._syncPinnedBgElementStyles();
+    }
+
+    _cancelPendingSceneCommit() {
+      if (this._pendingSceneTimer !== null) {
+        clearTimeout(this._pendingSceneTimer);
+        this._pendingSceneTimer = null;
+      }
+      this._pendingLayoutMsg = null;
+    }
+
+    _flushPendingSceneCommit(fromVideoFrameReady) {
+      if (this._pendingSceneTimer !== null) {
+        clearTimeout(this._pendingSceneTimer);
+        this._pendingSceneTimer = null;
+      }
+      const pendingLayout = this._pendingLayoutMsg;
+      this._pendingLayoutMsg = null;
+      if (fromVideoFrameReady) {
+        this._unpinBgGeometry();
+      }
+      if (pendingLayout) {
+        const canvas = pendingLayout.canvas || {};
+        const nextBgId = pendingLayout.disabled ? "" : (canvas.backgroundImage || "");
+        if (!fromVideoFrameReady &&
+            this.displayedBgMediaId &&
+            nextBgId &&
+            this.displayedBgMediaId !== nextBgId &&
+            !this._pinnedBgViewportRect) {
+          this._pinnedBgViewportRect = { ...this._appliedCanvasRect };
+        }
+        this._applyLayout(pendingLayout, /*skipBgMedia=*/true);
+        if (this.state) {
+          this._applyState(this.state, /*skipBgMedia=*/true);
+        }
+      }
     }
 
     handleMessage(msg, replyFn) {
@@ -458,14 +1212,11 @@
           break;
         }
         case "layout": {
-          this._applyLayout(msg);
-          if (this.state) {
-            this._applyState(this.state);
-          }
+          this._handleIncomingLayoutMessage(msg);
           break;
         }
         case "state": {
-          this._applyState(msg);
+          this._handleIncomingStateMessage(msg);
           break;
         }
         case "identify": {
@@ -683,26 +1434,232 @@
       }
     }
 
-    _createMseChannel(videoEl) {
+    _createMseChannel(videoEl, clipEl) {
       return {
         videoEl,
+        clipEl: clipEl || null,
         mediaSource: null,
         sourceBuffer: null,
         objectUrl: "",
+        streamKind: "",
         lastInitBytes: null,
         lastCodec: "",
         activeMediaId: "",
+        activeContentRect: null,
         pendingItem: null,
+        pendingLoopSwitch: null,
+        loopAsset: null,
+        appendedSegments: [],
+        _pendingSpliceCommit: null,
+        _inFlightFeed: null,
+        _gapStallTicks: 0,
+        nextFragIdx: 0,
+        cycleBaseOffsetSec: 0,
+        bufferedEndEstSec: 0,
+        _stillSnapPts: -1,
+        _loopTimer: null,
+        _onTimeUpdate: null,
+        _geomRvfc: null,
+        _geomTimer: null,
+        _spliceRvfc: null,
+        _spliceTimer: null,
         failed: false
       };
     }
 
+    _cancelMseSpliceWait(mse) {
+      if (!mse) return;
+      if (mse._spliceRvfc !== null && mse.videoEl && typeof mse.videoEl.cancelVideoFrameCallback === "function") {
+        try { mse.videoEl.cancelVideoFrameCallback(mse._spliceRvfc); } catch (_) {}
+      }
+      mse._spliceRvfc = null;
+      if (mse._spliceTimer !== null) {
+        clearTimeout(mse._spliceTimer);
+        mse._spliceTimer = null;
+      }
+    }
+
+    _stopMseLoopFeeder(mse) {
+      if (!mse) return;
+      if (mse._loopTimer !== null) {
+        clearInterval(mse._loopTimer);
+        mse._loopTimer = null;
+      }
+      if (mse._onTimeUpdate && mse.videoEl) {
+        mse.videoEl.removeEventListener("timeupdate", mse._onTimeUpdate);
+        mse.videoEl.removeEventListener("waiting", mse._onTimeUpdate);
+        mse.videoEl.removeEventListener("stalled", mse._onTimeUpdate);
+        mse._onTimeUpdate = null;
+      }
+      mse.loopAsset = null;
+      mse.pendingLoopSwitch = null;
+      mse._pendingSpliceCommit = null;
+      mse._inFlightFeed = null;
+      mse._gapStallTicks = 0;
+    }
+
+    _cancelMseGeometryWait(mse) {
+      if (!mse) return;
+      if (mse._geomRvfc !== null && mse.videoEl && typeof mse.videoEl.cancelVideoFrameCallback === "function") {
+        try { mse.videoEl.cancelVideoFrameCallback(mse._geomRvfc); } catch (_) {}
+      }
+      mse._geomRvfc = null;
+      if (mse._geomTimer !== null) {
+        clearTimeout(mse._geomTimer);
+        mse._geomTimer = null;
+      }
+    }
+
+    _isOpaqueBlackStageBehindSlide(record) {
+      const spec = record && record.spec;
+      if (spec && (spec.borderWidth > 0 || spec.cornerRadius > 0)) {
+        return false;
+      }
+      const canvas = (this.layout && this.layout.canvas) || {};
+      const clearBg = Boolean(this.state && this.state.clearBackground);
+      if (!clearBg && canvas.backgroundImage) {
+        return false;
+      }
+      const rawBg = clearBg ? (canvas.backgroundColor || "#000000") : (canvas.backgroundColor || "#000000");
+      const norm = String(rawBg).trim().toLowerCase().replace(/\s+/g, "");
+      if (clearBg) {
+        const isTrans =
+          norm === "transparent" ||
+          norm === "#00000000" ||
+          /^rgba\(\d+,\d+,\d+,0(?:\.0+)?\)$/.test(norm);
+        return !isTrans;
+      }
+      return (
+        norm === "#000000" ||
+        norm === "#000" ||
+        norm === "#000000ff" ||
+        norm === "black" ||
+        norm === "rgb(0,0,0)" ||
+        norm === "rgba(0,0,0,1)" ||
+        norm === "rgba(0,0,0,1.0)"
+      );
+    }
+
+    _computeSlideMseGeometry(record, contentRect) {
+      const spec = (record && record.spec) || {};
+      const fitMode = spec.fitMode || "fit";
+      const objFit = fitMode === "fill" ? "cover" : (fitMode === "stretch" ? "fill" : "contain");
+      const W = spec.w > 0 ? spec.w : 1920;
+      const H = spec.h > 0 ? spec.h : 1080;
+
+      if (!contentRect || !(contentRect.fw > 0) || !(contentRect.fh > 0) ||
+          !(contentRect.cw > 0) || !(contentRect.ch > 0)) {
+        return {
+          key: `full:${objFit}`,
+          clipLeft: "0%", clipTop: "0%", clipWidth: "100%", clipHeight: "100%",
+          vidLeft: "0%", vidTop: "0%", vidWidth: "100%", vidHeight: "100%",
+          objectFit: objFit
+        };
+      }
+
+      const { fw, fh, cx, cy, cw, ch } = contentRect;
+      const fullFrame = (cx === 0 && cy === 0 && cw === fw && ch === fh);
+      const sameBoxAspect = Math.abs((W / H) - (fw / fh)) < 0.005;
+
+      // Fast zero-mutation passthrough on opaque #000000 16:9 `fit` stages (standard image decks):
+      // active content is already centered at exact aspect ratio inside the 3840x2160 frame,
+      // so neither `clipEl` nor `<video>` ever changes CSS geometry between slides.
+      if (fullFrame || (fitMode === "fit" && sameBoxAspect && this._isOpaqueBlackStageBehindSlide(record))) {
+        return {
+          key: `full:${objFit}`,
+          clipLeft: "0%", clipTop: "0%", clipWidth: "100%", clipHeight: "100%",
+          vidLeft: "0%", vidTop: "0%", vidWidth: "100%", vidHeight: "100%",
+          objectFit: objFit
+        };
+      }
+
+      let destX = 0, destY = 0, destW = W, destH = H;
+      let clipX = 0, clipY = 0, clipW = W, clipH = H;
+      if (fitMode === "stretch") {
+        destX = 0; destY = 0; destW = W; destH = H;
+        clipX = 0; clipY = 0; clipW = W; clipH = H;
+      } else if (fitMode === "fill") {
+        const s = Math.max(W / cw, H / ch);
+        destW = cw * s;
+        destH = ch * s;
+        destX = (W - destW) * 0.5;
+        destY = (H - destH) * 0.5;
+        clipX = 0; clipY = 0; clipW = W; clipH = H;
+      } else {
+        const s = Math.min(W / cw, H / ch);
+        destW = cw * s;
+        destH = ch * s;
+        destX = (W - destW) * 0.5;
+        destY = (H - destH) * 0.5;
+        clipX = destX; clipY = destY;
+        clipW = Math.max(1, destW);
+        clipH = Math.max(1, destH);
+      }
+
+      const sx = destW / cw;
+      const sy = destH / ch;
+      const vidW = fw * sx;
+      const vidH = fh * sy;
+      const vidX = destX - cx * sx;
+      const vidY = destY - cy * sy;
+
+      const cl = ((clipX / W) * 100).toFixed(4) + "%";
+      const ct = ((clipY / H) * 100).toFixed(4) + "%";
+      const cwPct = ((clipW / W) * 100).toFixed(4) + "%";
+      const chPct = ((clipH / H) * 100).toFixed(4) + "%";
+      const vl = (((vidX - clipX) / clipW) * 100).toFixed(4) + "%";
+      const vt = (((vidY - clipY) / clipH) * 100).toFixed(4) + "%";
+      const vwPct = ((vidW / clipW) * 100).toFixed(4) + "%";
+      const vhPct = ((vidH / clipH) * 100).toFixed(4) + "%";
+
+      return {
+        key: `${cl}|${ct}|${cwPct}|${chPct}|${vl}|${vt}|${vwPct}|${vhPct}`,
+        clipLeft: cl, clipTop: ct, clipWidth: cwPct, clipHeight: chPct,
+        vidLeft: vl, vidTop: vt, vidWidth: vwPct, vidHeight: vhPct,
+        objectFit: "fill"
+      };
+    }
+
+    _commitSlideMseGeometry(record, contentRect) {
+      if (!record || !record.mseChannel || !record.mseChannel.videoEl) return;
+      const mse = record.mseChannel;
+      mse.activeContentRect = contentRect || null;
+      const g = this._computeSlideMseGeometry(record, contentRect);
+      if (record._mseGeomKey === g.key) return;
+      record._mseGeomKey = g.key;
+      if (mse.clipEl) {
+        mse.clipEl.style.left = g.clipLeft;
+        mse.clipEl.style.top = g.clipTop;
+        mse.clipEl.style.width = g.clipWidth;
+        mse.clipEl.style.height = g.clipHeight;
+      }
+      const vid = mse.videoEl;
+      vid.style.left = g.vidLeft;
+      vid.style.top = g.vidTop;
+      vid.style.width = g.vidWidth;
+      vid.style.height = g.vidHeight;
+      vid.style.objectFit = g.objectFit;
+    }
+
     _teardownMseChannel(mse) {
       if (!mse) return;
+      this._cancelMseGeometryWait(mse);
+      this._cancelMseSpliceWait(mse);
+      this._stopMseLoopFeeder(mse);
       mse.pendingItem = null;
+      mse.streamKind = "";
       mse.activeMediaId = "";
+      mse.activeContentRect = null;
       mse.lastInitBytes = null;
       mse.lastCodec = "";
+      mse.appendedSegments = [];
+      mse._pendingSpliceCommit = null;
+      mse._inFlightFeed = null;
+      mse._gapStallTicks = 0;
+      mse.nextFragIdx = 0;
+      mse.cycleBaseOffsetSec = 0;
+      mse.bufferedEndEstSec = 0;
+      mse._stillSnapPts = -1;
       mse.failed = false;
       if (mse.sourceBuffer) {
         mse.sourceBuffer.onupdateend = null;
@@ -728,9 +1685,44 @@
      * - Appends pure `moof + mdat` (skipping `ftyp + moov`) whenever resolution/SPS matches, avoiding
      *   `DemuxerStream::kConfigChanged`, `MediaCodec` re-allocation, or dual-`<video>` plane handoff flicker.
      */
-    _pushStillToMseChannel(mse, mediaId, fmp4, zIndexStr, hasOtherLayerVisible, onFirstFrameReady, onFallbackNeeded) {
+    _pushStillToMseChannel(mse, mediaId, fmp4, zIndexStr, hasOtherLayerVisible, onFirstFrameReady, onFallbackNeeded, onSegmentGeometryCommit) {
       if (!mse || !mse.videoEl || !fmp4) return false;
       const vid = mse.videoEl;
+      const setMseZ = (z) => {
+        vid.style.zIndex = z;
+        if (mse.clipEl) mse.clipEl.style.zIndex = z;
+      };
+
+      const scheduleGeometryForPts = (item, segStartPts) => {
+        if (typeof item.onSegmentGeometryCommit !== "function") return;
+        this._cancelMseGeometryWait(mse);
+        if (!(segStartPts > 0)) {
+          item.onSegmentGeometryCommit(item.fmp4.contentRect || null);
+          return;
+        }
+        let done = false;
+        const applyOnce = () => {
+          if (done) return;
+          done = true;
+          this._cancelMseGeometryWait(mse);
+          item.onSegmentGeometryCommit(item.fmp4.contentRect || null);
+        };
+        if (typeof vid.requestVideoFrameCallback === "function") {
+          const pollFrame = (_now, meta) => {
+            if (done) return;
+            const mediaTime = (meta && typeof meta.mediaTime === "number") ? meta.mediaTime : vid.currentTime;
+            if (mediaTime + 0.025 >= segStartPts) {
+              applyOnce();
+            } else {
+              mse._geomRvfc = vid.requestVideoFrameCallback(pollFrame);
+            }
+          };
+          mse._geomRvfc = vid.requestVideoFrameCallback(pollFrame);
+          mse._geomTimer = setTimeout(applyOnce, 360);
+        } else {
+          mse._geomTimer = setTimeout(applyOnce, 90);
+        }
+      };
 
       const drainMseQueue = () => {
         if (mse.failed || !mse.mediaSource || mse.mediaSource.readyState !== "open") {
@@ -752,40 +1744,42 @@
             if (typeof fallbackFn === "function") fallbackFn();
             return;
           }
-
-          sb.onupdateend = () => {
-            if (mse.failed || mse.sourceBuffer !== sb) return;
-            if (vid.paused) {
-              const p = vid.play();
-              if (p && typeof p.catch === "function") p.catch(() => {});
-            }
-            // Only snap playhead forward if rapid button mashing queued >2 segments ahead;
-            // normal slide advances glide across the 0.30s live edge with zero seek/flush.
-            if (!mse.pendingItem && sb.buffered && sb.buffered.length > 0) {
-              const bufEnd = sb.buffered.end(sb.buffered.length - 1);
-              if ((bufEnd - vid.currentTime) > 0.75) {
-                try { vid.currentTime = Math.max(0, bufEnd - 0.28); } catch (_) {}
-              }
-            }
-            drainMseQueue();
-          };
-
-          sb.onerror = () => {
-            if (mse.failed) return;
-            console.warn("FOHMedia Receiver: MSE SourceBuffer error, falling back to Blob");
-            const fallbackFn = mse.pendingItem ? mse.pendingItem.onFallbackNeeded : onFallbackNeeded;
-            this._teardownMseChannel(mse);
-            mse.failed = true;
-            if (typeof fallbackFn === "function") fallbackFn();
-          };
         }
+
+        sb.onupdateend = () => {
+          if (mse.failed || mse.sourceBuffer !== sb) return;
+          if (mse._stillSnapPts >= 0) {
+            const snapTo = mse._stillSnapPts;
+            mse._stillSnapPts = -1;
+            try { vid.currentTime = snapTo; } catch (_) {}
+          }
+          if (vid.paused) {
+            const p = vid.play();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          }
+          if (!mse.pendingItem && sb.buffered && sb.buffered.length > 0) {
+            const bufEnd = sb.buffered.end(sb.buffered.length - 1);
+            if ((bufEnd - vid.currentTime) > 0.75) {
+              try { vid.currentTime = Math.max(0, bufEnd - 0.28); } catch (_) {}
+            }
+          }
+          drainMseQueue();
+        };
+
+        sb.onerror = () => {
+          if (mse.failed) return;
+          console.warn("FOHMedia Receiver: MSE SourceBuffer error, falling back to Blob");
+          const fallbackFn = mse.pendingItem ? mse.pendingItem.onFallbackNeeded : onFallbackNeeded;
+          this._teardownMseChannel(mse);
+          mse.failed = true;
+          if (typeof fallbackFn === "function") fallbackFn();
+        };
 
         if (sb.updating) {
           return;
         }
 
         if (!mse.pendingItem) {
-          // Prune played history >3s behind currentTime so cycling through slides thousands of times uses flat RAM
           if (vid.currentTime > 12.0 && sb.buffered && sb.buffered.length > 0) {
             const start0 = sb.buffered.start(0);
             const pruneEnd = vid.currentTime - 3.0;
@@ -798,11 +1792,27 @@
 
         const item = mse.pendingItem;
         mse.pendingItem = null;
+        let segStartPts = (sb.buffered && sb.buffered.length > 0)
+          ? sb.buffered.end(sb.buffered.length - 1)
+          : 0;
 
         try {
+          if (sb.mode !== "sequence") {
+            const prevEnd = (sb.buffered && sb.buffered.length > 0) ? sb.buffered.end(sb.buffered.length - 1) : 0;
+            const snapPts = prevEnd > 0 ? (Math.ceil(prevEnd) + 2.0) : 0;
+            sb.mode = "sequence";
+            sb.timestampOffset = snapPts;
+            mse.lastInitBytes = null;
+            mse.appendedSegments = [];
+            segStartPts = snapPts;
+            if (snapPts > 0) mse._stillSnapPts = snapPts;
+          }
+          mse.streamKind = "still";
           const sameInit = uint8ArraysEqual(mse.lastInitBytes, item.fmp4.initBytes);
           if (!sameInit) {
-            if (mse.lastCodec && mse.lastCodec !== item.fmp4.codec && typeof sb.changeType === "function") {
+            const prevFamily = mse.lastCodec ? mse.lastCodec.split(".")[0] : "";
+            const nextFamily = item.fmp4.codec ? item.fmp4.codec.split(".")[0] : "";
+            if (prevFamily && nextFamily && prevFamily !== nextFamily && typeof sb.changeType === "function") {
               try {
                 sb.changeType(item.fmp4.codec);
                 mse.lastCodec = item.fmp4.codec;
@@ -813,6 +1823,7 @@
           } else {
             sb.appendBuffer(item.fmp4.mediaBytes);
           }
+          scheduleGeometryForPts(item, segStartPts);
         } catch (err) {
           console.warn("FOHMedia Receiver: MSE appendBuffer failed, falling back to Blob", err);
           this._teardownMseChannel(mse);
@@ -821,13 +1832,19 @@
         }
       };
 
+      this._cancelMseSpliceWait(mse);
+      this._stopMseLoopFeeder(mse);
+
       // Case A: Persistent MSE stream is ALREADY live and visible on the 4K hardware underlay!
       if (mse.mediaSource && !mse.failed && mse.mediaSource.readyState !== "ended" && !hasOtherLayerVisible) {
         this._yieldKeepAwakeVideoNow();
-        vid.style.zIndex = zIndexStr;
+        setMseZ(zIndexStr);
         vid.style.opacity = "1";
         vid.style.display = "block";
-        if (mse.activeMediaId === mediaId && !mse.pendingItem) {
+        if (mse.streamKind === "still" && mse.activeMediaId === mediaId && !mse.pendingItem) {
+          if (typeof onSegmentGeometryCommit === "function") {
+            onSegmentGeometryCommit(fmp4.contentRect || null);
+          }
           if (vid.paused) {
             const p = vid.play();
             if (p && typeof p.catch === "function") p.catch(() => {});
@@ -836,7 +1853,7 @@
           return true;
         }
         mse.activeMediaId = mediaId;
-        mse.pendingItem = { mediaId, fmp4, onFallbackNeeded };
+        mse.pendingItem = { mediaId, fmp4, onFallbackNeeded, onSegmentGeometryCommit };
         drainMseQueue();
         if (typeof onFirstFrameReady === "function") onFirstFrameReady();
         return true;
@@ -849,7 +1866,10 @@
       mse.mediaSource = ms;
       mse.objectUrl = objUrl;
       mse.activeMediaId = mediaId;
-      mse.pendingItem = { mediaId, fmp4, onFallbackNeeded };
+      mse.pendingItem = { mediaId, fmp4, onFallbackNeeded, onSegmentGeometryCommit };
+      if (typeof onSegmentGeometryCommit === "function") {
+        onSegmentGeometryCommit(fmp4.contentRect || null);
+      }
 
       this._yieldKeepAwakeVideoNow();
       vid.muted = true;
@@ -859,14 +1879,14 @@
 
       if (hasOtherLayerVisible) {
         // Hold outgoing non-MSE layer visible until MSE decodes Frame 0, then hand off cleanly
-        vid.style.zIndex = "1";
+        setMseZ("1");
         vid.style.opacity = "0.004";
         vid.style.display = "block";
         this._armVideoFirstFrame(
           vid,
           () => {
             if (mse.mediaSource !== ms) return;
-            vid.style.zIndex = zIndexStr;
+            setMseZ(zIndexStr);
             vid.style.opacity = "1";
             vid.style.display = "block";
             if (typeof onFirstFrameReady === "function") onFirstFrameReady();
@@ -881,7 +1901,7 @@
         );
       } else {
         // Cold start: place directly at opacity 1 so Android TV allocates the 4K hardware underlay immediately
-        vid.style.zIndex = zIndexStr;
+        setMseZ(zIndexStr);
         vid.style.opacity = "1";
         vid.style.display = "block";
         if (typeof onFirstFrameReady === "function") onFirstFrameReady();
@@ -890,6 +1910,441 @@
       ms.onsourceopen = () => {
         if (mse.mediaSource !== ms) return;
         drainMseQueue();
+      };
+      vid._loadedSrc = objUrl;
+      vid.src = objUrl;
+      try { vid.load(); } catch (_) {}
+      const p = vid.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+      return true;
+    }
+
+    /**
+     * Streams and infinitely loops real H.264 `.mp4` background videos onto ONE persistent open `MediaSource`
+     * `<video>` element (`bgMseChannel`), splicing incoming background videos directly onto the same
+     * `SourceBuffer` so Android TV NEVER creates a second `TextureOwner` decoder and NEVER flickers
+     * promoting `TextureOwner -> SurfaceControl` after a deck switch.
+     */
+    _pushLoopingVideoToMseChannel(mse, mediaId, mseVideo, zIndexStr, hasOtherLayerVisible, onSpliceFrameReady, onFallbackNeeded) {
+      if (!mse || !mse.videoEl || !mseVideo || !Array.isArray(mseVideo.fragments) || mseVideo.fragments.length === 0) {
+        return false;
+      }
+      const vid = mse.videoEl;
+      const setMseZ = (z) => {
+        vid.style.zIndex = z;
+        if (mse.clipEl) mse.clipEl.style.zIndex = z;
+      };
+
+      const armSpliceFramePresentation = (targetPts, cb) => {
+        this._cancelMseSpliceWait(mse);
+        if (typeof cb !== "function") return;
+        let done = false;
+        const finishOnce = () => {
+          if (done) return;
+          done = true;
+          this._cancelMseSpliceWait(mse);
+          cb();
+        };
+        if (typeof vid.requestVideoFrameCallback === "function") {
+          const poll = (_now, meta) => {
+            if (done) return;
+            const mt = (meta && typeof meta.mediaTime === "number") ? meta.mediaTime : vid.currentTime;
+            // Incoming video is spliced >= 2.0s ahead of outgoing buffer end, so `mt >= targetPts - 0.25`
+            // can ONLY match decoded frames of the incoming video (never outgoing frames).
+            if (mt + 0.25 >= targetPts) {
+              finishOnce();
+            } else {
+              mse._spliceRvfc = vid.requestVideoFrameCallback(poll);
+            }
+          };
+          mse._spliceRvfc = vid.requestVideoFrameCallback(poll);
+          mse._spliceTimer = setTimeout(finishOnce, 600);
+        } else {
+          mse._spliceTimer = setTimeout(finishOnce, 90);
+        }
+      };
+
+      const pruneSafeHistory = (force) => {
+        const sb = mse.sourceBuffer;
+        if (!sb || sb.updating || !sb.buffered || sb.buffered.length === 0) return false;
+        const segs = mse.appendedSegments;
+        if (!segs || segs.length < 2) return false;
+        const curTime = (Number.isFinite(vid.currentTime) && vid.currentTime >= 0) ? vid.currentTime : 0;
+
+        // Find the latest appended closed-GOP fragment whose IDR keyframe `startPts` is solidly behind `curTime`.
+        // Because W3C MSE Coded Frame Removal (`sb.remove(start, end)`) deletes up to the NEXT keyframe after `end`,
+        // keeping `pruneEnd = activeStartPts - 0.15` guarantees removal stops at `activeStartPts` and NEVER deletes
+        // any frame of the currently playing GOP (even for 7s-10s single-GOP background videos!).
+        let activeIdx = -1;
+        for (let i = 0; i < segs.length; i++) {
+          if (segs[i].startPts <= curTime - 0.35) {
+            activeIdx = i;
+          } else {
+            break;
+          }
+        }
+        if (activeIdx < 1) return false;
+
+        const start0 = sb.buffered.start(0);
+        const activeStartPts = segs[activeIdx].startPts;
+        const pruneEnd = activeStartPts - 0.15;
+        if (pruneEnd <= start0 + 0.20) return false;
+        if (!force && (activeStartPts - start0) < 4.0) return false;
+
+        try {
+          sb.remove(start0, pruneEnd);
+          segs.splice(0, activeIdx);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      };
+
+      const pumpLoopQueue = () => {
+        if (mse.failed || !mse.mediaSource || mse.mediaSource.readyState !== "open") {
+          return;
+        }
+        let sb = mse.sourceBuffer;
+        if (!sb) {
+          const initAsset = (mse.pendingLoopSwitch && mse.pendingLoopSwitch.mseVideo) || mse.loopAsset;
+          if (!initAsset) return;
+          try {
+            sb = mse.mediaSource.addSourceBuffer(initAsset.codec);
+            sb.mode = "segments";
+            mse.lastCodec = initAsset.codec;
+            mse.sourceBuffer = sb;
+          } catch (err) {
+            console.warn("FOHMedia Receiver: Loop MSE addSourceBuffer failed, falling back to Blob", err);
+            const fb = mse.pendingLoopSwitch ? mse.pendingLoopSwitch.onFallbackNeeded : onFallbackNeeded;
+            this._teardownMseChannel(mse);
+            mse.failed = true;
+            if (typeof fb === "function") fb();
+            return;
+          }
+        }
+
+        sb.onupdateend = () => {
+          if (mse.failed || mse.sourceBuffer !== sb) return;
+
+          if (mse._pendingSpliceCommit) {
+            const commit = mse._pendingSpliceCommit;
+            mse._pendingSpliceCommit = null;
+
+            // If superseded by a newer deck switch while appending, skip seeking and process latest switch immediately
+            if (mse.pendingLoopSwitch) {
+              pumpLoopQueue();
+              return;
+            }
+
+            let actualStart = commit.expectedStartPts;
+            let actualEnd = actualStart + commit.expectedDurSec;
+            if (sb.buffered && sb.buffered.length > 0) {
+              const lastIdx = sb.buffered.length - 1;
+              actualStart = sb.buffered.start(lastIdx);
+              actualEnd = sb.buffered.end(lastIdx);
+            }
+            mse.appendedSegments.push({ startPts: actualStart, endPts: actualEnd });
+            mse.bufferedEndEstSec = actualEnd;
+            mse._gapStallTicks = 0;
+
+            if (commit.hasLiveFrames) {
+              if (typeof commit.onSpliceFrameReady === "function") {
+                armSpliceFramePresentation(actualStart, commit.onSpliceFrameReady);
+              }
+              try { vid.currentTime = actualStart; } catch (_) {}
+            } else {
+              if (actualStart > 0.001 && vid.currentTime < actualStart) {
+                try { vid.currentTime = actualStart; } catch (_) {}
+              }
+              if (typeof commit.onSpliceFrameReady === "function") {
+                commit.onSpliceFrameReady();
+              }
+            }
+            if (vid.paused && vid.style.display === "block") {
+              const p = vid.play();
+              if (p && typeof p.catch === "function") p.catch(() => {});
+            }
+            pumpLoopQueue();
+            return;
+          }
+
+          if (mse._inFlightFeed) {
+            const feed = mse._inFlightFeed;
+            mse._inFlightFeed = null;
+            let segEnd = feed.startPts + feed.durSec;
+            if (sb.buffered && sb.buffered.length > 0) {
+              segEnd = sb.buffered.end(sb.buffered.length - 1);
+            }
+            mse.appendedSegments.push({ startPts: feed.startPts, endPts: segEnd });
+            mse.bufferedEndEstSec = segEnd;
+          }
+
+          if (vid.paused && vid.style.display === "block") {
+            const p = vid.play();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          }
+          pumpLoopQueue();
+        };
+
+        sb.onerror = () => {
+          if (mse.failed) return;
+          console.warn("FOHMedia Receiver: Loop MSE SourceBuffer error, falling back to Blob");
+          const fb = mse.pendingLoopSwitch ? mse.pendingLoopSwitch.onFallbackNeeded : onFallbackNeeded;
+          this._teardownMseChannel(mse);
+          mse.failed = true;
+          if (typeof fb === "function") fb();
+        };
+
+        if (sb.updating) {
+          return;
+        }
+
+        if (mse.pendingLoopSwitch) {
+          const sw = mse.pendingLoopSwitch;
+          mse.pendingLoopSwitch = null;
+          mse._pendingSpliceCommit = null;
+          mse._inFlightFeed = null;
+          const asset = sw.mseVideo;
+
+          let prevBufEnd = 0;
+          if (sb.buffered && sb.buffered.length > 0) {
+            prevBufEnd = sb.buffered.end(sb.buffered.length - 1);
+          }
+          const hasLiveFrames = (prevBufEnd > 0 && vid.readyState >= 1);
+          // Disjoint forward-jump splice: place incoming video >= 2.0s AFTER `prevBufEnd` so there is
+          // zero overlap/truncation of outgoing B-frames, zero orphaned tail frames, and zero negative DTS.
+          const spliceTargetPts = hasLiveFrames ? (Math.ceil(prevBufEnd) + 2.0) : 0;
+
+          try {
+            if (sb.mode !== "segments") {
+              sb.mode = "segments";
+              mse.lastInitBytes = null;
+            }
+            const prevFamily = mse.lastCodec ? mse.lastCodec.split(".")[0] : "";
+            const nextFamily = asset.codec ? asset.codec.split(".")[0] : "";
+            if (prevFamily && nextFamily && prevFamily !== nextFamily && typeof sb.changeType === "function") {
+              try {
+                sb.changeType(asset.codec);
+                mse.lastCodec = asset.codec;
+                mse.lastInitBytes = null;
+              } catch (_) {}
+            }
+
+            mse.streamKind = "loopVideo";
+            mse.loopAsset = asset;
+            mse.cycleBaseOffsetSec = hasLiveFrames ? (spliceTargetPts - asset.firstPtsSec) : 0;
+            sb.timestampOffset = mse.cycleBaseOffsetSec;
+
+            const sameInit = uint8ArraysEqual(mse.lastInitBytes, asset.initBytes);
+            const firstBuf = sameInit
+              ? asset.fragments[0]
+              : concatTwoUint8(asset.initBytes, asset.fragments[0]);
+
+            sb.appendBuffer(firstBuf);
+
+            if (!sameInit) {
+              mse.lastInitBytes = asset.initBytes;
+            }
+            if (!hasLiveFrames) {
+              mse.appendedSegments = [];
+            }
+            mse.nextFragIdx = 1 % asset.fragments.length;
+            mse._pendingSpliceCommit = {
+              hasLiveFrames,
+              expectedStartPts: hasLiveFrames ? spliceTargetPts : asset.firstPtsSec,
+              expectedDurSec: asset.fragDurationsSec[0],
+              onSpliceFrameReady: sw.onSpliceFrameReady
+            };
+          } catch (err) {
+            if (hasLiveFrames && err && (err.name === "QuotaExceededError" || err.code === 22) && !sw._retriedAfterPrune) {
+              sw._retriedAfterPrune = true;
+              mse.pendingLoopSwitch = sw;
+              if (pruneSafeHistory(true)) {
+                return;
+              }
+            }
+            console.warn("FOHMedia Receiver: Loop MSE splice append failed, falling back to Blob", err);
+            this._teardownMseChannel(mse);
+            mse.failed = true;
+            if (typeof sw.onFallbackNeeded === "function") sw.onFallbackNeeded();
+          }
+          return;
+        }
+
+        const asset = mse.loopAsset;
+        if (mse.streamKind !== "loopVideo" || !asset || mse._pendingSpliceCommit || mse._inFlightFeed) {
+          return;
+        }
+        if (!sb.buffered || sb.buffered.length === 0) {
+          return;
+        }
+
+        const lastRangeIdx = sb.buffered.length - 1;
+        const latestRangeStart = sb.buffered.start(lastRangeIdx);
+        const actualBufEnd = sb.buffered.end(lastRangeIdx);
+        const curTime = (Number.isFinite(vid.currentTime) && vid.currentTime >= 0) ? vid.currentTime : 0;
+        const effectivePlayhead = Math.max(curTime, latestRangeStart);
+        const ahead = actualBufEnd - effectivePlayhead;
+        const targetAhead = Math.min(2.4, Math.max(1.5, asset.durationSec * 0.3));
+
+        if (ahead < targetAhead) {
+          try {
+            if (sb.mode !== "segments") {
+              sb.mode = "segments";
+              mse.lastInitBytes = null;
+            }
+            const idx = mse.nextFragIdx;
+            if (idx === 0) {
+              mse.cycleBaseOffsetSec = actualBufEnd - asset.firstPtsSec;
+            }
+            sb.timestampOffset = mse.cycleBaseOffsetSec;
+            const hasInit = (mse.lastInitBytes !== null);
+            const buf = hasInit
+              ? asset.fragments[idx]
+              : concatTwoUint8(asset.initBytes, asset.fragments[idx]);
+            sb.appendBuffer(buf);
+            if (!hasInit) {
+              mse.lastInitBytes = asset.initBytes;
+            }
+            mse._inFlightFeed = {
+              startPts: actualBufEnd,
+              durSec: asset.fragDurationsSec[idx]
+            };
+            mse.nextFragIdx = (idx + 1) % asset.fragments.length;
+          } catch (err) {
+            if (err && (err.name === "QuotaExceededError" || err.code === 22)) {
+              pruneSafeHistory(true);
+            } else {
+              console.warn("FOHMedia Receiver: Loop MSE feeder append failed", err);
+            }
+          }
+          return;
+        }
+
+        pruneSafeHistory(false);
+      };
+
+      const ensureLoopWatchers = () => {
+        if (!mse._onTimeUpdate) {
+          mse._onTimeUpdate = () => pumpLoopQueue();
+          vid.addEventListener("timeupdate", mse._onTimeUpdate);
+          vid.addEventListener("waiting", mse._onTimeUpdate);
+          vid.addEventListener("stalled", mse._onTimeUpdate);
+        }
+        if (mse._loopTimer === null) {
+          mse._loopTimer = setInterval(() => {
+            if (mse.streamKind !== "loopVideo") return;
+            pumpLoopQueue();
+            if (vid.style.display !== "block") return;
+            const sb = mse.sourceBuffer;
+            if (!sb || sb.updating || mse._pendingSpliceCommit || !sb.buffered || sb.buffered.length === 0) {
+              return;
+            }
+            if (vid.paused && !vid.seeking) {
+              const p = vid.play();
+              if (p && typeof p.catch === "function") p.catch(() => {});
+            }
+            if (!vid.seeking) {
+              const ct = (Number.isFinite(vid.currentTime) && vid.currentTime >= 0) ? vid.currentTime : 0;
+              let insideRange = false;
+              for (let r = 0; r < sb.buffered.length; r++) {
+                if (ct >= sb.buffered.start(r) - 0.08 && ct <= sb.buffered.end(r) + 0.05) {
+                  insideRange = true;
+                  break;
+                }
+              }
+              if (!insideRange) {
+                mse._gapStallTicks = (mse._gapStallTicks || 0) + 1;
+                if (mse._gapStallTicks >= 2) {
+                  mse._gapStallTicks = 0;
+                  const snapStart = sb.buffered.start(sb.buffered.length - 1);
+                  try { vid.currentTime = snapStart; } catch (_) {}
+                }
+              } else {
+                mse._gapStallTicks = 0;
+              }
+            }
+          }, 150);
+        }
+      };
+
+      mse.pendingItem = null;
+      this._cancelMseGeometryWait(mse);
+
+      // Case A: Persistent MSE stream is ALREADY live on the 4K hardware underlay!
+      if (mse.mediaSource && !mse.failed && mse.mediaSource.readyState !== "ended" && !hasOtherLayerVisible) {
+        this._yieldKeepAwakeVideoNow();
+        setMseZ(zIndexStr);
+        vid.style.opacity = "1";
+        vid.style.display = "block";
+        ensureLoopWatchers();
+        if (mse.streamKind === "loopVideo" && mse.activeMediaId === mediaId && !mse.pendingLoopSwitch) {
+          if (vid.paused) {
+            const p = vid.play();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          }
+          pumpLoopQueue();
+          if (typeof onSpliceFrameReady === "function") onSpliceFrameReady();
+          return true;
+        }
+        mse.activeMediaId = mediaId;
+        mse.pendingLoopSwitch = { mediaId, mseVideo, onSpliceFrameReady, onFallbackNeeded };
+        pumpLoopQueue();
+        return true;
+      }
+
+      // Case B: Cold start or transitioning from a non-MSE layer (`<img>` or slot 1 `<video>`)
+      this._teardownMseChannel(mse);
+      const ms = new MediaSource();
+      const objUrl = URL.createObjectURL(ms);
+      mse.mediaSource = ms;
+      mse.objectUrl = objUrl;
+      mse.activeMediaId = mediaId;
+      mse.pendingLoopSwitch = {
+        mediaId,
+        mseVideo,
+        onSpliceFrameReady: null,
+        onFallbackNeeded
+      };
+
+      this._yieldKeepAwakeVideoNow();
+      vid.muted = true;
+      vid.defaultMuted = true;
+      vid.volume = 0;
+      vid.loop = false;
+      ensureLoopWatchers();
+
+      if (hasOtherLayerVisible) {
+        setMseZ("0");
+        vid.style.opacity = "0.004";
+        vid.style.display = "block";
+        this._armVideoFirstFrame(
+          vid,
+          () => {
+            if (mse.mediaSource !== ms) return;
+            setMseZ(zIndexStr);
+            vid.style.opacity = "1";
+            vid.style.display = "block";
+            if (typeof onSpliceFrameReady === "function") onSpliceFrameReady();
+          },
+          () => {
+            if (mse.mediaSource !== ms) return;
+            this._teardownMseChannel(mse);
+            mse.failed = true;
+            if (typeof onFallbackNeeded === "function") onFallbackNeeded();
+          },
+          0
+        );
+      } else {
+        setMseZ(zIndexStr);
+        vid.style.opacity = "1";
+        vid.style.display = "block";
+        if (typeof onSpliceFrameReady === "function") onSpliceFrameReady();
+      }
+
+      ms.onsourceopen = () => {
+        if (mse.mediaSource !== ms) return;
+        pumpLoopQueue();
       };
       vid._loadedSrc = objUrl;
       vid.src = objUrl;
@@ -911,8 +2366,19 @@
 
       // Dual ping-pong background <video> elements so switching background images/videos
       // holds the outgoing 4K frame until the incoming MediaCodec decodes Frame 0 (zero black gap).
-      const bgVideoA = this._createStageVideoElement("layout-bg-video", 0);
-      const bgVideoB = this._createStageVideoElement("layout-bg-video", 0);
+      const bgVideoA = this._createStageVideoElement("layout-bg-video", "fill");
+      const bgVideoB = this._createStageVideoElement("layout-bg-video", "fill");
+      for (const bv of [bgVideoA, bgVideoB]) {
+        const onNaturalResize = () => {
+          if (this.activeBgMode === "video" && this.bgVideoEl === bv && bv.videoWidth > 1 && bv.videoHeight > 1) {
+            this._displayedBgVideoWidth = bv.videoWidth;
+            this._displayedBgVideoHeight = bv.videoHeight;
+            this._syncPinnedBgElementStyles();
+          }
+        };
+        bv.addEventListener("loadedmetadata", onNaturalResize);
+        bv.addEventListener("resize", onNaturalResize);
+      }
 
       const bgFreezeCanvas = document.createElement("canvas");
       bgFreezeCanvas.className = "layout-bg-freeze";
@@ -967,9 +2433,12 @@
       this.displayedBgMediaId = "";
       this.targetBgSrc = "";
       this.targetBgMediaId = "";
+      this._syncPinnedBgElementStyles();
     }
 
     _clearBackgroundElements() {
+      this._cancelPendingSceneCommit();
+      this._unpinBgGeometry();
       this._bgImgGen = (this._bgImgGen || 0) + 1;
       this._bgMediaGen = (this._bgMediaGen || 0) + 1;
       if (this.bgImageEl) {
@@ -1004,6 +2473,8 @@
       }
       this._hideFreezeCanvas(record.freezeCanvasEl);
       this._teardownMseChannel(record.mseChannel);
+      record._mseGeomKey = "";
+      this._commitSlideMseGeometry(record, null);
       if (Array.isArray(record.videoEls)) {
         for (const vid of record.videoEls) {
           this._resetVideoElement(vid);
@@ -1256,14 +2727,22 @@
         return {
           url: info.url,
           isVideo: String(info.mimeType || "").toLowerCase().startsWith("video/"),
-          fmp4: info.fmp4 || null
+          fmp4: info.fmp4 || null,
+          mseVideo: info.mseVideo || null
         };
       }
       return null;
     }
 
-    _applyBackgroundMedia(bgMediaId, clearBg) {
-      if (!this.bgImageEl && this.bgVideoEls.length === 0) return;
+    _applyBackgroundMedia(bgMediaId, clearBg, onPresented) {
+      const notifyPresented = () => {
+        this._unpinBgGeometry();
+        if (typeof onPresented === "function") onPresented();
+      };
+      if (!this.bgImageEl && this.bgVideoEls.length === 0) {
+        notifyPresented();
+        return;
+      }
       if (!bgMediaId || clearBg) {
         this.activeBgMediaId = bgMediaId || "";
         if (!bgMediaId) {
@@ -1285,6 +2764,7 @@
           }
         }
         this._syncKeepAwakeVideoYield();
+        notifyPresented();
         return;
       }
 
@@ -1310,16 +2790,31 @@
       if (media.isVideo && this.bgVideoEls.length === 2) {
         this._bgImgGen = (this._bgImgGen || 0) + 1;
 
-        // Fast zero-flicker MSE live-stream path for 4K still-image backgrounds (!isVideoFileId)
+        const otherBgVisible =
+          (this.activeBgMode === "image" && this.bgImageEl && this.bgImageEl.style.display === "block") ||
+          (this.activeBgMode === "video" && this.activeBgVideoIdx === 1 && this.bgVideoEls[1].style.display === "block");
+
+        // 0a. Fast zero-flicker MSE live-stream path for 4K still-image backgrounds (!isVideoFileId)
         if (media.fmp4 && !isVideoFileId(bgMediaId) && this.bgMseChannel && !this.bgMseChannel.failed) {
-          const otherBgVisible =
-            (this.activeBgMode === "image" && this.bgImageEl && this.bgImageEl.style.display === "block") ||
-            (this.activeBgMode === "video" && this.activeBgVideoIdx === 1 && this.bgVideoEls[1].style.display === "block");
           if (this.standbyBgVideoIdx === 1) {
             this._bgMediaGen = (this._bgMediaGen || 0) + 1;
             this._resetVideoElement(this.bgVideoEls[1]);
             this.standbyBgVideoIdx = -1;
           }
+          const stillW = media.fmp4.width || 3840;
+          const stillH = media.fmp4.height || 2160;
+          if (!this.displayedBgMediaId) {
+            this._displayedBgVideoWidth = stillW;
+            this._displayedBgVideoHeight = stillH;
+          }
+          let notifiedForStill = false;
+          const commitStillPresented = () => {
+            if (notifiedForStill) return;
+            notifiedForStill = true;
+            this._displayedBgVideoWidth = stillW;
+            this._displayedBgVideoHeight = stillH;
+            notifyPresented();
+          };
           const ok = this._pushStillToMseChannel(
             this.bgMseChannel,
             bgMediaId,
@@ -1342,9 +2837,68 @@
               }
               this._resetVideoElement(this.bgVideoEls[1]);
               this._syncKeepAwakeVideoYield();
+              if (otherBgVisible) {
+                commitStillPresented();
+              }
             },
             () => {
-              this._applyBackgroundMedia(bgMediaId, clearBg);
+              this._applyBackgroundMedia(bgMediaId, clearBg, onPresented);
+            },
+            () => {
+              commitStillPresented();
+            }
+          );
+          if (ok) {
+            this._syncKeepAwakeVideoYield();
+            return;
+          }
+        }
+
+        // 0b. Zero-flicker single-`<video>` MSE looping & live-splice path for H.264 `.mp4` background videos!
+        //     Keeps ONE persistent `<video>` locked permanently on Android TV's 4K hardware SurfaceControl underlay,
+        //     eliminating delayed TextureOwner -> SurfaceControl plane-promotion flicker across deck transitions.
+        if (media.mseVideo && isVideoFileId(bgMediaId) && this.bgMseChannel && !this.bgMseChannel.failed) {
+          if (this.standbyBgVideoIdx === 1) {
+            this._bgMediaGen = (this._bgMediaGen || 0) + 1;
+            this._resetVideoElement(this.bgVideoEls[1]);
+            this.standbyBgVideoIdx = -1;
+          }
+          const loopW = media.mseVideo.width || 1920;
+          const loopH = media.mseVideo.height || 1080;
+          if (!this.displayedBgMediaId) {
+            this._displayedBgVideoWidth = loopW;
+            this._displayedBgVideoHeight = loopH;
+          }
+          this.targetBgSrc = media.url;
+          this.targetBgMediaId = bgMediaId;
+          const ok = this._pushLoopingVideoToMseChannel(
+            this.bgMseChannel,
+            bgMediaId,
+            media.mseVideo,
+            "0",
+            otherBgVisible,
+            () => {
+              this.bgVideoEl = this.bgVideoEls[0];
+              this.activeBgMode = "mse";
+              this.activeBgVideoIdx = 0;
+              this.standbyBgVideoIdx = -1;
+              this.displayedBgSrc = media.url;
+              this.displayedBgMediaId = bgMediaId;
+              this.targetBgSrc = media.url;
+              this.targetBgMediaId = bgMediaId;
+              this._displayedBgVideoWidth = loopW;
+              this._displayedBgVideoHeight = loopH;
+              this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+              if (this.bgImageEl && this.bgImageEl.style.display !== "none") {
+                this.bgImageEl.style.display = "none";
+                this.bgImageEl.removeAttribute("src");
+              }
+              this._resetVideoElement(this.bgVideoEls[1]);
+              this._syncKeepAwakeVideoYield();
+              notifyPresented();
+            },
+            () => {
+              this._applyBackgroundMedia(bgMediaId, clearBg, onPresented);
             }
           );
           if (ok) {
@@ -1389,6 +2943,7 @@
             if (p && typeof p.catch === "function") p.catch(() => {});
           }
           this._syncKeepAwakeVideoYield();
+          notifyPresented();
           return;
         }
 
@@ -1439,6 +2994,7 @@
           this.targetBgSrc = media.url;
           this.targetBgMediaId = bgMediaId;
           this._syncKeepAwakeVideoYield();
+          notifyPresented();
           return;
         }
 
@@ -1475,6 +3031,10 @@
           standbyVid.style.display = "block";
           this.bgVideoEl = standbyVid;
 
+          if (standbyVid.videoWidth > 1 && standbyVid.videoHeight > 1) {
+            this._displayedBgVideoWidth = standbyVid.videoWidth;
+            this._displayedBgVideoHeight = standbyVid.videoHeight;
+          }
           const outgoingIdx = this.activeBgVideoIdx;
           this.activeBgMode = "video";
           this.activeBgVideoIdx = nextIdx;
@@ -1503,6 +3063,7 @@
             }, 0);
           }
           this._syncKeepAwakeVideoYield();
+          notifyPresented();
         };
 
         const handleBgDecodeFail = () => {
@@ -1575,6 +3136,7 @@
           this.targetBgSrc = media.url;
           this.targetBgMediaId = bgMediaId;
           this._syncKeepAwakeVideoYield();
+          notifyPresented();
         };
         if (hasCurrentBg && targetBgEl.getAttribute("src") !== media.url) {
           const pre = new Image();
@@ -1663,6 +3225,9 @@
             },
             () => {
               this._applyForegroundMedia(record, mediaId);
+            },
+            (rect) => {
+              this._commitSlideMseGeometry(record, rect);
             }
           );
           if (ok) {
@@ -1675,6 +3240,9 @@
         if (record.activeMode === "mse") {
           record.activeMode = "video";
           record.activeVideoIdx = 0;
+        } else if (record.activeVideoIdx !== 0) {
+          record._mseGeomKey = "";
+          this._commitSlideMseGeometry(record, null);
         }
         const shouldLoopFg = !isVideoFileId(mediaId);
 
@@ -1726,6 +3294,9 @@
           this._resetVideoElement(record.videoEls[1]);
 
           this._yieldKeepAwakeVideoNow();
+          record._mseGeomKey = "";
+          this._commitSlideMseGeometry(record, null);
+          if (record.mseClipEl) record.mseClipEl.style.zIndex = "2";
           const vid = record.videoEls[0];
           this._disarmVideoReadyWait(vid);
           vid.muted = true;
@@ -1772,6 +3343,12 @@
         if (prevIdx >= 0) {
           record.videoEls[prevIdx].style.zIndex = "2";
           record.videoEls[prevIdx].style.opacity = "1";
+          if (prevIdx === 0 && record.mseClipEl) record.mseClipEl.style.zIndex = "2";
+        }
+        if (nextIdx === 0) {
+          record._mseGeomKey = "";
+          this._commitSlideMseGeometry(record, null);
+          if (record.mseClipEl) record.mseClipEl.style.zIndex = "1";
         }
         standbyVid.muted = true;
         standbyVid.defaultMuted = true;
@@ -1790,6 +3367,7 @@
           standbyVid.style.zIndex = "2";
           standbyVid.style.opacity = "1";
           standbyVid.style.display = "block";
+          if (nextIdx === 0 && record.mseClipEl) record.mseClipEl.style.zIndex = "2";
           record.el.style.display = "block";
           record.videoEl = standbyVid;
 
@@ -1816,6 +3394,7 @@
             outgoingVid.style.display = "none";
             outgoingVid.style.opacity = "0";
             outgoingVid.style.zIndex = "1";
+            if (outgoingIdx === 0 && record.mseClipEl) record.mseClipEl.style.zIndex = "1";
             setTimeout(() => {
               if (record._mediaGen === gen && record.activeVideoIdx !== outgoingIdx && record.standbyVideoIdx !== outgoingIdx) {
                 if (outgoingIdx === 0 && record.mseChannel && record.mseChannel.mediaSource) {
@@ -1978,18 +3557,27 @@
         try {
           const blob = await decodeBase64ChunksToBlob(chunksSnapshot, mimeSnapshot);
           let fmp4 = null;
+          let mseVideo = null;
           if (mimeSnapshot === "video/mp4" && !isVideoFileId(mediaId) && blob.size > 64 && blob.size <= 4 * 1024 * 1024) {
             const rawBytes = await decodeBase64ChunksToUint8Array(chunksSnapshot, blob);
             fmp4 = parseFmp4Segments(rawBytes);
+          } else if (mimeSnapshot === "video/mp4" && isVideoFileId(mediaId) && blob.size > 64 && blob.size <= 48 * 1024 * 1024) {
+            const rawBytes = await decodeBase64ChunksToUint8Array(chunksSnapshot, blob);
+            mseVideo = parseMseLoopVideoAsset(rawBytes);
           }
           if (this._mediaDecodeGen.get(mediaId) !== decodeGen) {
             return; // Superseded by a newer upload of the same mediaId
           }
+          const extraMseBytes = mseVideo ? (mseVideo.totalBytes || 0) : 0;
+          const accountedBytes = blob.size + extraMseBytes;
           const existing = this.mediaBlobs.get(mediaId);
-          if (existing && existing.size === blob.size && existing.mimeType === mimeSnapshot) {
-            // Identical asset already cached in receiver RAM: touch LRU and preserve its live object URL
-            // so an actively playing <video> never revokes/reloads or restarts from 0:00.
+          if (existing && existing.blobSize === blob.size && existing.mimeType === mimeSnapshot) {
             if (fmp4 && !existing.fmp4) existing.fmp4 = fmp4;
+            if (mseVideo && !existing.mseVideo) {
+              existing.mseVideo = mseVideo;
+              this.mediaBlobTotalBytes += extraMseBytes;
+              existing.size = (existing.size || existing.blobSize) + extraMseBytes;
+            }
             this.mediaBlobs.delete(mediaId);
             this.mediaBlobs.set(mediaId, existing);
           } else {
@@ -1999,14 +3587,22 @@
               this.mediaBlobTotalBytes = Math.max(0, this.mediaBlobTotalBytes - (existing.size || 0));
               this.mediaBlobs.delete(mediaId);
             }
-            this.mediaBlobs.set(mediaId, { url: blobUrl, mimeType: mimeSnapshot, size: blob.size, fmp4 });
-            this.mediaBlobTotalBytes += blob.size;
+            this.mediaBlobs.set(mediaId, {
+              url: blobUrl,
+              mimeType: mimeSnapshot,
+              blobSize: blob.size,
+              size: accountedBytes,
+              fmp4,
+              mseVideo
+            });
+            this.mediaBlobTotalBytes += accountedBytes;
           }
 
-          const activeBgId = (this.layout && this.layout.canvas && this.layout.canvas.backgroundImage) || "";
+          const pendingBgId = (this._pendingLayoutMsg && this._pendingLayoutMsg.canvas && this._pendingLayoutMsg.canvas.backgroundImage) || "";
+          const activeBgId = pendingBgId || (this.layout && this.layout.canvas && this.layout.canvas.backgroundImage) || "";
           const activeFgId = (this.state && this.state.foregroundImage) || "";
           const kMaxEntries = 24;
-          const kMaxBlobBytes = 160 * 1024 * 1024; // 160 MiB cap for 2 GB Google TV safety
+          const kMaxBlobBytes = 160 * 1024 * 1024;
           if (this.mediaBlobs.size > kMaxEntries || this.mediaBlobTotalBytes > kMaxBlobBytes) {
             for (const [key, info] of this.mediaBlobs.entries()) {
               if (this.mediaBlobs.size <= kMaxEntries && this.mediaBlobTotalBytes <= kMaxBlobBytes) break;
@@ -2017,10 +3613,17 @@
             }
           }
 
-          // Refresh any active background or slideImage elements referencing this mediaId
-          if (this.layout && !this.layout.disabled && activeBgId === mediaId) {
+          // Refresh any pending or active background / slideImage elements referencing this mediaId
+          if (this._pendingLayoutMsg && !this._pendingLayoutMsg.disabled && pendingBgId === mediaId) {
             const bgCleared = Boolean(this.state && this.state.clearBackground);
-            this._applyBackgroundMedia(activeBgId, bgCleared);
+            this._applyBackgroundMedia(pendingBgId, bgCleared, () => {
+              this._flushPendingSceneCommit(true);
+            });
+          } else if (this.layout && !this.layout.disabled && activeBgId === mediaId) {
+            const bgCleared = Boolean(this.state && this.state.clearBackground);
+            this._applyBackgroundMedia(activeBgId, bgCleared, () => {
+              this._unpinBgGeometry();
+            });
           }
           if (activeFgId === mediaId) {
             const fgCleared = Boolean(this.state && this.state.clearForeground);
@@ -2038,7 +3641,60 @@
       }
     }
 
-    _applyLayout(layoutMsg) {
+    _handleIncomingLayoutMessage(layoutMsg) {
+      this._ensureCanvasLayers();
+      const canvas = (layoutMsg && layoutMsg.canvas) || {};
+      const nextBgId = (layoutMsg && !layoutMsg.disabled) ? (canvas.backgroundImage || "") : "";
+      const clearBg = Boolean(this.state && this.state.clearBackground);
+      const hasVisibleOutgoingBg =
+        Boolean(this.displayedBgMediaId) &&
+        !clearBg &&
+        this.canvasEl &&
+        this.canvasEl.style.display !== "none";
+
+      // Frame-accurate cross-deck background transition:
+      // When switching from an active background video/image to a DIFFERENT background video/image,
+      // hold the outgoing `#stage-canvas` geometry & widgets untouched until the incoming background
+      // presents Frame 0 so the outgoing video NEVER zooms/stretches to the incoming layout's geometry!
+      if (hasVisibleOutgoingBg && nextBgId && nextBgId !== this.displayedBgMediaId) {
+        this._cancelPendingSceneCommit();
+        this._pendingLayoutMsg = layoutMsg;
+        const isCachedBg = Boolean(this._resolveMediaEntry(nextBgId));
+        this._pendingSceneTimer = setTimeout(() => {
+          this._flushPendingSceneCommit(false);
+        }, isCachedBg ? 650 : 450);
+        this._applyBackgroundMedia(nextBgId, clearBg, () => {
+          this._flushPendingSceneCommit(true);
+        });
+        return;
+      }
+
+      this._cancelPendingSceneCommit();
+      this._unpinBgGeometry();
+      this._applyLayout(layoutMsg, false);
+      if (this.state) {
+        this._applyState(this.state, false);
+      }
+    }
+
+    _handleIncomingStateMessage(stateMsg) {
+      if (this._pendingLayoutMsg) {
+        this.state = stateMsg;
+        this.timersById.clear();
+        if (Array.isArray(stateMsg.timers)) {
+          for (const t of stateMsg.timers) {
+            if (t && t.id) this.timersById.set(t.id, t);
+          }
+        }
+        if (Boolean(stateMsg.clearBackground)) {
+          this._flushPendingSceneCommit(true);
+        }
+        return;
+      }
+      this._applyState(stateMsg, false);
+    }
+
+    _applyLayout(layoutMsg, skipBgMedia) {
       this._ensureCanvasLayers();
       this.layout = layoutMsg;
       const canvas = layoutMsg.canvas || {};
@@ -2099,11 +3755,13 @@
 
       // Dedicated persistent layout/deck background media layer (z-index: 0)
       const bgMediaId = canvas.backgroundImage || "";
-      if (bgMediaId) {
-        this._yieldKeepAwakeVideoNow();
+      if (!skipBgMedia) {
+        if (bgMediaId) {
+          this._yieldKeepAwakeVideoNow();
+        }
+        const bgCleared = Boolean(this.state && this.state.clearBackground);
+        this._applyBackgroundMedia(bgMediaId, bgCleared);
       }
-      const bgCleared = Boolean(this.state && this.state.clearBackground);
-      this._applyBackgroundMedia(bgMediaId, bgCleared);
 
       const widgetsTargetEl = this.widgetsLayerEl || this.canvasEl;
       let minWidgetZ = 0;
@@ -2129,13 +3787,20 @@
             el.style.zIndex = zIdx;
             el.style.borderRadius = w.cornerRadius > 0 ? scaledPx(w.cornerRadius) : "";
             el.style.border = w.borderWidth > 0 ? `${scaledPx(w.borderWidth)} solid ${w.borderColor || "#ffffff"}` : "";
-            for (const vid of preservedSlideRecord.videoEls) {
-              vid.style.objectFit = objFit;
+            if (preservedSlideRecord.videoEls[1]) {
+              preservedSlideRecord.videoEls[1].style.objectFit = objFit;
             }
             if (preservedSlideRecord.imgEl) {
               preservedSlideRecord.imgEl.style.objectFit = objFit;
             }
             preservedSlideRecord.spec = w;
+            preservedSlideRecord._mseGeomKey = "";
+            this._commitSlideMseGeometry(
+              preservedSlideRecord,
+              preservedSlideRecord.activeMode === "mse" && preservedSlideRecord.mseChannel
+                ? preservedSlideRecord.mseChannel.activeContentRect
+                : null
+            );
             this.widgetDomMap.set(w.id, preservedSlideRecord);
             preservedSlideRecord = null;
             continue;
@@ -2159,8 +3824,14 @@
             el.style.border = `${scaledPx(w.borderWidth)} solid ${w.borderColor || "#ffffff"}`;
           }
 
-          // Dual ping-pong <video> slots so advancing between 4K image MP4s / videos holds the
-          // outgoing frame on screen until the incoming MediaCodec decodes Frame 0 (zero black flash).
+          // Persistent MSE clip wrapper + dual ping-pong <video> slots:
+          // - `mseClipEl > videoA` streams all 4K still-image fMP4s on ONE open MediaSource while
+          //   clipping out pillarbox/letterbox bars when needed (e.g. non-black stage backgrounds or non-16:9 boxes).
+          // - `videoB` handles cross-type transitions to real foreground video files (.mp4/.mov/.webm).
+          const mseClipEl = document.createElement("div");
+          mseClipEl.className = "stage-slide-mse-clip";
+          mseClipEl.style.cssText = "position:absolute;left:0%;top:0%;width:100%;height:100%;overflow:hidden;z-index:2;pointer-events:none;";
+
           const videoA = this._createStageVideoElement("", objFit);
           const videoB = this._createStageVideoElement("", objFit);
 
@@ -2176,7 +3847,8 @@
             img.style.display = "none";
           };
 
-          el.appendChild(videoA);
+          mseClipEl.appendChild(videoA);
+          el.appendChild(mseClipEl);
           el.appendChild(videoB);
           el.appendChild(freezeCanvas);
           el.appendChild(img);
@@ -2185,10 +3857,11 @@
             spec: w,
             el,
             innerEl: el,
+            mseClipEl,
             imgEl: img,
             videoEl: videoA,
             videoEls: [videoA, videoB],
-            mseChannel: this._createMseChannel(videoA),
+            mseChannel: this._createMseChannel(videoA, mseClipEl),
             freezeCanvasEl: freezeCanvas,
             activeVideoIdx: -1,
             standbyVideoIdx: -1,
@@ -2199,6 +3872,7 @@
             targetMediaId: "",
             lastMediaSrc: "",
             lastMediaId: "",
+            _mseGeomKey: "",
             _mediaGen: 0,
             _imgGen: 0
           });
@@ -2257,7 +3931,7 @@
       this._syncTimerLoopState();
     }
 
-    _applyState(stateMsg) {
+    _applyState(stateMsg, skipBgMedia) {
       this.state = stateMsg;
 
       // Index timers by ID for local 60fps rendering
@@ -2286,7 +3960,9 @@
         normBg === "#00000000" ||
         /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\)$/.test(normBg);
       this.canvasEl.style.backgroundColor = clearBg ? (isTransparentBg ? "transparent" : "#000000") : origBgColor;
-      this._applyBackgroundMedia(canvas.backgroundImage || "", clearBg);
+      if (!skipBgMedia) {
+        this._applyBackgroundMedia(canvas.backgroundImage || "", clearBg);
+      }
 
       for (const record of this.widgetDomMap.values()) {
         const kind = record.spec.kind;
@@ -2295,6 +3971,9 @@
         }
         switch (kind) {
           case "slideImage": {
+            if (record.activeMode === "mse" && record.mseChannel) {
+              this._commitSlideMseGeometry(record, record.mseChannel.activeContentRect);
+            }
             const mediaId = clearFg ? "" : (stateMsg.foregroundImage || "");
             this._applyForegroundMedia(record, mediaId);
             break;

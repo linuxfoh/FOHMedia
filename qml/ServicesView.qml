@@ -3659,9 +3659,14 @@ SplitView {
                         AppContext.displayEngine.jumpToSlide(currentIndex);
                     } else if (AppContext.showModel.activeIndex < AppContext.showModel.rowCount() - 1) {
                         if (AppContext.showModel.isSameShow(AppContext.showModel.activeIndex, AppContext.showModel.activeIndex + 1)) {
+                            AppContext.displayEngine.setPendingDeckInitialSlide(0);
                             AppContext.showModel.setActiveIndex(AppContext.showModel.activeIndex + 1);
                             slideGrid.currentIndex = 0;
-                            AppContext.displayEngine.jumpToSlide(0);
+                            AppContext.slideDeckModel.selectedSlideIndex = 0;
+                            if (AppContext.displayEngine.totalSlideCount > 0 &&
+                                AppContext.displayEngine.currentSlideNumber !== 1) {
+                                AppContext.displayEngine.jumpToSlide(0);
+                            }
                         }
                     }
                 }
@@ -3677,9 +3682,15 @@ SplitView {
                         AppContext.displayEngine.jumpToSlide(currentIndex);
                     } else if (AppContext.showModel.activeIndex > 0) {
                         if (AppContext.showModel.isSameShow(AppContext.showModel.activeIndex, AppContext.showModel.activeIndex - 1)) {
+                            AppContext.displayEngine.setPendingDeckInitialSlide(-1);
                             AppContext.showModel.setActiveIndex(AppContext.showModel.activeIndex - 1);
-                            slideGrid.currentIndex = AppContext.slideDeckModel.rowCount() - 1;
-                            AppContext.displayEngine.jumpToSlide(slideGrid.currentIndex);
+                            let lastIdx = Math.max(0, AppContext.slideDeckModel.rowCount() - 1);
+                            slideGrid.currentIndex = lastIdx;
+                            AppContext.slideDeckModel.selectedSlideIndex = lastIdx;
+                            if (AppContext.displayEngine.totalSlideCount > 0 &&
+                                AppContext.displayEngine.currentSlideNumber - 1 !== lastIdx) {
+                                AppContext.displayEngine.jumpToSlide(lastIdx);
+                            }
                         }
                     }
                 }

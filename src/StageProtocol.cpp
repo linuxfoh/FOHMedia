@@ -20,6 +20,7 @@
 #include <QMediaRecorder>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPainter>
 #include <QProcess>
 #include <QRunnable>
 #include <QSet>
@@ -351,10 +352,33 @@ QString buildCastCacheMp4Path(const QFileInfo& fi, int maxDim, const char* tag) 
 
 QString findFfmpegExecutable() {
     auto probeOnce = []() -> QString {
+        if (QCoreApplication::instance()) {
+            const QString appDir = QCoreApplication::applicationDirPath();
+#if defined(Q_OS_WIN)
+            const QStringList bundledCandidates = {appDir + QStringLiteral("/ffmpeg.exe")};
+#elif defined(Q_OS_MACOS)
+            const QStringList bundledCandidates = {
+                appDir + QStringLiteral("/ffmpeg"),
+                appDir + QStringLiteral("/../Resources/ffmpeg")
+            };
+#else
+            const QStringList bundledCandidates = {appDir + QStringLiteral("/ffmpeg")};
+#endif
+            for (const QString& cand : bundledCandidates) {
+                const QFileInfo fi(cand);
+                if (fi.exists() && fi.isExecutable()) {
+                    return fi.canonicalFilePath().isEmpty() ? fi.absoluteFilePath() : fi.canonicalFilePath();
+                }
+            }
+        }
         QString exe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
         if (!exe.isEmpty()) return exe;
 #if defined(Q_OS_MACOS)
-        static const char* kCandidates[] = {"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"};
+        static const char* kCandidates[] = {
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/opt/local/bin/ffmpeg"
+        };
 #elif defined(Q_OS_LINUX)
         static const char* kCandidates[] = {"/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/snap/bin/ffmpeg"};
 #else
@@ -651,11 +675,109 @@ QSize compute16x9CoverCropSize(const QSize& sz) {
     return sz;
 }
 
-/// Encode a still QImage into a W3C MSE fragmented BT.709 H.264 `.mp4` (`ftyp + moov + moof + mdat`,
-/// 18 frames @ 60fps = 0.30s, `-bf 0 -g 60`) so Chromecast / Google TV appends slides into a single
-/// persistent open `MediaSource` `<video>` stream on the 4K hardware underlay without creating/destroying
-/// `MediaCodec` decoders, switching planes, or hitting EOF.
-bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) {
+/// Normalize any opaque still image onto a fixed even-dimension `(maxW, maxH)` 16:9 canvas
+/// (e.g. `3840x2160` at 4K, `1920x1080` at 1080p, `1280x720` at 720p) while recording the exact
+/// even-aligned active content sub-rectangle `(cx, cy, cw, ch)` inside `(canvasW, canvasH)`.
+/// Keeping coded H.264 frame dimensions constant across every slide in a presentation prevents
+/// mid-stream `MediaCodec` resolution downsize -> upsize re-allocations (e.g. `3378x2160` -> `848x848`
+/// -> `3378x2160`), ensuring every transition appends pure `moof + mdat` with zero `kConfigChanged`.
+QImage prepareUniformCastStillCanvas(const QImage& srcImg,
+                                     const QSize& canvasSize,
+                                     bool cover16x9,
+                                     QRect* outContentRect) {
+    if (srcImg.isNull()) return {};
+
+    const int canvasW = std::clamp(canvasSize.width() & ~1, 128, 3840);
+    const int canvasH = std::clamp(canvasSize.height() & ~1, 128, 2160);
+
+    if (cover16x9) {
+        QImage cropped = srcImg;
+        const QSize visCrop = compute16x9CoverCropSize(cropped.size());
+        if (visCrop.isValid() && (visCrop.width() < cropped.width() || visCrop.height() < cropped.height())) {
+            const int cropX = (cropped.width() - visCrop.width()) / 2;
+            const int cropY = (cropped.height() - visCrop.height()) / 2;
+            cropped = cropped.copy(cropX, cropY, visCrop.width(), visCrop.height());
+        }
+        if (cropped.width() != canvasW || cropped.height() != canvasH) {
+            cropped = cropped.scaled(canvasW, canvasH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
+        if (cropped.format() != QImage::Format_RGBX8888 && cropped.format() != QImage::Format_RGBA8888) {
+            cropped = cropped.convertToFormat(QImage::Format_RGBX8888);
+        }
+        if (outContentRect) {
+            *outContentRect = QRect(0, 0, canvasW, canvasH);
+        }
+        return cropped;
+    }
+
+    const double scale = std::min(static_cast<double>(canvasW) / std::max(1, srcImg.width()),
+                                  static_cast<double>(canvasH) / std::max(1, srcImg.height()));
+    const int cw = std::clamp(qRound(srcImg.width() * scale) & ~1, 2, canvasW);
+    const int ch = std::clamp(qRound(srcImg.height() * scale) & ~1, 2, canvasH);
+    const int cx = ((canvasW - cw) / 2) & ~1;
+    const int cy = ((canvasH - ch) / 2) & ~1;
+
+    if (outContentRect) {
+        *outContentRect = QRect(cx, cy, cw, ch);
+    }
+
+    QImage scaled = (srcImg.width() == cw && srcImg.height() == ch)
+        ? srcImg
+        : srcImg.scaled(cw, ch, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+
+    if (cw == canvasW && ch == canvasH) {
+        if (scaled.format() != QImage::Format_RGBX8888 && scaled.format() != QImage::Format_RGBA8888) {
+            scaled = scaled.convertToFormat(QImage::Format_RGBX8888);
+        }
+        return scaled;
+    }
+
+    QImage canvas(canvasW, canvasH, QImage::Format_RGBX8888);
+    canvas.fill(Qt::black);
+    QPainter painter(&canvas);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.drawImage(cx, cy, scaled);
+    painter.end();
+    return canvas;
+}
+
+/// Append a 32-byte ISO/IEC 14496-12 top-level `free` box (`FOHRECT1`) after `mdat` carrying the
+/// active image sub-rectangle `(cx, cy, cw, ch)` inside `(frameW, frameH)`.
+/// Standard MP4 players ignore `free` boxes, `initBytes` (`ftyp + moov`) stays 100% identical across
+/// mixed-aspect slides, and `receiver.js` strips trailing boxes before `SourceBuffer.appendBuffer()`.
+void appendCastContentRectBox(const QString& mp4Path, const QSize& frameSize, const QRect& contentRect) {
+    QFile f(mp4Path);
+    if (!f.open(QIODevice::Append)) return;
+
+    const quint16 fw = static_cast<quint16>(std::clamp(frameSize.width(), 0, 65535));
+    const quint16 fh = static_cast<quint16>(std::clamp(frameSize.height(), 0, 65535));
+    const QRect eff = contentRect.isValid() ? contentRect : QRect(0, 0, fw, fh);
+    const quint16 cx = static_cast<quint16>(std::clamp(eff.x(), 0, 65535));
+    const quint16 cy = static_cast<quint16>(std::clamp(eff.y(), 0, 65535));
+    const quint16 cw = static_cast<quint16>(std::clamp(eff.width(), 0, 65535));
+    const quint16 ch = static_cast<quint16>(std::clamp(eff.height(), 0, 65535));
+
+    uint8_t box[32] = {
+        0x00, 0x00, 0x00, 0x20,                         // size = 32
+        'f',  'r',  'e',  'e',                          // ISO-BMFF Free Space Box
+        'F',  'O',  'H',  'R',  'E',  'C',  'T',  '1',  // FOHMedia content-rect v1 magic
+        static_cast<uint8_t>((fw >> 8) & 0xff), static_cast<uint8_t>(fw & 0xff),
+        static_cast<uint8_t>((fh >> 8) & 0xff), static_cast<uint8_t>(fh & 0xff),
+        static_cast<uint8_t>((cx >> 8) & 0xff), static_cast<uint8_t>(cx & 0xff),
+        static_cast<uint8_t>((cy >> 8) & 0xff), static_cast<uint8_t>(cy & 0xff),
+        static_cast<uint8_t>((cw >> 8) & 0xff), static_cast<uint8_t>(cw & 0xff),
+        static_cast<uint8_t>((ch >> 8) & 0xff), static_cast<uint8_t>(ch & 0xff),
+        0x00, 0x00, 0x00, 0x00
+    };
+    f.write(reinterpret_cast<const char*>(box), sizeof(box));
+    f.flush();
+}
+
+/// Encode a pre-sized uniform-canvas still QImage into a W3C MSE fragmented BT.709 H.264 `.mp4`
+/// (`ftyp + moov + moof + mdat` + 32-byte `FOHRECT1` `free` metadata box, 18 frames @ 60fps = 0.30s,
+/// `-bf 0 -g 60`) so Chromecast / Google TV appends every slide of any aspect ratio onto ONE persistent
+/// open `MediaSource` `<video>` stream on the 4K hardware underlay with bit-for-bit identical `ftyp + moov`.
+bool encodeStillImageToMp4(const QImage& srcImg, const QRect& contentRect, const QString& finalCachePath) {
     if (srcImg.isNull()) return false;
 
     // Hardware H.264 decoders on 4K Google TV / Chromecast support up to H.264 Level 5.1/5.2
@@ -677,6 +799,7 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
         prepared = prepared.scaled(evenW, evenH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
     const QSize targetEvenSize(evenW, evenH);
+    const QRect effectiveRect = contentRect.isValid() ? contentRect : QRect(0, 0, evenW, evenH);
     const QByteArray nv12Bytes = convertImageToBt709Nv12(prepared);
     if (nv12Bytes.isEmpty()) return false;
 
@@ -684,13 +807,18 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
                             QUuid::createUuid().toString(QUuid::Id128).left(12) +
                             QStringLiteral(".tmp.mp4");
 
+    auto finalizeStillMp4 = [&]() -> bool {
+        appendCastContentRectBox(tmpPath, targetEvenSize, effectiveRect);
+        return commitTempCacheFile(tmpPath, finalCachePath);
+    };
+
     // 1. Primary path when ffmpeg is available: encode an 18-frame (0.30s @ 60fps) zero-B-frame (`-bf 0 -g 60`)
     //    BT.709 fragmented MP4 (`ftyp + moov + moof + mdat`, `+skip_trailer`).
     //    - 18 frames (> H.264 MaxDpbFrames = 16 and Chromium kMaxVideoFrames = 4) guarantees immediate preroll
     //      and Frame-0 output on every Android TV hardware MediaCodec without calling MediaSource.endOfStream().
-    //    - Identical resolution images produce bit-for-bit identical `ftyp + moov` headers, allowing receiver.js
-    //      to append pure `moof + mdat` fragments onto ONE persistent 4K hardware-underlay `<video>` stream with
-    //      zero MediaCodec teardown/re-init, zero plane promotion/demotion, and zero flicker.
+    //    - Uniform `(maxW, maxH)` canvas + deterministic SPS/PPS produces bit-for-bit identical `ftyp + moov`
+    //      headers across mixed-aspect / mixed-size images, allowing receiver.js to append pure `moof + mdat`
+    //      fragments with zero `DemuxerStream::kConfigChanged` and zero `MediaCodec` reconfiguration.
     const QString ffmpegExe = findFfmpegExecutable();
     if (!ffmpegExe.isEmpty()) {
         const QString sizeArg = QStringLiteral("%1x%2").arg(evenW).arg(evenH);
@@ -743,7 +871,7 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
                      QStringLiteral("-g"), QStringLiteral("60"),
                      QStringLiteral("-qp"), QStringLiteral("18"),
                      QStringLiteral("-level:v"), QStringLiteral("5.1")})) {
-                return commitTempCacheFile(tmpPath, finalCachePath);
+                return finalizeStillMp4();
             }
         }
         if (hasLinuxNvidiaDevice()) {
@@ -754,26 +882,18 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
                      QStringLiteral("-bf"), QStringLiteral("0"),
                      QStringLiteral("-g"), QStringLiteral("60"),
                      QStringLiteral("-preset"), QStringLiteral("p4"),
-                     QStringLiteral("-cq"), QStringLiteral("18"),
+                     QStringLiteral("-rc"), QStringLiteral("constqp"),
+                     QStringLiteral("-qp"), QStringLiteral("18"),
                      QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
                      QStringLiteral("-level:v"), QStringLiteral("5.1")})) {
-                return commitTempCacheFile(tmpPath, finalCachePath);
+                return finalizeStillMp4();
             }
         }
-#elif defined(Q_OS_MACOS)
-        if (runFfmpegStill(
-                {},
-                {QStringLiteral("-vf"), padFilter,
-                 QStringLiteral("-c:v"), QStringLiteral("h264_videotoolbox"),
-                 QStringLiteral("-allow_sw"), QStringLiteral("1"),
-                 QStringLiteral("-bf"), QStringLiteral("0"),
-                 QStringLiteral("-g"), QStringLiteral("60"),
-                 QStringLiteral("-q:v"), QStringLiteral("75"),
-                 QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
-                 QStringLiteral("-level:v"), QStringLiteral("5.1")})) {
-            return commitTempCacheFile(tmpPath, finalCachePath);
-        }
 #endif
+        // Deterministic software `libx264` (`pic_init_qp_minus26 = 0`, `max_num_reorder_frames = 0`,
+        // `pic_order_cnt_type = 2`) runs in ~85 ms for 1 frame + 17 `P_SKIP` clones on Apple Silicon / x86_64
+        // and guarantees bit-for-bit identical `ftyp + moov` across all slides (unlike `h264_videotoolbox`,
+        // which varies PPS QP/level per image and omits VUI bitstream reorder restrictions).
         if (runFfmpegStill(
                 {},
                 {QStringLiteral("-vf"), padFilter,
@@ -784,13 +904,29 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
                  QStringLiteral("-crf"), QStringLiteral("18"),
                  QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
                  QStringLiteral("-level:v"), QStringLiteral("5.1")})) {
-            return commitTempCacheFile(tmpPath, finalCachePath);
+            return finalizeStillMp4();
         }
+#if defined(Q_OS_MACOS)
+        // Secondary macOS fallback only if a custom `ffmpeg` binary was compiled without `libx264`
+        if (runFfmpegStill(
+                {},
+                {QStringLiteral("-vf"), padFilter,
+                 QStringLiteral("-c:v"), QStringLiteral("h264_videotoolbox"),
+                 QStringLiteral("-realtime"), QStringLiteral("1"),
+                 QStringLiteral("-allow_sw"), QStringLiteral("1"),
+                 QStringLiteral("-bf"), QStringLiteral("0"),
+                 QStringLiteral("-g"), QStringLiteral("60"),
+                 QStringLiteral("-q:v"), QStringLiteral("75"),
+                 QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                 QStringLiteral("-level:v"), QStringLiteral("5.1")})) {
+            return finalizeStillMp4();
+        }
+#endif
         QFile::remove(tmpPath);
     }
 
     // 2. Fallback when standalone host does not have ffmpeg CLI installed: in-process Qt6 Multimedia
-    //    hardware encode using 4:2:0 Format_NV12.
+    //    hardware encode using 4:2:0 Format_NV12 (`receiver.js` remuxes standard MP4 -> MSE fMP4 in RAM).
     {
         QEventLoop loop;
         QMediaCaptureSession session;
@@ -806,13 +942,11 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
         recorder.setMediaFormat(mediaFmt);
         recorder.setQuality(QMediaRecorder::VeryHighQuality);
         recorder.setVideoResolution(targetEvenSize);
-        recorder.setVideoFrameRate(15.0);
+        recorder.setVideoFrameRate(30.0);
         recorder.setOutputLocation(QUrl::fromLocalFile(tmpPath));
 
-        constexpr int kBurstFrames = 12;
-        constexpr int kTotalFrames = 36;
-        constexpr qint64 kBurstDurUs = 33333;
-        constexpr qint64 kHoldDurUs = 150LL * 1000000LL; // 24 * 150s = 3600s (1 hour hold)
+        constexpr int kTotalFrames = 18;
+        constexpr qint64 kFrameDurUs = 33333;
         int framesSent = 0;
         bool stopping = false;
         bool failed = false;
@@ -821,17 +955,9 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
             if (stopping || failed) return;
             if (recorder.recorderState() != QMediaRecorder::RecordingState) return;
             while (framesSent < kTotalFrames) {
-                qint64 startUs = 0;
-                qint64 durUs = kBurstDurUs;
-                if (framesSent < kBurstFrames) {
-                    startUs = static_cast<qint64>(framesSent) * kBurstDurUs;
-                } else {
-                    startUs = static_cast<qint64>(kBurstFrames) * kBurstDurUs +
-                              static_cast<qint64>(framesSent - kBurstFrames) * kHoldDurUs;
-                    durUs = kHoldDurUs;
-                }
+                const qint64 startUs = static_cast<qint64>(framesSent) * kFrameDurUs;
                 QVideoFrame frame = buildVideoFrameFromNv12(
-                    targetEvenSize, nv12Bytes, 0.0, startUs, startUs + durUs);
+                    targetEvenSize, nv12Bytes, 0.0, startUs, startUs + kFrameDurUs);
                 if (!videoInput.sendVideoFrame(frame)) {
                     break;
                 }
@@ -877,7 +1003,7 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QString& finalCachePath) 
 
     if (QFileInfo::exists(tmpPath) && QFileInfo(tmpPath).size() > 256 &&
         isMp4WithinCastHardwareLevel(tmpPath, 51)) {
-        return commitTempCacheFile(tmpPath, finalCachePath);
+        return finalizeStillMp4();
     }
     QFile::remove(tmpPath);
     return false;
@@ -1279,7 +1405,7 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
     // immediately without even decoding the source image on repeat presentations!
     const bool formatNeverHasAlpha =
         (srcFormat == "jpeg" || srcFormat == "jpg" || srcFormat == "bmp");
-    const char* stillCacheTag = cover16x9 ? "cast_img_mp4_v6_bg" : "cast_img_mp4_v6_fg";
+    const char* stillCacheTag = cover16x9 ? "cast_img_mp4_v7_bg" : "cast_img_mp4_v7_fg";
     const QString stillCacheMp4 = buildCastCacheMp4Path(fi, maxW, stillCacheTag);
 
     if (formatNeverHasAlpha && QFileInfo::exists(stillCacheMp4) && QFileInfo(stillCacheMp4).size() > 256) {
@@ -1337,23 +1463,15 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
         return saved ? chunkEncodedBytes(mediaId, QStringLiteral("image/png"), pngBytes) : QList<QByteArray>{};
     }
 
-    if (cover16x9) {
-        const QSize visCrop = compute16x9CoverCropSize(img.size());
-        if (visCrop.width() < img.width() || visCrop.height() < img.height()) {
-            const int cropX = (img.width() - visCrop.width()) / 2;
-            const int cropY = (img.height() - visCrop.height()) / 2;
-            img = img.copy(cropX, cropY, visCrop.width(), visCrop.height());
-        }
-    }
-    if (img.width() > maxW || img.height() > maxH) {
-        img = img.scaled(maxW, maxH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
-
-    // Opaque still image -> Option B disk-cached H.264 MP4 for native 4K hardware <video> plane
+    // Opaque still image -> Option B disk-cached uniform-canvas H.264 fMP4 for native 4K hardware <video> plane
     if (!QFileInfo::exists(stillCacheMp4) || QFileInfo(stillCacheMp4).size() <= 256) {
-        ensureCachedMp4BuiltOnce(stillCacheMp4, [&]() {
-            encodeStillImageToMp4(img, stillCacheMp4);
-        });
+        QRect contentRect;
+        const QImage uniformCanvas = prepareUniformCastStillCanvas(img, maxEnv, cover16x9, &contentRect);
+        if (!uniformCanvas.isNull()) {
+            ensureCachedMp4BuiltOnce(stillCacheMp4, [&]() {
+                encodeStillImageToMp4(uniformCanvas, contentRect, stillCacheMp4);
+            });
+        }
     }
     if (QFileInfo::exists(stillCacheMp4) && QFileInfo(stillCacheMp4).size() > 256) {
         QFile cachedFile(stillCacheMp4);
@@ -1430,7 +1548,7 @@ void warmCastMediaDiskCacheSync(const QString& fullPath, int maxDim, bool cover1
     const QByteArray srcFormat = reader.format().toLower();
     const bool formatNeverHasAlpha =
         (srcFormat == "jpeg" || srcFormat == "jpg" || srcFormat == "bmp");
-    const char* stillCacheTag = cover16x9 ? "cast_img_mp4_v6_bg" : "cast_img_mp4_v6_fg";
+    const char* stillCacheTag = cover16x9 ? "cast_img_mp4_v7_bg" : "cast_img_mp4_v7_fg";
     const QString stillCacheMp4 = buildCastCacheMp4Path(fi, maxW, stillCacheTag);
     if (QFileInfo::exists(stillCacheMp4) && QFileInfo(stillCacheMp4).size() > 256) {
         return;
@@ -1461,19 +1579,11 @@ void warmCastMediaDiskCacheSync(const QString& fullPath, int maxDim, bool cover1
         return; // Translucent PNG streams as image/png without MP4 encode
     }
 
-    if (cover16x9) {
-        const QSize visCrop = compute16x9CoverCropSize(img.size());
-        if (visCrop.width() < img.width() || visCrop.height() < img.height()) {
-            const int cropX = (img.width() - visCrop.width()) / 2;
-            const int cropY = (img.height() - visCrop.height()) / 2;
-            img = img.copy(cropX, cropY, visCrop.width(), visCrop.height());
-        }
-    }
-    if (img.width() > maxW || img.height() > maxH) {
-        img = img.scaled(maxW, maxH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
+    QRect contentRect;
+    const QImage uniformCanvas = prepareUniformCastStillCanvas(img, maxEnv, cover16x9, &contentRect);
+    if (uniformCanvas.isNull()) return;
     ensureCachedMp4BuiltOnce(stillCacheMp4, [&]() {
-        encodeStillImageToMp4(img, stillCacheMp4);
+        encodeStillImageToMp4(uniformCanvas, contentRect, stillCacheMp4);
     });
 }
 } // namespace
@@ -1513,7 +1623,7 @@ void prewarmCastMediaCacheAsync(const QString& filePathOrMediaId, int maxDim, bo
         }
         targetCachePath = buildCastCacheMp4Path(fi, maxW, "cast_vid_v2");
     } else {
-        targetCachePath = buildCastCacheMp4Path(fi, maxW, cover16x9 ? "cast_img_mp4_v6_bg" : "cast_img_mp4_v6_fg");
+        targetCachePath = buildCastCacheMp4Path(fi, maxW, cover16x9 ? "cast_img_mp4_v7_bg" : "cast_img_mp4_v7_fg");
     }
     if (QFileInfo::exists(targetCachePath) && QFileInfo(targetCachePath).size() > 256) {
         return;
