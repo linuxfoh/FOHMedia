@@ -17,6 +17,7 @@ SlideLayout::SlideLayout()
     , width(1920)
     , height(1080)
     , backgroundColor(Qt::black)
+    , allowDeckBackground(true)
     , hasMainText(true)
     , textBounds(100, 100, 1720, 880)
     , fontFamily("Arial")
@@ -187,6 +188,7 @@ QJsonObject SlideLayout::toJson() const {
     json["height"] = height;
     json["backgroundColor"] = backgroundColor.name(QColor::HexArgb);
     json["backgroundImage"] = backgroundImage;
+    json["allowDeckBackground"] = allowDeckBackground;
     
     json["hasMainText"] = hasMainText;
     json["mainTextZOrder"] = mainTextZOrder;
@@ -280,6 +282,12 @@ SlideLayout SlideLayout::fromJson(const QJsonObject& json) {
     layout.height = json["height"].toInt(1080);
     layout.backgroundColor = QColor(json["backgroundColor"].toString("#000000"));
     layout.backgroundImage = json["backgroundImage"].toString("");
+    if (json.contains("allowDeckBackground")) {
+        layout.allowDeckBackground = json["allowDeckBackground"].toBool(true);
+    } else {
+        layout.allowDeckBackground =
+            (layout.name.compare(QLatin1String("StageDefault"), Qt::CaseInsensitive) != 0);
+    }
 
     layout.hasMainText = json["hasMainText"].toBool(true);
     layout.mainTextZOrder = json["mainTextZOrder"].toInt(1);

@@ -25,11 +25,19 @@ class QRhiRenderPassDescriptor;
  * - Linux:   PipeWireFrameSink (pw_stream with SPA_FORMAT_VIDEO_BGRA/RGBA via DMA-BUF / MemFd)
  * - macOS:   SyphonFrameSink   (IOSurface-backed Metal texture via Syphon protocol)
  * - Windows: SpoutFrameSink    (D3D11 shared texture via DXGI handle & Spout2 shared memory)
- * - Future:  DeckLinkFrameSink (Blackmagic SDI Fill + Key bmdFormat8BitARGB)
+ * - Future:  DeckLinkFrameSink (Blackmagic SDI Fill + Key bmdFormat8BitBGRA / bmdFormat8BitARGB)
  */
 class IVirtualFrameSink {
 public:
+    enum class PreferredPixelFormat {
+        RGBA8,
+        BGRA8
+    };
+
     virtual ~IVirtualFrameSink() = default;
+
+    /// Preferred GPU render-target texture format (e.g. BGRA8 for Blackmagic DeckLink bmdFormat8BitBGRA).
+    virtual PreferredPixelFormat preferredPixelFormat() const { return PreferredPixelFormat::RGBA8; }
 
     /// Initialize the platform virtual stream/device with the given logical screen name and resolution.
     virtual bool initialize(const QString& screenName, int width, int height) = 0;
@@ -71,6 +79,13 @@ public:
                                   int width,
                                   int height,
                                   bool isStage,
+                                  QObject* parent = nullptr);
+    explicit VirtualDisplayOutput(QQmlEngine* qmlEngine,
+                                  const QString& screenName,
+                                  int width,
+                                  int height,
+                                  bool isStage,
+                                  std::unique_ptr<IVirtualFrameSink> customSink,
                                   QObject* parent = nullptr);
     ~VirtualDisplayOutput() override;
 
@@ -125,7 +140,12 @@ private:
 
     QTimer* m_frameTimer = nullptr;
     std::unique_ptr<IVirtualFrameSink> m_sink;
+    bool m_hasInjectedSink = false;
+
+    struct ReadbackBufferPool;
+    std::shared_ptr<ReadbackBufferPool> m_readbackPool;
 
     uint64_t m_renderedFrameCount = 0;
+    bool m_cpuReadbackStale = true;
     QImage m_lastFrame;
 };

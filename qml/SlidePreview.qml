@@ -208,7 +208,8 @@ Rectangle {
                 if (root.width <= 0 || root.height <= 0) return "";
                 
                 var rawPath = "";
-                if (root.globalBackgroundMedia !== "") {
+                var allowDeckBg = !(layoutProps && layoutProps.allowDeckBackground === false);
+                if (allowDeckBg && root.globalBackgroundMedia !== "") {
                     rawPath = root.globalBackgroundMedia;
                 } else if (layoutProps && layoutProps.backgroundUrl) {
                     rawPath = layoutProps.backgroundUrl;

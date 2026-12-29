@@ -181,7 +181,7 @@ void MediaViewModel::importFiles(const QList<QUrl>& urls) {
                 if (QFile::copy(srcInfo.absoluteFilePath(), destPath)) {
                     changed = true;
                     if (StageProtocol::isVideoFilePath(destPath)) {
-                        StageProtocol::prewarmCastMediaCacheAsync(destPath, 3840, false);
+                        StageProtocol::prewarmCastMediaCacheAsync(destPath, StageProtocol::castPrewarmMaxDim(), false);
                     }
                 }
             }

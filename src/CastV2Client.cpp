@@ -480,7 +480,9 @@ void CastV2Client::handleStageMessage(const QJsonObject& obj) {
 
             const bool wasReady = (m_state == State::Ready);
             setState(State::Ready);
-            emit stateChanged(m_state, stateLabel(), m_lastRttMs, m_lastError);
+            if (wasReady) {
+                emit stateChanged(m_state, stateLabel(), m_lastRttMs, m_lastError);
+            }
             m_periodicResyncTimer->start();
             m_keepaliveTimer->start();
             if (!wasReady) {

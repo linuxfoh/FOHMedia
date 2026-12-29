@@ -252,6 +252,7 @@ private:
     void resetUnlockedScreenClears();
     void resetAllScreenControls();
     bool hasAssociatedLayouts() const;
+    bool shouldSuppressDeckBackground(const QString& screenName, const QString& layoutName) const;
     QString resolveLayoutForScreen(const QString& screenName, const SlideData& slide) const;
     QJsonObject buildChromecastStateJsonForScreen(const QString& screenName, const QJsonObject& baseState) const;
     static QString normalizeScreenKey(const QString& screenName);
@@ -293,6 +294,7 @@ private:
     uint64_t m_runGeneration = 0;
     QTimer* m_audienceTimer = nullptr;
     QTimer* m_cursorWatchTimer = nullptr;
+    QTimer* m_chromecastPrefetchTimer = nullptr;
 
     QList<ScreenViewInfo> m_screenViews;
     QHash<QString, QString> m_activeWebScreens; // screenName -> current layoutName

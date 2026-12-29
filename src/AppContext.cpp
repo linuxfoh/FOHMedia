@@ -321,7 +321,7 @@ QUrl AppContext::getImageProviderUrl(const QString& path, bool expandToFill) con
     }
     
     QString lower = localUrl.toString().toLower();
-    if (lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm")) {
+    if (lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".mov") || lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm")) {
         return localUrl; // It's a video, don't use image provider
     }
     

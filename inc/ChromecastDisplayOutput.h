@@ -81,6 +81,9 @@ private:
         bool isSlideImage = false;
         QString mediaId;
         QByteArray payload;
+        std::shared_ptr<const StageProtocol::PreparedCastMedia> streamSource;
+        std::shared_ptr<QFile> openFile;
+        int nextChunkIndex = 0;
     };
 
     struct ClientEntry {
@@ -100,6 +103,8 @@ private:
     void enqueueMissingFonts(ClientEntry& entry);
     void ensureMediaEnqueued(const QString& mediaId, bool isSlideImage, CastV2Client* onlyClient = nullptr, bool isPrefetch = false);
     void enqueueMediaChunksForClient(ClientEntry& entry, const QString& mediaId, const QList<QByteArray>& chunks, bool isSlideImage, bool isPrefetch = false);
+    void enqueueStreamingMediaForClient(ClientEntry& entry, const QString& mediaId, const std::shared_ptr<const StageProtocol::PreparedCastMedia>& streamSrc, bool isSlideImage, bool isPrefetch = false);
+    void trimClientUploadedLru(ClientEntry& entry);
     void pumpNextPrefetch();
     void drainNextFontChunk();
 

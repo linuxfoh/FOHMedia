@@ -293,6 +293,7 @@ void LayoutEditorViewModel::createNewLayout(const QString& name,
         newLayout.hasNextText = false;
         newLayout.hasSlideImage = false;
     } else if (tmpl == QLatin1String("confidence")) {
+        newLayout.allowDeckBackground = false;
         newLayout.hasMainText = true;
         newLayout.textBounds = QRect(0, 0, w, h / 2);
         newLayout.mainTextZOrder = 1;
@@ -552,6 +553,7 @@ int LayoutEditorViewModel::canvasWidth() const { return m_activeLayout.width; }
 int LayoutEditorViewModel::canvasHeight() const { return m_activeLayout.height; }
 QColor LayoutEditorViewModel::backgroundColor() const { return m_activeLayout.backgroundColor; }
 QString LayoutEditorViewModel::backgroundImage() const { return m_activeLayout.backgroundImage; }
+bool LayoutEditorViewModel::allowDeckBackground() const { return m_activeLayout.allowDeckBackground; }
 QString LayoutEditorViewModel::mediaDir() const { return Library::mediaDir(); }
 
 bool LayoutEditorViewModel::hasMainText() const { return m_activeLayout.hasMainText; }
@@ -662,8 +664,17 @@ void LayoutEditorViewModel::setBackgroundImage(const QString& image) {
         pushUndoState();
         m_activeLayout.backgroundImage = image;
         if (!image.isEmpty()) {
-            StageProtocol::prewarmCastMediaCacheAsync(image, 3840, true);
+            StageProtocol::prewarmCastMediaCacheAsync(image, StageProtocol::castPrewarmMaxDim(), true);
         }
+        scheduleSave();
+        emit activeLayoutChanged();
+    }
+}
+void LayoutEditorViewModel::setAllowDeckBackground(bool allow) {
+    if (!hasActiveLayout()) return;
+    if (m_activeLayout.allowDeckBackground != allow) {
+        pushUndoState();
+        m_activeLayout.allowDeckBackground = allow;
         scheduleSave();
         emit activeLayoutChanged();
     }

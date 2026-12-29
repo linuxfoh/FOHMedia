@@ -127,6 +127,7 @@ void ensureDirectories() {
             l.name = "StageDefault";
             l.fontColor = QColor("#FFFF00"); // high contrast yellow
             l.backgroundColor = QColor("#000000"); // black background
+            l.allowDeckBackground = false;
             l.textBounds = QRect(100, 100, 1720, 440); // Top half
             ShowSerializer::saveLayoutToFile(l, defaultStage);
             invalidateLayoutCache(QStringLiteral("StageDefault.fohl"));
@@ -349,6 +350,7 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
     map["nextShadowOffsetX"] = layout.nextShadowOffsetX;
     map["nextShadowOffsetY"] = layout.nextShadowOffsetY;
     map["backgroundImage"] = layout.backgroundImage;
+    map["allowDeckBackground"] = layout.allowDeckBackground;
 
     map["hasSlideImage"] = layout.hasSlideImage;
     map["slideImageBoundsX"] = layout.slideImageBounds.x();

@@ -30,6 +30,12 @@ Item {
         root.height > 0 &&
         root.shadowColor.a > 0.001
 
+    // When projected blur sigma in physical display pixels is sub-pixel (< 0.85 px, e.g. 220 px slide
+    // thumbnail cards in ServicesView), skip the 3-FBO separable shader chain and draw a zero-FBO
+    // batched distance-field vector shadow instead.
+    readonly property bool useSubpixelHardFallback:
+        (root.shadowBlur * 0.5 * Math.max(0.05, root.displayScale)) < 0.85
+
     // Quantize displayScale into discrete buckets so window resizing / canvas zooming
     // never thrashes GPU FBO allocations on intermediate frames.
     function quantizeDisplayScale(s) {
@@ -76,10 +82,10 @@ Item {
         };
     }
 
-    // Fast path when blur == 0: zero FBO allocations, batched distance-field vector shadow
+    // Fast path when blur == 0 or sub-pixel thumbnail scale: zero FBO allocations, batched distance-field vector shadow
     Loader {
         id: hardShadowLoader
-        active: root.effectiveActive && root.shadowBlur <= 0
+        active: root.effectiveActive && (root.shadowBlur <= 0 || root.useSubpixelHardFallback)
         sourceComponent: Text {
             x: root.shadowOffsetX
             y: root.shadowOffsetY
@@ -110,7 +116,7 @@ Item {
     // only a 1-sample hardware textured quad blit per frame with zero per-frame shader execution.
     Loader {
         id: blurShadowLoader
-        active: root.effectiveActive && root.shadowBlur > 0
+        active: root.effectiveActive && root.shadowBlur > 0 && !root.useSubpixelHardFallback
         sourceComponent: Item {
             id: blurContainer
 

@@ -914,7 +914,7 @@ QString LyricsEditorViewModel::importMediaFileForDeck(const QString& filePathOrU
     if (!canonicalMedia.isEmpty() && !canonicalSrc.isEmpty() &&
         canonicalSrc.startsWith(canonicalMedia + QLatin1Char('/'))) {
         const QString relExisting = QDir(canonicalMedia).relativeFilePath(canonicalSrc);
-        StageProtocol::prewarmCastMediaCacheAsync(relExisting, 3840, false);
+        StageProtocol::prewarmCastMediaCacheAsync(relExisting, StageProtocol::castPrewarmMaxDim(), false);
         return relExisting;
     }
 
@@ -930,7 +930,7 @@ QString LyricsEditorViewModel::importMediaFileForDeck(const QString& filePathOrU
     const QString destPath = Library::uniqueDestPath(destDir.absolutePath(), srcInfo.fileName());
     if (QFile::copy(srcInfo.absoluteFilePath(), destPath)) {
         const QString relImported = mediaDir.relativeFilePath(destPath);
-        StageProtocol::prewarmCastMediaCacheAsync(relImported, 3840, false);
+        StageProtocol::prewarmCastMediaCacheAsync(relImported, StageProtocol::castPrewarmMaxDim(), false);
         return relImported;
     }
     return {};

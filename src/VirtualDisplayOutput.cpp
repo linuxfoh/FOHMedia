@@ -7,8 +7,42 @@
 #include <QQuickRenderTarget>
 #include <QQuickItem>
 #include <QCoreApplication>
+#include <QMutex>
+#include <QMutexLocker>
 #include <rhi/qrhi.h>
 #include <iostream>
+#include <vector>
+
+struct VirtualDisplayOutput::ReadbackBufferPool {
+    struct Holder {
+        QByteArray bytes;
+        std::shared_ptr<ReadbackBufferPool> pool;
+    };
+
+    QMutex mutex;
+    std::vector<QByteArray> freeBuffers;
+
+    QByteArray acquire(qsizetype expectedBytes) {
+        QMutexLocker locker(&mutex);
+        if (!freeBuffers.empty()) {
+            QByteArray buf = std::move(freeBuffers.back());
+            freeBuffers.pop_back();
+            return buf;
+        }
+        QByteArray fresh;
+        if (expectedBytes > 0) {
+            fresh.reserve(expectedBytes);
+        }
+        return fresh;
+    }
+
+    void recycle(QByteArray&& buf) {
+        QMutexLocker locker(&mutex);
+        if (freeBuffers.size() < 4 && buf.capacity() > 0) {
+            freeBuffers.push_back(std::move(buf));
+        }
+    }
+};
 
 VirtualDisplayOutput::VirtualDisplayOutput(QQmlEngine* qmlEngine,
                                            const QString& screenName,
@@ -16,12 +50,26 @@ VirtualDisplayOutput::VirtualDisplayOutput(QQmlEngine* qmlEngine,
                                            int height,
                                            bool isStage,
                                            QObject* parent)
+    : VirtualDisplayOutput(qmlEngine, screenName, width, height, isStage, nullptr, parent)
+{
+}
+
+VirtualDisplayOutput::VirtualDisplayOutput(QQmlEngine* qmlEngine,
+                                           const QString& screenName,
+                                           int width,
+                                           int height,
+                                           bool isStage,
+                                           std::unique_ptr<IVirtualFrameSink> customSink,
+                                           QObject* parent)
     : QObject(parent)
     , m_qmlEngine(qmlEngine)
     , m_screenName(screenName)
     , m_width(width > 0 ? width : 1920)
     , m_height(height > 0 ? height : 1080)
     , m_isStage(isStage)
+    , m_sink(std::move(customSink))
+    , m_hasInjectedSink(m_sink != nullptr)
+    , m_readbackPool(std::make_shared<ReadbackBufferPool>())
 {
     m_frameTimer = new QTimer(this);
     m_frameTimer->setTimerType(Qt::PreciseTimer);
@@ -59,6 +107,11 @@ bool VirtualDisplayOutput::start() {
         return false;
     }
 
+    if (!m_sink) {
+        m_sink = createPlatformSink();
+        m_hasInjectedSink = false;
+    }
+
     if (!initRhiResources()) {
         std::cerr << "VirtualDisplayOutput: Failed to initialize RHI render target for "
                   << m_screenName.toStdString() << std::endl;
@@ -89,15 +142,23 @@ bool VirtualDisplayOutput::start() {
     m_rootItem->setWidth(m_width);
     m_rootItem->setHeight(m_height);
     m_rootItem->setProperty("isStage", m_isStage);
+    m_rootItem->setProperty("transparentWhenBlank", true);
 
-    m_sink = createPlatformSink();
     if (m_sink) {
         QPointer<VirtualDisplayOutput> guard(this);
         m_sink->setConsumerStateCallback([guard](bool connected) {
-            if (!connected || !guard) return;
-            QMetaObject::invokeMethod(guard, [guard]() {
-                if (guard && guard->m_running) {
-                    guard->renderNextFrame(true);
+            if (!guard) return;
+            QMetaObject::invokeMethod(guard, [guard, connected]() {
+                if (!guard || !guard->m_running) return;
+                if (!connected) {
+                    if (guard->m_frameTimer) {
+                        guard->m_frameTimer->stop();
+                    }
+                    return;
+                }
+                guard->renderNextFrame(true);
+                if (guard->m_sceneDirty && guard->m_frameTimer && !guard->m_frameTimer->isActive()) {
+                    guard->m_frameTimer->start();
                 }
             }, Qt::QueuedConnection);
         });
@@ -107,7 +168,8 @@ bool VirtualDisplayOutput::start() {
     m_running = true;
     m_sceneDirty = true;
     renderNextFrame(true);
-    if (m_sceneDirty && m_frameTimer && !m_frameTimer->isActive()) {
+    const bool consumerActive = (!m_sink || m_sink->hasActiveConsumer());
+    if (m_sceneDirty && consumerActive && m_frameTimer && !m_frameTimer->isActive()) {
         m_frameTimer->start();
     }
     return true;
@@ -121,7 +183,9 @@ void VirtualDisplayOutput::stop() {
 
     if (m_sink) {
         m_sink->shutdown();
-        m_sink.reset();
+        if (!m_hasInjectedSink) {
+            m_sink.reset();
+        }
     }
 
     if (m_rootItem) {
@@ -150,7 +214,12 @@ bool VirtualDisplayOutput::initRhiResources() {
     if (!m_rhi) return false;
 
     const QSize pixelSize(m_width, m_height);
-    m_colorTexture.reset(m_rhi->newTexture(QRhiTexture::RGBA8,
+    QRhiTexture::Format texFormat = QRhiTexture::RGBA8;
+    if (m_sink && m_sink->preferredPixelFormat() == IVirtualFrameSink::PreferredPixelFormat::BGRA8 &&
+        m_rhi->isTextureFormatSupported(QRhiTexture::BGRA8)) {
+        texFormat = QRhiTexture::BGRA8;
+    }
+    m_colorTexture.reset(m_rhi->newTexture(texFormat,
                                            pixelSize,
                                            1,
                                            QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
@@ -192,22 +261,30 @@ void VirtualDisplayOutput::releaseRhiResources() {
 
 void VirtualDisplayOutput::onSceneChanged() {
     m_sceneDirty = true;
-    if (m_running && m_frameTimer && !m_frameTimer->isActive()) {
+    const bool consumerActive = (!m_sink || m_sink->hasActiveConsumer() || m_renderedFrameCount == 0);
+    if (m_running && consumerActive && m_frameTimer && !m_frameTimer->isActive()) {
         m_frameTimer->start();
     }
 }
 
 void VirtualDisplayOutput::onRenderRequested() {
     m_sceneDirty = true;
-    if (m_running && m_frameTimer && !m_frameTimer->isActive()) {
+    const bool consumerActive = (!m_sink || m_sink->hasActiveConsumer() || m_renderedFrameCount == 0);
+    if (m_running && consumerActive && m_frameTimer && !m_frameTimer->isActive()) {
         m_frameTimer->start();
     }
 }
 
 void VirtualDisplayOutput::onFrameTick() {
     if (!m_running) return;
+    if (m_sink && !m_sink->hasActiveConsumer() && m_renderedFrameCount > 0) {
+        // Keep m_sceneDirty = true so consumerStateCallback(true) renders immediately on connect
+        m_sceneDirty = true;
+        return;
+    }
     renderNextFrame(false);
-    if (m_running && m_sceneDirty && m_frameTimer && !m_frameTimer->isActive()) {
+    const bool consumerActive = (!m_sink || m_sink->hasActiveConsumer());
+    if (m_running && m_sceneDirty && consumerActive && m_frameTimer && !m_frameTimer->isActive()) {
         m_frameTimer->start();
     }
 }
@@ -220,7 +297,8 @@ void VirtualDisplayOutput::renderNextFrame(bool forceRender) {
         if (static_cast<int>(m_rootItem->height()) != m_height) m_rootItem->setHeight(m_height);
     }
 
-    if (forceRender || m_sceneDirty || m_renderedFrameCount == 0) {
+    if (forceRender || m_sceneDirty || m_renderedFrameCount == 0 ||
+        (m_cpuReadbackStale && (!m_sink || m_sink->hasActiveConsumer()))) {
         m_sceneDirty = false;
 
         m_renderControl->polishItems();
@@ -229,8 +307,8 @@ void VirtualDisplayOutput::renderNextFrame(bool forceRender) {
         m_renderControl->render();
 
         const bool consumerActive = (!m_sink || m_sink->hasActiveConsumer());
-        bool needCpuReadback = (!m_sink || m_sink->requiresCpuReadback()) &&
-                               (consumerActive || m_renderedFrameCount == 0);
+        const bool sinkUsesCpuImage = (!m_sink || m_sink->requiresCpuReadback());
+        bool needCpuReadback = sinkUsesCpuImage && (consumerActive || m_renderedFrameCount == 0);
 #if defined(Q_OS_WIN)
         if (m_rhi->backend() != QRhi::D3D11) {
             needCpuReadback = (consumerActive || m_renderedFrameCount == 0);
@@ -242,6 +320,9 @@ void VirtualDisplayOutput::renderNextFrame(bool forceRender) {
 #endif
         QRhiReadbackResult readback;
         if (needCpuReadback) {
+            if (m_readbackPool) {
+                readback.data = m_readbackPool->acquire(static_cast<qsizetype>(m_width) * m_height * 4);
+            }
             QRhiResourceUpdateBatch* batch = m_rhi->nextResourceUpdateBatch();
             batch->readBackTexture(QRhiReadbackDescription(m_colorTexture.get()), &readback);
             m_renderControl->commandBuffer()->resourceUpdate(batch);
@@ -249,25 +330,42 @@ void VirtualDisplayOutput::renderNextFrame(bool forceRender) {
 
         m_renderControl->endFrame();
 
+        bool updatedCpuFrame = false;
         if (needCpuReadback && !readback.data.isEmpty() &&
             readback.pixelSize.width() == m_width && readback.pixelSize.height() == m_height) {
-            // Wrap the QByteArray directly (implicitly shared, zero-copy) instead of copying/flipping 8.3 MB on CPU
-            QByteArray pixelBytes = readback.data;
-            uchar* rawPtr = reinterpret_cast<uchar*>(const_cast<char*>(pixelBytes.constData()));
-            auto* holder = new QByteArray(std::move(pixelBytes));
+            // Wrap the pooled QByteArray directly (zero-copy) and recycle its backing allocation
+            // back to m_readbackPool once the last QImage reference across all threads drops.
+            auto* holder = new ReadbackBufferPool::Holder{std::move(readback.data), m_readbackPool};
+            uchar* rawPtr = reinterpret_cast<uchar*>(const_cast<char*>(holder->bytes.constData()));
+            const QImage::Format imgFormat =
+                (m_colorTexture->format() == QRhiTexture::BGRA8)
+                    ? QImage::Format_ARGB32_Premultiplied
+                    : QImage::Format_RGBA8888_Premultiplied;
             m_lastFrame = QImage(
                 rawPtr,
                 m_width,
                 m_height,
                 m_width * 4,
-                QImage::Format_RGBA8888_Premultiplied,
-                [](void* info) { delete static_cast<QByteArray*>(info); },
+                imgFormat,
+                [](void* info) {
+                    auto* h = static_cast<ReadbackBufferPool::Holder*>(info);
+                    if (h->pool) {
+                        h->pool->recycle(std::move(h->bytes));
+                    }
+                    delete h;
+                },
                 holder
             );
+            m_cpuReadbackStale = false;
+            updatedCpuFrame = true;
+        } else if (sinkUsesCpuImage) {
+            // GPU texture advanced while CPU readback was skipped (no active consumer); mark m_lastFrame stale
+            // so we never submit an outdated startup/blank QImage and force a fresh readback on consumer connect.
+            m_cpuReadbackStale = true;
         }
         m_renderedFrameCount++;
 
-        if (m_sink) {
+        if (m_sink && (!sinkUsesCpuImage || updatedCpuFrame)) {
             m_sink->submitFrame(m_rhi, m_colorTexture.get(), m_lastFrame);
         }
     }

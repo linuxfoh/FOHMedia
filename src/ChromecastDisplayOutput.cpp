@@ -406,25 +406,6 @@ void ChromecastDisplayOutput::updateLayout(const StageProtocol::LayoutPayload& p
     }
 
     if (!m_lastLayout.backgroundImage.isEmpty()) {
-        // Promote any already-queued prefetch chunks for this background into the high-priority lane
-        bool promotedBg = false;
-        for (auto& entry : m_clients) {
-            if (entry.prefetchPayloads.isEmpty()) continue;
-            QQueue<PendingChunk> remainingPrefetch;
-            while (!entry.prefetchPayloads.isEmpty()) {
-                PendingChunk c = entry.prefetchPayloads.dequeue();
-                if (c.mediaId == m_lastLayout.backgroundImage) {
-                    entry.pendingPayloads.enqueue(std::move(c));
-                    promotedBg = true;
-                } else {
-                    remainingPrefetch.enqueue(std::move(c));
-                }
-            }
-            entry.prefetchPayloads = std::move(remainingPrefetch);
-        }
-        if (promotedBg) {
-            drainNextFontChunk();
-        }
         ensureMediaEnqueued(m_lastLayout.backgroundImage, false, nullptr, false);
     }
     if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
@@ -580,25 +561,6 @@ void ChromecastDisplayOutput::setMaxMediaDim(int maxDim) {
     }
 
     if (!m_lastLayout.backgroundImage.isEmpty()) {
-        // Promote any already-queued prefetch chunks for this background into the high-priority lane
-        bool promotedBg = false;
-        for (auto& entry : m_clients) {
-            if (entry.prefetchPayloads.isEmpty()) continue;
-            QQueue<PendingChunk> remainingPrefetch;
-            while (!entry.prefetchPayloads.isEmpty()) {
-                PendingChunk c = entry.prefetchPayloads.dequeue();
-                if (c.mediaId == m_lastLayout.backgroundImage) {
-                    entry.pendingPayloads.enqueue(std::move(c));
-                    promotedBg = true;
-                } else {
-                    remainingPrefetch.enqueue(std::move(c));
-                }
-            }
-            entry.prefetchPayloads = std::move(remainingPrefetch);
-        }
-        if (promotedBg) {
-            drainNextFontChunk();
-        }
         ensureMediaEnqueued(m_lastLayout.backgroundImage, false, nullptr, false);
     }
     if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
@@ -684,7 +646,7 @@ void ChromecastDisplayOutput::enqueueMissingFonts(ClientEntry& entry) {
         const ResolvedFont resolved = resolver.resolveFont(spec.family, spec.bold, spec.italic);
         const QList<QByteArray> chunks = StageProtocol::buildFontChunkPayloads(resolved);
         for (const QByteArray& chunkJson : chunks) {
-            entry.pendingPayloads.enqueue(PendingChunk{false, QString(), chunkJson});
+            entry.pendingPayloads.enqueue(PendingChunk{false, QString(), chunkJson, nullptr, nullptr, 0});
         }
         if (!chunks.isEmpty()) {
             client->markFontUploaded(fontId);
@@ -693,6 +655,24 @@ void ChromecastDisplayOutput::enqueueMissingFonts(ClientEntry& entry) {
 
     if (!entry.pendingPayloads.isEmpty()) {
         drainNextFontChunk();
+    }
+}
+
+void ChromecastDisplayOutput::trimClientUploadedLru(ClientEntry& entry) {
+    // Strictly below receiver.js's 24-entry & 160 MiB media LRU caps so sender & receiver caches stay aligned
+    constexpr int kMaxClientMediaLru = 20;
+    constexpr qsizetype kMaxClientMediaBytes = 140 * 1024 * 1024;
+    while (entry.uploadedMediaOrder.size() > kMaxClientMediaLru ||
+           (entry.uploadedMediaTotalBytes > kMaxClientMediaBytes && entry.uploadedMediaOrder.size() > 1)) {
+        int evictIdx = 0;
+        while (evictIdx < entry.uploadedMediaOrder.size() &&
+               (entry.uploadedMediaOrder.at(evictIdx) == m_lastForegroundImage ||
+                entry.uploadedMediaOrder.at(evictIdx) == m_lastLayout.backgroundImage)) {
+            ++evictIdx;
+        }
+        if (evictIdx >= entry.uploadedMediaOrder.size()) break;
+        const QString evictedId = entry.uploadedMediaOrder.takeAt(evictIdx);
+        entry.uploadedMediaTotalBytes = std::max<qsizetype>(0, entry.uploadedMediaTotalBytes - entry.uploadedMediaSizes.take(evictedId));
     }
 }
 
@@ -714,27 +694,44 @@ void ChromecastDisplayOutput::enqueueMediaChunksForClient(ClientEntry& entry,
     QQueue<PendingChunk>& targetQueue = isPrefetch ? entry.prefetchPayloads : entry.pendingPayloads;
     for (const QByteArray& chunk : chunks) {
         approxDecodedBytes += (chunk.size() * 3) / 4;
-        targetQueue.enqueue(PendingChunk{isSlideImage, mediaId, chunk});
+        targetQueue.enqueue(PendingChunk{isSlideImage, mediaId, chunk, nullptr, nullptr, 0});
     }
     entry.uploadedMediaOrder.append(mediaId);
     entry.uploadedMediaSizes.insert(mediaId, approxDecodedBytes);
     entry.uploadedMediaTotalBytes += approxDecodedBytes;
+    trimClientUploadedLru(entry);
+    drainNextFontChunk();
+}
 
-    // Strictly below receiver.js's 24-entry & 160 MiB Blob URL LRU caps so sender & receiver caches stay aligned
-    constexpr int kMaxClientMediaLru = 20;
-    constexpr qsizetype kMaxClientMediaBytes = 140 * 1024 * 1024;
-    while (entry.uploadedMediaOrder.size() > kMaxClientMediaLru ||
-           (entry.uploadedMediaTotalBytes > kMaxClientMediaBytes && entry.uploadedMediaOrder.size() > 1)) {
-        int evictIdx = 0;
-        while (evictIdx < entry.uploadedMediaOrder.size() &&
-               (entry.uploadedMediaOrder.at(evictIdx) == m_lastForegroundImage ||
-                entry.uploadedMediaOrder.at(evictIdx) == m_lastLayout.backgroundImage)) {
-            ++evictIdx;
+void ChromecastDisplayOutput::enqueueStreamingMediaForClient(
+    ClientEntry& entry,
+    const QString& mediaId,
+    const std::shared_ptr<const StageProtocol::PreparedCastMedia>& streamSrc,
+    bool isSlideImage,
+    bool isPrefetch) {
+    if (!entry.client || !entry.client->isReady() || !streamSrc || !streamSrc->isValid()) return;
+    if (entry.uploadedMediaOrder.contains(mediaId)) {
+        if (!isPrefetch) {
+            entry.uploadedMediaOrder.removeAll(mediaId);
+            entry.uploadedMediaOrder.append(mediaId);
         }
-        if (evictIdx >= entry.uploadedMediaOrder.size()) break;
-        const QString evictedId = entry.uploadedMediaOrder.takeAt(evictIdx);
-        entry.uploadedMediaTotalBytes = std::max<qsizetype>(0, entry.uploadedMediaTotalBytes - entry.uploadedMediaSizes.take(evictedId));
+        return;
     }
+
+    QQueue<PendingChunk>& targetQueue = isPrefetch ? entry.prefetchPayloads : entry.pendingPayloads;
+    PendingChunk streamItem;
+    streamItem.isSlideImage = isSlideImage;
+    streamItem.mediaId = mediaId;
+    streamItem.streamSource = streamSrc;
+    streamItem.openFile = streamSrc->isDiskBacked() ? std::make_shared<QFile>() : nullptr;
+    streamItem.nextChunkIndex = 0;
+    targetQueue.enqueue(std::move(streamItem));
+
+    const qsizetype rawBytes = static_cast<qsizetype>(streamSrc->totalRawBytes);
+    entry.uploadedMediaOrder.append(mediaId);
+    entry.uploadedMediaSizes.insert(mediaId, rawBytes);
+    entry.uploadedMediaTotalBytes += rawBytes;
+    trimClientUploadedLru(entry);
     drainNextFontChunk();
 }
 
@@ -840,11 +837,21 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
         m_prefetchEncodeKey = cacheKey;
     }
 
+    // Dedicated bounded low-priority Cast pool so transcoding/encoding never competes with
+    // MediaImageProvider native display / UI image decode workers on QThreadPool::globalInstance().
+    static QThreadPool* s_castEncodePool = []() {
+        auto* p = new QThreadPool();
+        p->setMaxThreadCount(2);
+        p->setThreadPriority(QThread::LowPriority);
+        p->setExpiryTimeout(15000);
+        return p;
+    }();
+
     QPointer<ChromecastDisplayOutput> guard(this);
     const auto genCounter = m_slideEncodeGen;
     const quint64 expectedGen = genCounter->load(std::memory_order_relaxed);
-    QThreadPool::globalInstance()->start([guard, genCounter, expectedGen, cacheKey, mediaId, fullPath,
-                                          isSlideImage, isPrefetch, encodeMaxDim, cover16x9]() {
+    s_castEncodePool->start([guard, genCounter, expectedGen, cacheKey, mediaId, fullPath,
+                             isSlideImage, isPrefetch, encodeMaxDim, cover16x9]() {
         // Abort obsolete active slide encodes BEFORE hitting disk/decoder during rapid scrubbing
         if (isSlideImage && !isPrefetch && genCounter->load(std::memory_order_relaxed) != expectedGen) {
             if (QCoreApplication* app = QCoreApplication::instance()) {
@@ -855,48 +862,71 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
             return;
         }
 
-        const QList<QByteArray> chunks = StageProtocol::buildMediaChunkPayloads(
-            mediaId, fullPath, encodeMaxDim, cover16x9);
+        StageProtocol::PreparedCastMedia prepared =
+            StageProtocol::prepareCastMediaSource(mediaId, fullPath, encodeMaxDim, cover16x9);
+
+        // Materialize small assets (<= 2 MiB: 4K still fMP4s ~300 KB and small PNGs) into RAM chunks for
+        // fast LRU reuse; stream > 2 MiB assets (e.g. 48 MiB videos) directly in 42 KiB slices on demand
+        // so host RAM stays < 128 KiB instead of spiking to 114 MiB!
+        constexpr qint64 kMaxInMemoryChunkAssetBytes = 2LL * 1024 * 1024;
+        QList<QByteArray> chunks;
+        std::shared_ptr<const StageProtocol::PreparedCastMedia> streamSrc;
+        if (prepared.isValid()) {
+            if (prepared.isDiskBacked() && prepared.totalRawBytes > kMaxInMemoryChunkAssetBytes) {
+                streamSrc = std::make_shared<StageProtocol::PreparedCastMedia>(std::move(prepared));
+            } else {
+                chunks.reserve(prepared.totalChunks);
+                QFile openFile;
+                for (int i = 0; i < prepared.totalChunks; ++i) {
+                    QByteArray c = prepared.buildChunkPayload(i, prepared.isDiskBacked() ? &openFile : nullptr);
+                    if (c.isEmpty()) {
+                        chunks.clear();
+                        break;
+                    }
+                    chunks.append(std::move(c));
+                }
+            }
+        }
+
         QCoreApplication* app = QCoreApplication::instance();
         if (!app) return;
-        QMetaObject::invokeMethod(app, [guard, cacheKey, mediaId, isSlideImage, chunks, encodeMaxDim]() {
+        QMetaObject::invokeMethod(app, [guard, cacheKey, mediaId, isSlideImage, chunks, streamSrc, encodeMaxDim]() {
             if (!guard) return;
             guard->m_encodingInFlight.remove(cacheKey);
             if (guard->m_prefetchEncodeKey == cacheKey) {
                 guard->m_prefetchEncodeKey.clear();
             }
-            if (chunks.isEmpty() || !guard->m_running) {
+            if ((chunks.isEmpty() && !streamSrc) || !guard->m_running) {
                 if (guard->m_running) guard->pumpNextPrefetch();
                 return;
             }
 
-            qsizetype entryBytes = 0;
-            for (const QByteArray& c : chunks) {
-                entryBytes += c.size();
-            }
+            if (!chunks.isEmpty()) {
+                qsizetype entryBytes = 0;
+                for (const QByteArray& c : chunks) {
+                    entryBytes += c.size();
+                }
 
-            // Keep host RAM cache lean (64 MiB max; skip caching single >24 MiB video chunk lists in RAM
-            // since cast_media_cache/*.mp4 is persisted on disk and clients track uploadedMediaOrder).
-            // This preserves ~192 MiB of host memory headroom for Native Display 4K textures & video decoders.
-            constexpr qsizetype kMaxMediaCacheBytes = 64 * 1024 * 1024;
-            constexpr qsizetype kMaxSingleCachedEntryBytes = 24 * 1024 * 1024;
-            if (guard->m_encodedMediaChunkBytes.contains(cacheKey)) {
-                guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(cacheKey);
-                guard->m_encodedMediaCache.remove(cacheKey);
-                guard->m_encodedMediaCacheOrder.removeAll(cacheKey);
-            }
-            if (entryBytes <= kMaxSingleCachedEntryBytes) {
-                guard->m_encodedMediaCache.insert(cacheKey, chunks);
-                guard->m_encodedMediaChunkBytes.insert(cacheKey, entryBytes);
-                guard->m_encodedMediaCacheBytes += entryBytes;
-                guard->m_encodedMediaCacheOrder.append(cacheKey);
+                constexpr qsizetype kMaxMediaCacheBytes = 64 * 1024 * 1024;
+                constexpr qsizetype kMaxSingleCachedEntryBytes = 4 * 1024 * 1024;
+                if (guard->m_encodedMediaChunkBytes.contains(cacheKey)) {
+                    guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(cacheKey);
+                    guard->m_encodedMediaCache.remove(cacheKey);
+                    guard->m_encodedMediaCacheOrder.removeAll(cacheKey);
+                }
+                if (entryBytes <= kMaxSingleCachedEntryBytes) {
+                    guard->m_encodedMediaCache.insert(cacheKey, chunks);
+                    guard->m_encodedMediaChunkBytes.insert(cacheKey, entryBytes);
+                    guard->m_encodedMediaCacheBytes += entryBytes;
+                    guard->m_encodedMediaCacheOrder.append(cacheKey);
 
-                while ((guard->m_encodedMediaCacheOrder.size() > 20 ||
-                        guard->m_encodedMediaCacheBytes > kMaxMediaCacheBytes) &&
-                       guard->m_encodedMediaCacheOrder.size() > 1) {
-                    const QString evicted = guard->m_encodedMediaCacheOrder.takeFirst();
-                    guard->m_encodedMediaCache.remove(evicted);
-                    guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(evicted);
+                    while ((guard->m_encodedMediaCacheOrder.size() > 20 ||
+                            guard->m_encodedMediaCacheBytes > kMaxMediaCacheBytes) &&
+                           guard->m_encodedMediaCacheOrder.size() > 1) {
+                        const QString evicted = guard->m_encodedMediaCacheOrder.takeFirst();
+                        guard->m_encodedMediaCache.remove(evicted);
+                        guard->m_encodedMediaCacheBytes -= guard->m_encodedMediaChunkBytes.take(evicted);
+                    }
                 }
             }
 
@@ -922,7 +952,11 @@ void ChromecastDisplayOutput::ensureMediaEnqueued(const QString& mediaId,
             const bool enqueueAsPrefetch = !matchesSlide && !matchesBg;
             const bool effectiveIsSlide = enqueueAsPrefetch ? true : (isSlideImage ? matchesSlide : !matchesBg);
             for (auto& entry : guard->m_clients) {
-                guard->enqueueMediaChunksForClient(entry, mediaId, chunks, effectiveIsSlide, enqueueAsPrefetch);
+                if (streamSrc) {
+                    guard->enqueueStreamingMediaForClient(entry, mediaId, streamSrc, effectiveIsSlide, enqueueAsPrefetch);
+                } else {
+                    guard->enqueueMediaChunksForClient(entry, mediaId, chunks, effectiveIsSlide, enqueueAsPrefetch);
+                }
             }
             guard->pumpNextPrefetch();
         }, Qt::QueuedConnection);
@@ -975,13 +1009,29 @@ void ChromecastDisplayOutput::drainNextFontChunk() {
             QQueue<PendingChunk>& srcQueue = !entry.pendingPayloads.isEmpty()
                 ? entry.pendingPayloads
                 : entry.prefetchPayloads;
-            const PendingChunk chunk = srcQueue.dequeue();
-            if (!entry.client->sendStageRawJson(chunk.payload)) {
-                if (!chunk.mediaId.isEmpty() && entry.uploadedMediaOrder.removeAll(chunk.mediaId) > 0) {
+            PendingChunk& front = srcQueue.head();
+            QByteArray payloadToSend;
+            if (front.streamSource) {
+                payloadToSend = front.streamSource->buildChunkPayload(front.nextChunkIndex, front.openFile.get());
+            } else {
+                payloadToSend = front.payload;
+            }
+            if (payloadToSend.isEmpty() || !entry.client->sendStageRawJson(payloadToSend)) {
+                const QString failedMediaId = front.mediaId;
+                srcQueue.dequeue();
+                if (!failedMediaId.isEmpty() && entry.uploadedMediaOrder.removeAll(failedMediaId) > 0) {
                     entry.uploadedMediaTotalBytes = std::max<qsizetype>(
-                        0, entry.uploadedMediaTotalBytes - entry.uploadedMediaSizes.take(chunk.mediaId));
+                        0, entry.uploadedMediaTotalBytes - entry.uploadedMediaSizes.take(failedMediaId));
                 }
                 break;
+            }
+            if (front.streamSource) {
+                ++front.nextChunkIndex;
+                if (front.nextChunkIndex >= front.streamSource->totalChunks) {
+                    srcQueue.dequeue();
+                }
+            } else {
+                srcQueue.dequeue();
             }
             ++sentThisTurn;
             entry.lastChunkSentMs = nowMs;

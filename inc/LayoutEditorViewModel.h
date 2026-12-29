@@ -45,6 +45,7 @@ class LayoutEditorViewModel : public QAbstractListModel {
     Q_PROPERTY(int canvasHeight READ canvasHeight WRITE setCanvasHeight NOTIFY activeLayoutChanged)
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY activeLayoutChanged)
     Q_PROPERTY(QString backgroundImage READ backgroundImage WRITE setBackgroundImage NOTIFY activeLayoutChanged)
+    Q_PROPERTY(bool allowDeckBackground READ allowDeckBackground WRITE setAllowDeckBackground NOTIFY activeLayoutChanged)
     Q_PROPERTY(QString mediaDir READ mediaDir CONSTANT)
 
     // Main text properties
@@ -181,6 +182,7 @@ public:
     int canvasHeight() const;
     QColor backgroundColor() const;
     QString backgroundImage() const;
+    bool allowDeckBackground() const;
     QString mediaDir() const;
 
     bool hasMainText() const;
@@ -256,6 +258,7 @@ public:
     void setCanvasHeight(int height);
     void setBackgroundColor(const QColor& color);
     void setBackgroundImage(const QString& image);
+    void setAllowDeckBackground(bool allow);
 
     void setHasMainText(bool hasMain);
     void setTextBounds(const QRect& bounds);

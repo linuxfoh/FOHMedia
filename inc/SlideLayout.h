@@ -64,6 +64,7 @@ public:
     int height;
     QColor backgroundColor;
     QString backgroundImage;
+    bool allowDeckBackground;
     
     // Main text attributes
     bool hasMainText;

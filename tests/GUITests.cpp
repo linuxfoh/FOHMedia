@@ -67,6 +67,13 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <pipewire/pipewire.h>
+#include <spa/param/video/format-utils.h>
+#include <spa/param/video/type-info.h>
+#include <spa/param/buffers.h>
+#include <spa/buffer/meta.h>
+#include <spa/pod/builder.h>
 #endif
 
 class GUITests : public QObject {
@@ -6403,6 +6410,8 @@ private slots:
             qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
             AppContext appCtx(&qmlEngine);
             qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterType(QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"),
+                            "fohmedia", 0, 5, "SlidePreview");
             qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
             qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
 
@@ -7060,6 +7069,8 @@ private slots:
             qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
             AppContext appCtx(&qmlEngine);
             qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterType(QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"),
+                            "fohmedia", 0, 5, "SlidePreview");
             qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
             qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
 
@@ -7294,6 +7305,7 @@ private slots:
             Q_UNUSED(callbackWired);
             QVERIFY(sink->initialize(QStringLiteral("PerfAuditStream"), 320, 180));
             QVERIFY(sink->isActive());
+            QTest::qWait(100);
             QCOMPARE(sink->hasActiveConsumer(), false);
             sink->shutdown();
             QVERIFY(!sink->isActive());
@@ -7343,6 +7355,777 @@ private slots:
             QCOMPARE(rawMp4.indexOf(QByteArrayLiteral("ctts")), qsizetype(-1));
             QCOMPARE(rawMp4.indexOf(QByteArrayLiteral("mfra")), qsizetype(-1));
         }
+    }
+
+    void testAuditObsSdiAndChromecastPerformanceFixes() {
+        // 1. F-01 + F-08 + Blackmagic SDI Readiness:
+        //    Custom BGRA8 IVirtualFrameSink renders alpha == 0 (transparent) when layout is Disabled/blank,
+        //    stays idle (0 Hz timer) while hasActiveConsumer() == false, and wakes immediately on consumer connect.
+        {
+            class MockSdiSink final : public IVirtualFrameSink {
+            public:
+                bool active = false;
+                bool consumerConnected = false;
+                int submittedCount = 0;
+                QImage lastSubmitted;
+                std::function<void(bool)> consumerCb;
+
+                PreferredPixelFormat preferredPixelFormat() const override {
+                    return PreferredPixelFormat::BGRA8;
+                }
+                bool requiresCpuReadback() const override { return true; }
+                bool hasActiveConsumer() const override { return consumerConnected; }
+                void setConsumerStateCallback(std::function<void(bool)> cb) override {
+                    consumerCb = std::move(cb);
+                }
+                bool initialize(const QString&, int, int) override {
+                    active = true;
+                    return true;
+                }
+                void submitFrame(QRhi*, QRhiTexture*, const QImage& rgbaImage) override {
+                    ++submittedCount;
+                    lastSubmitted = rgbaImage;
+                }
+                void shutdown() override { active = false; }
+                bool isActive() const override { return active; }
+                QString backendDescription() const override { return QStringLiteral("Mock DeckLink SDI BGRA8"); }
+            };
+
+            QQmlEngine qmlEngine;
+            qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
+            AppContext appCtx(&qmlEngine);
+            qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterType(QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"),
+                            "fohmedia", 0, 5, "SlidePreview");
+            qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+            qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+            // Verify LiveOutputWindow.qml color binding directly (works even on headless -platform offscreen without RHI)
+            {
+                QQmlComponent liveComp(&qmlEngine, QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LiveOutputWindow.qml"));
+                QVERIFY2(!liveComp.isError(), qPrintable(liveComp.errorString()));
+                std::unique_ptr<QQuickItem> liveRoot(qobject_cast<QQuickItem*>(liveComp.create(qmlEngine.rootContext())));
+                QVERIFY(liveRoot != nullptr);
+                liveRoot->setProperty("layoutName", QStringLiteral("Disabled"));
+                QCOMPARE(liveRoot->property("transparentWhenBlank").toBool(), false);
+                QCOMPARE(liveRoot->property("color").value<QColor>().alpha(), 255);
+                liveRoot->setProperty("transparentWhenBlank", true);
+                QCOMPARE(liveRoot->property("color").value<QColor>().alpha(), 0);
+            }
+
+            QQuickRenderControl probeRc;
+            QQuickWindow probeWin(&probeRc);
+            if (probeRc.initialize()) {
+                auto sdiSink = std::make_unique<MockSdiSink>();
+                MockSdiSink* rawSink = sdiSink.get();
+                VirtualDisplayOutput vdo(&qmlEngine, QStringLiteral("SDI Key+Fill"), 320, 180, false, std::move(sdiSink));
+                QVERIFY(vdo.start());
+                QVERIFY(vdo.rootObject() != nullptr);
+                QCOMPARE(vdo.rootObject()->property("transparentWhenBlank").toBool(), true);
+
+                // Blank / Disabled output on Virtual/SDI display MUST output pure transparent alpha == 0 (not opaque black)
+                vdo.rootObject()->setProperty("layoutName", QStringLiteral("Disabled"));
+                QMetaObject::invokeMethod(vdo.rootObject(), "checkTransition", Qt::DirectConnection);
+                rawSink->consumerConnected = true;
+                vdo.renderNextFrame(true);
+                QVERIFY(!rawSink->lastSubmitted.isNull());
+                QCOMPARE(rawSink->lastSubmitted.size(), QSize(320, 180));
+                QCOMPARE(rawSink->lastSubmitted.pixelColor(0, 0).alpha(), 0);
+                QCOMPARE(rawSink->lastSubmitted.pixelColor(160, 90).alpha(), 0);
+
+                // Disconnect consumer: timer must stop and remain unarmed on scene changes, then wake on consumer callback
+                rawSink->consumerConnected = false;
+                if (rawSink->consumerCb) {
+                    rawSink->consumerCb(false);
+                }
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                const int countBeforeIdle = rawSink->submittedCount;
+                QMetaObject::invokeMethod(&vdo, "onSceneChanged", Qt::DirectConnection);
+                QVERIFY(!vdo.isFrameTimerActive());
+                QCOMPARE(rawSink->submittedCount, countBeforeIdle);
+
+                rawSink->consumerConnected = true;
+                if (rawSink->consumerCb) {
+                    rawSink->consumerCb(true);
+                }
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                QVERIFY(rawSink->submittedCount > countBeforeIdle);
+                vdo.stop();
+            }
+        }
+
+        // 2. F-05: Layout-driven deck background suppression (`allowDeckBackground == false` on StageDefault / Confidence)
+        //    ensures screens named "Backstage" or "PGR" using StageDefault never leak Audience background videos.
+        {
+            QJsonObject legacyStageJson;
+            legacyStageJson[QStringLiteral("name")] = QStringLiteral("StageDefault");
+            const SlideLayout legacyStage = SlideLayout::fromJson(legacyStageJson);
+            QCOMPARE(legacyStage.allowDeckBackground, false);
+
+            QJsonObject legacyAudJson;
+            legacyAudJson[QStringLiteral("name")] = QStringLiteral("Default");
+            const SlideLayout legacyAud = SlideLayout::fromJson(legacyAudJson);
+            QCOMPARE(legacyAud.allowDeckBackground, true);
+
+            SlideLayout customConf;
+            customConf.name = QStringLiteral("BackstageConfidence");
+            customConf.allowDeckBackground = false;
+            const SlideLayout roundTripped = SlideLayout::fromJson(customConf.toJson());
+            QCOMPARE(roundTripped.allowDeckBackground, false);
+
+            Library::ensureDirectories();
+            // Ensure StageDefault.fohl on disk carries allowDeckBackground == false
+            {
+                const QString stagePath = QDir(Library::layoutsDir()).filePath(QStringLiteral("StageDefault.fohl"));
+                SlideLayout stLayout = ShowSerializer::loadLayoutFile(stagePath);
+                stLayout.name = QStringLiteral("StageDefault");
+                stLayout.allowDeckBackground = false;
+                QVERIFY(ShowSerializer::saveLayoutToFile(stLayout, stagePath));
+                Library::invalidateLayoutCache(QStringLiteral("StageDefault.fohl"));
+            }
+
+            Show testShow(QStringLiteral("Backstage Suppress Show"));
+            SlideDeck* deck = new SlideDeck(&testShow);
+            deck->setName(QStringLiteral("Motion Song"));
+            deck->setGlobalBackgroundMedia(QStringLiteral("audience_loop.mp4"));
+            SlideData s0;
+            s0.componentName = QStringLiteral("Verse 1");
+            s0.lines = {QStringLiteral("Line One")};
+            s0.layouts.insert(QStringLiteral("Audience"), QStringLiteral("Default.fohl"));
+            s0.layouts.insert(QStringLiteral("Backstage"), QStringLiteral("StageDefault.fohl"));
+            QMap<QString, QList<SlideData>> comps;
+            comps.insert(QStringLiteral("Verse 1"), {s0});
+            deck->setComponents(comps);
+            deck->setComponentOrder({QStringLiteral("Verse 1")});
+            testShow.addDeck(deck);
+            testShow.setDeckLayoutForScreen(0, QStringLiteral("Audience"), QStringLiteral("Default"));
+            testShow.setDeckLayoutForScreen(0, QStringLiteral("Backstage"), QStringLiteral("StageDefault"));
+
+            ShowViewModel showVm(&testShow);
+            showVm.setActiveIndex(0);
+            ScreenModel screenModel;
+            ScreenConfig audCfg;
+            audCfg.name = QStringLiteral("Audience");
+            audCfg.hardwareDisplayIndex = ScreenConfig::DisabledDisplay;
+            ScreenConfig backCfg;
+            backCfg.name = QStringLiteral("Backstage");
+            backCfg.hardwareDisplayIndex = ScreenConfig::DisabledDisplay;
+            screenModel.setScreens({audCfg, backCfg});
+
+            DisplayOptions opts;
+            opts.audienceDelayMs = 0;
+            DisplayEngine engine(opts);
+            engine.setScreenModel(&screenModel);
+            engine.setShowViewModel(&showVm);
+            engine.setSlidesContent({s0});
+            engine.setGlobalBackgroundMedia(QStringLiteral("audience_loop.mp4"));
+
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Audience")).value(QStringLiteral("globalBackgroundMedia")).toString(),
+                     QStringLiteral("audience_loop.mp4"));
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Backstage")).value(QStringLiteral("globalBackgroundMedia")).toString(),
+                     QString());
+            engine.setScreenLocked(QStringLiteral("Backstage"), true);
+            QCOMPARE(engine.screenEffectivePreviewState(QStringLiteral("Backstage")).value(QStringLiteral("globalBackgroundMedia")).toString(),
+                     QString());
+            engine.setScreenLocked(QStringLiteral("Backstage"), false);
+        }
+
+        // 3. F-07: Sub-pixel UI thumbnail drop-shadow culling (zero 3-FBO shader chain at 220x124 slide-card scale)
+        {
+            QQmlEngine qmlEngine;
+            qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
+            AppContext appCtx(&qmlEngine);
+            qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+            qmlRegisterType(QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"),
+                            "fohmedia", 0, 5, "SlidePreview");
+            qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+            qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+            QQmlComponent comp(&qmlEngine, QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"));
+            QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+            std::unique_ptr<QQuickItem> cardPreview(qobject_cast<QQuickItem*>(comp.create(qmlEngine.rootContext())));
+            QVERIFY(cardPreview != nullptr);
+            cardPreview->setWidth(220);
+            cardPreview->setHeight(124);
+            cardPreview->setProperty("visible", true);
+            cardPreview->setProperty("renderText", true);
+            cardPreview->setProperty("slideText", QStringLiteral("Thumbnail Card"));
+
+            QVariantMap cardProps;
+            cardProps[QStringLiteral("width")] = 1920;
+            cardProps[QStringLiteral("height")] = 1080;
+            cardProps[QStringLiteral("hasMainText")] = true;
+            cardProps[QStringLiteral("textBoundsX")] = 100;
+            cardProps[QStringLiteral("textBoundsY")] = 100;
+            cardProps[QStringLiteral("textBoundsWidth")] = 1720;
+            cardProps[QStringLiteral("textBoundsHeight")] = 880;
+            cardProps[QStringLiteral("shadowEnabled")] = true;
+            cardProps[QStringLiteral("shadowColor")] = QStringLiteral("#c8000000");
+            cardProps[QStringLiteral("shadowBlur")] = 8;
+            cardPreview->setProperty("sharedLayoutProps", cardProps);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+
+            QObject* shadowItem = cardPreview->findChild<QObject*>(QStringLiteral("mainTextShadow"));
+            QVERIFY(shadowItem != nullptr);
+            QCOMPARE(shadowItem->property("useSubpixelHardFallback").toBool(), true);
+            QCOMPARE(cardPreview->findChild<QObject*>(QStringLiteral("dropShadowShaderEffect")), nullptr);
+        }
+
+        // 4. F-04 + F-09: ISO-BMFF `avcC` 8-bit level validation & zero-readAll disk-backed chunk streaming
+        {
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+
+            auto writeSyntheticMp4 = [&](const QString& name, const QByteArray& codecFourcc, uint8_t profileIdc, uint8_t levelIdc, int padBytes) -> QString {
+                const QString p = tempDir.filePath(name);
+                QFile f(p);
+                if (!f.open(QIODevice::WriteOnly)) return {};
+                // 24-byte ftyp box
+                f.write(QByteArrayLiteral("\x00\x00\x00\x18""ftypmp42\x00\x00\x00\x00mp42isom"));
+                // Optional large free box (>64 KB) BEFORE moov to prove top-level ISO-BMFF box seeking works!
+                if (padBytes > 0) {
+                    const quint32 freeSz = static_cast<quint32>(8 + padBytes);
+                    const char freeHdr[8] = {
+                        static_cast<char>((freeSz >> 24) & 0xff),
+                        static_cast<char>((freeSz >> 16) & 0xff),
+                        static_cast<char>((freeSz >> 8) & 0xff),
+                        static_cast<char>(freeSz & 0xff),
+                        'f', 'r', 'e', 'e'
+                    };
+                    f.write(freeHdr, 8);
+                    f.write(QByteArray(padBytes, '\0'));
+                }
+                // 19-byte codec config box inside a 27-byte moov box
+                QByteArray codecBox(19, '\0');
+                codecBox[0] = 0; codecBox[1] = 0; codecBox[2] = 0; codecBox[3] = 19;
+                codecBox.replace(4, 4, codecFourcc.leftJustified(4, ' ', true));
+                codecBox[8]  = 1; // configurationVersion = 1
+                codecBox[9]  = static_cast<char>(profileIdc);
+                codecBox[10] = 0;
+                codecBox[11] = static_cast<char>(levelIdc);
+
+                const quint32 moovSz = static_cast<quint32>(8 + codecBox.size());
+                const char moovHdr[8] = {
+                    static_cast<char>((moovSz >> 24) & 0xff),
+                    static_cast<char>((moovSz >> 16) & 0xff),
+                    static_cast<char>((moovSz >> 8) & 0xff),
+                    static_cast<char>(moovSz & 0xff),
+                    'm', 'o', 'o', 'v'
+                };
+                f.write(moovHdr, 8);
+                f.write(codecBox);
+                f.close();
+                return p;
+            };
+
+            // 8-bit High Profile (100), Level 5.1 (51), with 96 KB box ahead of moov -> MUST pass!
+            const QString valid8BitL51 = writeSyntheticMp4(QStringLiteral("valid_h264_l51.mp4"), QByteArrayLiteral("avcC"), 100, 51, 96 * 1024);
+            QCOMPARE(StageProtocol::isCastCompatibleAvcMp4(valid8BitL51, 52), true);
+
+            // 8-bit High Profile (100), Level 6.0 (60) -> MUST reject for transcode!
+            const QString highLevel60 = writeSyntheticMp4(QStringLiteral("invalid_h264_l60.mp4"), QByteArrayLiteral("avcC"), 100, 60, 0);
+            QCOMPARE(StageProtocol::isCastCompatibleAvcMp4(highLevel60, 52), false);
+
+            // 10-bit High 10 Profile (110), Level 5.1 (51) -> MUST reject for 8-bit transcode!
+            const QString tenBitH264 = writeSyntheticMp4(QStringLiteral("invalid_h264_10bit.mp4"), QByteArrayLiteral("avcC"), 110, 51, 0);
+            QCOMPARE(StageProtocol::isCastCompatibleAvcMp4(tenBitH264, 52), false);
+
+            // HEVC (`hvcC`, no `avcC`) inside `.mp4` -> MUST reject for H.264 transcode!
+            const QString hevcInMp4 = writeSyntheticMp4(QStringLiteral("hevc_in_mp4.mp4"), QByteArrayLiteral("hvcC"), 1, 51, 0);
+            QCOMPARE(StageProtocol::isCastCompatibleAvcMp4(hevcInMp4, 52), false);
+
+            // Verify prepareCastMediaSource streams `valid8BitL51` directly from disk with 0 in-memory file copy
+            const StageProtocol::PreparedCastMedia prepared =
+                StageProtocol::prepareCastMediaSource(QStringLiteral("valid_h264_l51.mp4"), valid8BitL51, 3840, false);
+            QVERIFY(prepared.isValid());
+            QCOMPARE(prepared.isDiskBacked(), true);
+            QVERIFY(prepared.inMemoryBytes.isEmpty());
+            QVERIFY(prepared.totalChunks >= 3);
+
+            QByteArray reassembled;
+            QFile streamFile;
+            for (int i = 0; i < prepared.totalChunks; ++i) {
+                const QByteArray chunkJson = prepared.buildChunkPayload(i, &streamFile);
+                QVERIFY(!chunkJson.isEmpty());
+                const QJsonObject obj = QJsonDocument::fromJson(chunkJson).object();
+                QCOMPARE(obj.value(QStringLiteral("chunkIndex")).toInt(-1), i);
+                QCOMPARE(obj.value(QStringLiteral("totalChunks")).toInt(-1), prepared.totalChunks);
+                reassembled.append(QByteArray::fromBase64(obj.value(QStringLiteral("data")).toString().toLatin1()));
+            }
+            QFile orig(valid8BitL51);
+            QVERIFY(orig.open(QIODevice::ReadOnly));
+            QCOMPARE(reassembled, orig.readAll());
+        }
+    }
+
+    void testPipeWireObsVirtualDisplayEndToEndLoopback() {
+#if !defined(Q_OS_LINUX) || defined(Q_OS_ANDROID)
+        QSKIP("Linux PipeWire OBS loopback test applies only to Linux desktop");
+#else
+        QQuickWindow::setDefaultAlphaBuffer(false);
+
+        QQuickRenderControl probeRc;
+        QQuickWindow probeWin(&probeRc);
+        if (!probeRc.initialize()) {
+            QSKIP("Headless QQuickRenderControl RHI backend unavailable in this environment");
+        }
+
+        pw_init(nullptr, nullptr);
+        // Probe whether a live PipeWire daemon socket is reachable in this test session
+        {
+            pw_thread_loop* probeLoop = pw_thread_loop_new("pw-probe", nullptr);
+            QVERIFY(probeLoop != nullptr);
+            pw_context* probeCtx = pw_context_new(pw_thread_loop_get_loop(probeLoop), nullptr, 0);
+            pw_thread_loop_start(probeLoop);
+            pw_thread_loop_lock(probeLoop);
+            pw_core* probeCore = probeCtx ? pw_context_connect(probeCtx, nullptr, 0) : nullptr;
+            const bool hasDaemon = (probeCore != nullptr);
+            if (probeCore) pw_core_disconnect(probeCore);
+            pw_thread_loop_unlock(probeLoop);
+            pw_thread_loop_stop(probeLoop);
+            if (probeCtx) pw_context_destroy(probeCtx);
+            pw_thread_loop_destroy(probeLoop);
+            if (!hasDaemon) {
+                QSKIP("No live PipeWire daemon reachable in this sandbox/headless session");
+            }
+        }
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        Library::ensureDirectories();
+
+        // Create a 3840x2160 ImageDefault-like layout and a bright blue lyrics layout on disk
+        const QString blueLayoutName = QStringLiteral("__TestObsBlue_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        const QString imgLayoutName  = QStringLiteral("__TestObsImg4K_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        const QString ovlLayoutName  = QStringLiteral("__TestObsAlpha_%1").arg(QDateTime::currentMSecsSinceEpoch());
+        const QString blueLayoutPath = QDir(Library::layoutsDir()).filePath(blueLayoutName + QStringLiteral(".fohl"));
+        const QString imgLayoutPath  = QDir(Library::layoutsDir()).filePath(imgLayoutName  + QStringLiteral(".fohl"));
+        const QString ovlLayoutPath  = QDir(Library::layoutsDir()).filePath(ovlLayoutName  + QStringLiteral(".fohl"));
+
+        const auto layoutCleanup = qScopeGuard([&]() {
+            QFile::remove(blueLayoutPath);
+            QFile::remove(imgLayoutPath);
+            QFile::remove(ovlLayoutPath);
+            Library::invalidateLayoutCache(blueLayoutName);
+            Library::invalidateLayoutCache(imgLayoutName);
+            Library::invalidateLayoutCache(ovlLayoutName);
+        });
+
+        {
+            SlideLayout blueL;
+            blueL.name = blueLayoutName;
+            blueL.width = 1920;
+            blueL.height = 1080;
+            blueL.backgroundColor = QColor(0x10, 0x40, 0xDD, 0xFF);
+            blueL.hasMainText = true;
+            blueL.textBounds = QRect(100, 100, 1720, 880);
+            blueL.fontColor = QColor(Qt::white);
+            blueL.fontSize = 96;
+            QVERIFY(ShowSerializer::saveLayoutToFile(blueL, blueLayoutPath));
+
+            SlideLayout imgL;
+            imgL.name = imgLayoutName;
+            imgL.width = 3840;
+            imgL.height = 2160;
+            imgL.backgroundColor = QColor(0x00, 0x00, 0x00, 0xFF);
+            imgL.hasMainText = false;
+            imgL.hasSlideImage = true;
+            imgL.slideImageBounds = QRect(0, 0, 3840, 2160);
+            imgL.slideImageFitMode = QStringLiteral("fit");
+            QVERIFY(ShowSerializer::saveLayoutToFile(imgL, imgLayoutPath));
+
+            SlideLayout ovlL;
+            ovlL.name = ovlLayoutName;
+            ovlL.width = 1920;
+            ovlL.height = 1080;
+            ovlL.backgroundColor = QColor(0, 0, 0, 0); // Transparent key/alpha overlay
+            ovlL.hasMainText = true;
+            ovlL.textBounds = QRect(200, 750, 1520, 250);
+            ovlL.fontColor = QColor(0xFF, 0xEE, 0x22, 0xFF);
+            ovlL.fontSize = 96;
+            QVERIFY(ShowSerializer::saveLayoutToFile(ovlL, ovlLayoutPath));
+        }
+
+        // Save a 1920x1080 turquoise boat-like test image on disk (loaded asynchronously via MediaImageProvider)
+        const QString photoPath = tempDir.filePath(QStringLiteral("lake_boat.png"));
+        {
+            QImage img(1920, 1080, QImage::Format_RGBA8888);
+            img.fill(QColor(0x18, 0x9A, 0xC4, 0xFF)); // Bright turquoise lake color
+            QVERIFY(img.save(photoPath, "PNG"));
+        }
+
+        QQmlEngine qmlEngine;
+        qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider);
+        AppContext appCtx(&qmlEngine);
+        qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+        qmlRegisterType(QUrl("qrc:/fohmedia/qml/SlidePreview.qml"), "fohmedia", 0, 5, "SlidePreview");
+        qmlRegisterType(QUrl("qrc:/fohmedia/qml/TextDropShadow.qml"), "fohmedia", 0, 5, "TextDropShadow");
+        qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+        qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+        // Keep an active visible top-level QQuickWindow alive (mirrors Main.qml on Wayland EGL)
+        QQuickWindow studioWin;
+        studioWin.setGeometry(20, 20, 320, 200);
+        studioWin.setColor(QColor(35, 35, 35));
+        studioWin.show();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+        // Configure Show with Slide 0 = Blue Lyrics, Slide 1 = 4K ImageDefault Photo, Slide 2 = Transparent Alpha Overlay
+        appCtx.showModel()->newShow(QStringLiteral("OBS Loopback Show"));
+        Show* show = appCtx.showModel()->activeShow();
+        QVERIFY(show != nullptr);
+        SlideDeck* deck = show->appendDeck(QStringLiteral("OBS Test Deck"));
+        SlideData s0;
+        s0.componentName = QStringLiteral("Intro");
+        s0.lines = {QStringLiteral("AMAZING GRACE")};
+        s0.layouts.insert(QStringLiteral("ObsTestAud"), blueLayoutName);
+        SlideData s1;
+        s1.componentName = QStringLiteral("Images");
+        s1.foregroundImage = photoPath;
+        s1.layouts.insert(QStringLiteral("ObsTestAud"), imgLayoutName);
+        SlideData s2;
+        s2.componentName = QStringLiteral("Overlay");
+        s2.lines = {QStringLiteral("LOWER THIRD")};
+        s2.layouts.insert(QStringLiteral("ObsTestAud"), ovlLayoutName);
+        QMap<QString, QList<SlideData>> comps;
+        comps.insert(QStringLiteral("Intro"), {s0, s1, s2});
+        deck->setComponents(comps);
+        deck->setComponentOrder({QStringLiteral("Intro")});
+        show->setDeckLayoutForScreen(0, QStringLiteral("ObsTestAud"), blueLayoutName);
+        appCtx.showModel()->setActiveIndex(0);
+
+        ScreenConfig audCfg;
+        audCfg.name = QStringLiteral("ObsTestAud");
+        audCfg.hardwareDisplayIndex = ScreenConfig::VirtualObsDisplay;
+        audCfg.width = 1920;
+        audCfg.height = 1080;
+        appCtx.screenModel()->setScreens({audCfg});
+
+        DisplayEngine* engine = appCtx.displayEngine();
+        engine->setSlidesContent({s0, s1, s2});
+        engine->jumpToSlide(0);
+        engine->start();
+        const auto stopGuard = qScopeGuard([&]() { engine->stop(); });
+
+        VirtualDisplayOutput* vOut = engine->virtualOutputForScreen(QStringLiteral("ObsTestAud"));
+        QVERIFY(vOut != nullptr);
+        QVERIFY(vOut->isRunning());
+        QVERIFY(vOut->frameSink() != nullptr);
+
+        // 1. Wait 120 ms BEFORE connecting any OBS consumer: while no consumer is connected,
+        //    hasActiveConsumer() MUST remain false (0 Hz idle, no "node.always-process" self-streaming).
+        QTest::qWait(120);
+        QCOMPARE(vOut->frameSink()->hasActiveConsumer(), false);
+        QVERIFY(!vOut->isFrameTimerActive());
+
+        // Helper matching OBS 32.1.0 linux-pipewire.so camera consumer stream
+        struct ObsSimConsumer {
+            pw_thread_loop* loop = nullptr;
+            pw_context* context = nullptr;
+            pw_core* core = nullptr;
+            pw_registry* registry = nullptr;
+            pw_stream* stream = nullptr;
+            pw_registry_events regEvents{};
+            pw_stream_events streamEvents{};
+            spa_hook regListener{};
+            spa_hook streamListener{};
+
+            std::atomic<uint32_t> targetNodeId{PW_ID_ANY};
+            std::atomic<int> validFrames{0};
+            std::atomic<bool> sawError{false};
+            QMutex frameMutex;
+            QImage latestReceived;
+
+            static void onGlobal(void* data, uint32_t id, uint32_t, const char* type, uint32_t, const spa_dict* props) {
+                auto* self = static_cast<ObsSimConsumer*>(data);
+                if (!type || std::strcmp(type, PW_TYPE_INTERFACE_Node) != 0 || !props) return;
+                const char* name = spa_dict_lookup(props, PW_KEY_NODE_NAME);
+                if (name && std::strcmp(name, "fohmedia_virtual_obstestaud") == 0) {
+                    self->targetNodeId.store(id);
+                }
+            }
+
+            static void onStateChanged(void* data, pw_stream_state /*old*/, pw_stream_state state, const char* /*err*/) {
+                auto* self = static_cast<ObsSimConsumer*>(data);
+                if (state == PW_STREAM_STATE_ERROR) {
+                    self->sawError.store(true);
+                }
+            }
+
+            static void onParamChanged(void* data, uint32_t id, const spa_pod* param) {
+                auto* self = static_cast<ObsSimConsumer*>(data);
+                if (!param || id != SPA_PARAM_Format) return;
+                spa_video_info_raw info{};
+                if (spa_format_video_raw_parse(param, &info) < 0) return;
+
+                uint8_t buf[1024];
+                spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+                const spa_pod* params[3];
+                params[0] = static_cast<const spa_pod*>(spa_pod_builder_add_object(
+                    &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+                    SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Header),
+                    SPA_PARAM_META_size, SPA_POD_Int(sizeof(spa_meta_header))
+                ));
+                params[1] = static_cast<const spa_pod*>(spa_pod_builder_add_object(
+                    &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+                    SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoCrop),
+                    SPA_PARAM_META_size, SPA_POD_Int(sizeof(spa_meta_region))
+                ));
+                params[2] = static_cast<const spa_pod*>(spa_pod_builder_add_object(
+                    &b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
+                    SPA_PARAM_BUFFERS_dataType, SPA_POD_Int(1 << SPA_DATA_MemPtr)
+                ));
+                pw_stream_update_params(self->stream, params, 3);
+            }
+
+            static void onProcess(void* data) {
+                auto* self = static_cast<ObsSimConsumer*>(data);
+                pw_buffer* b = pw_stream_dequeue_buffer(self->stream);
+                if (!b) return;
+                // Drain to newest buffer just like OBS 32.1.0 linux-pipewire camera on_process_cb
+                while (pw_buffer* newer = pw_stream_dequeue_buffer(self->stream)) {
+                    pw_stream_queue_buffer(self->stream, b);
+                    b = newer;
+                }
+                spa_data* d = &b->buffer->datas[0];
+                if ((d->chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY)) == 0 &&
+                    d->chunk->size >= 1920u * 1080u * 4u && d->data != nullptr) {
+                    QImage copy(static_cast<const uchar*>(d->data), 1920, 1080, 1920 * 4,
+                                QImage::Format_RGBA8888_Premultiplied);
+                    QImage detached = copy.copy();
+                    {
+                        QMutexLocker locker(&self->frameMutex);
+                        self->latestReceived = std::move(detached);
+                    }
+                    self->validFrames.fetch_add(1);
+                }
+                pw_stream_queue_buffer(self->stream, b);
+            }
+
+            static const spa_pod* buildObsEnumFormat(spa_pod_builder* cb, uint32_t w, uint32_t h, uint32_t fpsNum = 60, uint32_t fpsDen = 1) {
+                spa_rectangle rect = SPA_RECTANGLE(w, h);
+                spa_fraction fps = SPA_FRACTION(fpsNum, fpsDen);
+                return static_cast<const spa_pod*>(spa_pod_builder_add_object(
+                    cb, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+                    SPA_FORMAT_mediaType,      SPA_POD_Id(SPA_MEDIA_TYPE_video),
+                    SPA_FORMAT_mediaSubtype,   SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+                    SPA_FORMAT_VIDEO_format,   SPA_POD_Id(SPA_VIDEO_FORMAT_RGBA),
+                    SPA_FORMAT_VIDEO_size,     SPA_POD_CHOICE_RANGE_Rectangle(&rect, &rect, &rect),
+                    SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&fps, &fps, &fps)
+                ));
+            }
+
+            bool startAndConnect(uint32_t reqW = 1920, uint32_t reqH = 1080, bool doObsRenegotiate = true, uint32_t fpsNum = 60, uint32_t fpsDen = 1) {
+                loop = pw_thread_loop_new("obs-sim-loop", nullptr);
+                context = pw_context_new(pw_thread_loop_get_loop(loop), nullptr, 0);
+                pw_thread_loop_start(loop);
+                pw_thread_loop_lock(loop);
+                core = pw_context_connect(context, nullptr, 0);
+                if (!core) {
+                    pw_thread_loop_unlock(loop);
+                    return false;
+                }
+                registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
+                regEvents.version = PW_VERSION_REGISTRY_EVENTS;
+                regEvents.global = &ObsSimConsumer::onGlobal;
+                pw_registry_add_listener(registry, &regListener, &regEvents, this);
+                pw_thread_loop_unlock(loop);
+
+                QElapsedTimer waitReg;
+                waitReg.start();
+                while (targetNodeId.load() == PW_ID_ANY && waitReg.elapsed() < 1500) {
+                    QTest::qWait(10);
+                }
+                if (targetNodeId.load() == PW_ID_ANY) return false;
+
+                pw_thread_loop_lock(loop);
+                streamEvents.version = PW_VERSION_STREAM_EVENTS;
+                streamEvents.state_changed = &ObsSimConsumer::onStateChanged;
+                streamEvents.param_changed = &ObsSimConsumer::onParamChanged;
+                streamEvents.process = &ObsSimConsumer::onProcess;
+
+                stream = pw_stream_new(
+                    core,
+                    "OBS PipeWire Camera",
+                    pw_properties_new(
+                        PW_KEY_MEDIA_TYPE, "Video",
+                        PW_KEY_MEDIA_CATEGORY, "Capture",
+                        PW_KEY_MEDIA_ROLE, "Camera",
+                        nullptr
+                    )
+                );
+                pw_stream_add_listener(stream, &streamListener, &streamEvents, this);
+
+                uint8_t cbuf[512];
+                spa_pod_builder cb = SPA_POD_BUILDER_INIT(cbuf, sizeof(cbuf));
+                const spa_pod* cparams[1] = { buildObsEnumFormat(&cb, reqW, reqH, fpsNum, fpsDen) };
+                int r = pw_stream_connect(
+                    stream,
+                    PW_DIRECTION_INPUT,
+                    targetNodeId.load(),
+                    static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_INACTIVE),
+                    cparams,
+                    1
+                );
+                pw_stream_set_active(stream, true);
+                pw_thread_loop_unlock(loop);
+
+                if (r >= 0 && doObsRenegotiate) {
+                    QTest::qWait(2);
+                    pw_thread_loop_lock(loop);
+                    uint8_t rbuf[512];
+                    spa_pod_builder rb = SPA_POD_BUILDER_INIT(rbuf, sizeof(rbuf));
+                    const spa_pod* rparams[1] = { buildObsEnumFormat(&rb, reqW, reqH, fpsNum, fpsDen) };
+                    pw_stream_update_params(stream, rparams, 1);
+                    pw_thread_loop_unlock(loop);
+                }
+                return r >= 0;
+            }
+
+            void setActive(bool active) {
+                if (!loop || !stream) return;
+                pw_thread_loop_lock(loop);
+                pw_stream_set_active(stream, active);
+                pw_thread_loop_unlock(loop);
+            }
+
+            QImage snapshotFrame() {
+                QMutexLocker locker(&frameMutex);
+                return latestReceived;
+            }
+
+            void stop() {
+                if (!loop) return;
+                pw_thread_loop_lock(loop);
+                if (stream) {
+                    spa_hook_remove(&streamListener);
+                    pw_stream_disconnect(stream);
+                    pw_stream_destroy(stream);
+                    stream = nullptr;
+                }
+                if (registry) {
+                    spa_hook_remove(&regListener);
+                    pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry));
+                    registry = nullptr;
+                }
+                if (core) {
+                    pw_core_disconnect(core);
+                    core = nullptr;
+                }
+                pw_thread_loop_unlock(loop);
+                pw_thread_loop_stop(loop);
+                if (context) {
+                    pw_context_destroy(context);
+                    context = nullptr;
+                }
+                pw_thread_loop_destroy(loop);
+                loop = nullptr;
+            }
+
+            ~ObsSimConsumer() { stop(); }
+        };
+
+        // 2. Regression test for OBS saved-resolution mismatch (-22 "no more input formats"):
+        //    An old saved OBS source requesting 1920x640 fails negotiation and disconnects;
+        //    PipeWireFrameSink MUST NOT latch in ERROR or fail to wake for subsequent valid 1920x1080 OBS streams.
+        {
+            ObsSimConsumer badSavedObs;
+            if (!badSavedObs.startAndConnect(1920, 640, false)) {
+                QSKIP("PipeWire daemon unavailable in this test environment");
+            }
+            QTRY_VERIFY_WITH_TIMEOUT(badSavedObs.sawError.load(), 1500);
+            badSavedObs.stop();
+        }
+        QTest::qWait(50);
+        QCOMPARE(vOut->frameSink()->hasActiveConsumer(), false);
+
+        // 3. Connect real OBS 1920x1080@60 consumer (+ immediate OBS "Renegotiating stream" update_params):
+        //    Must receive Slide 0 (#1040DD blue background + white "AMAZING GRACE" lyrics text, NOT black/blank!).
+        ObsSimConsumer obs1;
+        QVERIFY(obs1.startAndConnect(1920, 1080, true, 60, 1));
+        QTRY_COMPARE_WITH_TIMEOUT(vOut->frameSink()->hasActiveConsumer(), true, 1500);
+
+        QImage rxBlue;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+            if (obs1.validFrames.load() < 1) return false;
+            rxBlue = obs1.snapshotFrame();
+            if (rxBlue.isNull()) return false;
+            const QColor corner = rxBlue.pixelColor(40, 40);
+            return qAbs(corner.red() - 0x10) <= 4 &&
+                   qAbs(corner.green() - 0x40) <= 4 &&
+                   qAbs(corner.blue() - 0xDD) <= 4 &&
+                   corner.alpha() == 255;
+        }()), 2000);
+
+        // Verify white lyrics glyphs ("AMAZING GRACE") rendered inside textBounds (100..1820, 100..980)
+        int whiteGlyphPixels = 0;
+        for (int y = 400; y <= 680; y += 2) {
+            for (int x = 300; x <= 1620; x += 2) {
+                const QColor c = rxBlue.pixelColor(x, y);
+                if (c.red() > 220 && c.green() > 220 && c.blue() > 220) {
+                    whiteGlyphPixels++;
+                }
+            }
+        }
+        QVERIFY2(whiteGlyphPixels > 80, "Expected visible white lyrics pixels on Slide 0 in OBS PipeWire frame");
+
+        // 4. Switch live to Slide 1 (3840x2160 4K ImageDefault layout scaling async MediaImageProvider photo to 1080p)
+        engine->jumpToSlide(1);
+        QImage rxPhoto;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+            rxPhoto = obs1.snapshotFrame();
+            if (rxPhoto.isNull()) return false;
+            const QColor center = rxPhoto.pixelColor(960, 540);
+            return qAbs(center.red() - 0x18) <= 4 &&
+                   qAbs(center.green() - 0x9A) <= 4 &&
+                   qAbs(center.blue() - 0xC4) <= 4 &&
+                   center.alpha() == 255;
+        }()), 2500);
+
+        // 5. Simulate OBS Scene Switch deactivation (pw_stream_set_active(false)) -> reactivation (true)
+        obs1.setActive(false);
+        QTRY_COMPARE_WITH_TIMEOUT(vOut->frameSink()->hasActiveConsumer(), false, 1500);
+        obs1.validFrames.store(0);
+        obs1.setActive(true);
+        QTRY_COMPARE_WITH_TIMEOUT(vOut->frameSink()->hasActiveConsumer(), true, 1500);
+        QTRY_VERIFY_WITH_TIMEOUT(obs1.validFrames.load() >= 2, 1500);
+
+        // 6. Disconnect OBS #1 completely, change slide while disconnected to Slide 2 (transparent key/alpha
+        //    lower-third overlay), then connect OBS #2 at 30 FPS (testing broadcast framerate enum choice +
+        //    stale-readback protection so OBS #2 gets Slide 2 immediately with alpha==0 background!).
+        obs1.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(vOut->frameSink()->hasActiveConsumer(), false, 1500);
+
+        engine->jumpToSlide(2);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        QTest::qWait(60);
+
+        ObsSimConsumer obs2;
+        QVERIFY(obs2.startAndConnect(1920, 1080, true, 30, 1));
+        QTRY_COMPARE_WITH_TIMEOUT(vOut->frameSink()->hasActiveConsumer(), true, 1500);
+
+        QImage rxOverlay;
+        int yellowOverlayPixels = 0;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+            if (obs2.validFrames.load() < 1) return false;
+            rxOverlay = obs2.snapshotFrame();
+            if (rxOverlay.isNull()) return false;
+            if (rxOverlay.pixelColor(40, 40).alpha() != 0) return false;
+            yellowOverlayPixels = 0;
+            for (int y = 760; y <= 980; y += 2) {
+                for (int x = 300; x <= 1620; x += 2) {
+                    const QColor c = rxOverlay.pixelColor(x, y);
+                    if (c.alpha() > 220 && c.red() > 220 && c.green() > 200 && c.blue() < 80) {
+                        yellowOverlayPixels++;
+                    }
+                }
+            }
+            return yellowOverlayPixels > 60;
+        }()), 2500);
+
+        obs2.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(vOut->frameSink()->hasActiveConsumer(), false, 1500);
+#endif
     }
 };
 

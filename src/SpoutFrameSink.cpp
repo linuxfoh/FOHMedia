@@ -38,6 +38,7 @@ static constexpr size_t kSpoutMinSenders = 10;
 static constexpr size_t kSpoutMaxSendersLimit = 256;
 static constexpr size_t kSpoutMaxNameLen = 256;
 static constexpr DWORD  kSpoutMutexTimeoutMs = 67;
+static constexpr DWORD  kSpoutFastLockTimeoutMs = 2;
 // Spout2 partnerId bit: GPU/GLDX-compatible texture sharing (bCPU = false, bGLDX = true)
 static constexpr uint32_t kSpoutPartnerIdGpuShared = 0x40000000u;
 
@@ -278,12 +279,18 @@ public:
                 srcTex->GetDesc(&srcDesc);
                 if (srcDesc.Width == 0 || srcDesc.Height == 0) return;
 
-                const bool locked = lockTextureAccess();
-                if (m_activeDevice != qtDevice ||
-                    !m_sharedTexture ||
-                    m_sharedFormat != srcDesc.Format ||
-                    static_cast<UINT>(m_width) != srcDesc.Width ||
-                    static_cast<UINT>(m_height) != srcDesc.Height) {
+                const bool needsRecreate =
+                    (m_activeDevice != qtDevice ||
+                     !m_sharedTexture ||
+                     m_sharedFormat != srcDesc.Format ||
+                     static_cast<UINT>(m_width) != srcDesc.Width ||
+                     static_cast<UINT>(m_height) != srcDesc.Height);
+                const bool locked = lockTextureAccess(needsRecreate ? kSpoutMutexTimeoutMs : kSpoutFastLockTimeoutMs);
+                if (!locked && !needsRecreate) {
+                    // Receiver stalled holding SpoutAccessMutex; drop this single frame rather than stalling GUI/native output for 67 ms.
+                    return;
+                }
+                if (needsRecreate) {
                     if (!recreateSharedTextureOnDevice(qtDevice,
                                                        srcDesc.Width,
                                                        srcDesc.Height,
@@ -437,9 +444,9 @@ private:
         return SUCCEEDED(hr) && m_fallbackDevice && m_fallbackContext;
     }
 
-    bool lockTextureAccess() {
+    bool lockTextureAccess(DWORD timeoutMs = kSpoutMutexTimeoutMs) {
         if (!m_accessMutex) return false;
-        const DWORD waitResult = WaitForSingleObject(m_accessMutex, kSpoutMutexTimeoutMs);
+        const DWORD waitResult = WaitForSingleObject(m_accessMutex, timeoutMs);
         return (waitResult == WAIT_OBJECT_0 || waitResult == WAIT_ABANDONED);
     }
 

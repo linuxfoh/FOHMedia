@@ -467,6 +467,8 @@ target_link_libraries(FOHMedia_GUITest PRIVATE fohmedia_core Qt6::Test)
 qt_add_resources(FOHMedia_GUITest "fohmedia_test_qml"
     PREFIX "/fohmedia"
     FILES
+        qml/LiveOutputWindow.qml
+        qml/SlidePreview.qml
         qml/TextDropShadow.qml
 )
 qt6_add_shaders(FOHMedia_GUITest "fohmedia_test_shaders"

@@ -315,7 +315,21 @@ bool imageHasEffectiveTransparency(const QImage& src) {
     if (!src.hasAlphaChannel()) {
         return false;
     }
-    const QImage argb = (src.format() == QImage::Format_ARGB32 || src.format() == QImage::Format_ARGB32_Premultiplied)
+    const QImage::Format fmt = src.format();
+    if (fmt == QImage::Format_RGBA8888 || fmt == QImage::Format_RGBA8888_Premultiplied) {
+        const int h = src.height();
+        const int w = src.width();
+        for (int y = 0; y < h; ++y) {
+            const uchar* row = src.constScanLine(y);
+            for (int x = 0; x < w; ++x) {
+                if (row[x * 4 + 3] < 255) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    const QImage argb = (fmt == QImage::Format_ARGB32 || fmt == QImage::Format_ARGB32_Premultiplied)
         ? src
         : src.convertToFormat(QImage::Format_ARGB32);
     const int h = argb.height();
@@ -336,6 +350,31 @@ QString castMediaCacheDir() {
     const QString dirPath = (base.isEmpty() ? QDir::tempPath() : base) + QStringLiteral("/cast_media_cache");
     QDir().mkpath(dirPath);
     return dirPath;
+}
+
+void pruneCastMediaCacheOnce() {
+    static std::atomic<bool> s_prunedOnce{false};
+    if (s_prunedOnce.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    constexpr qint64 kMaxCacheBytes = 2LL * 1024 * 1024 * 1024;     // 2 GiB cap
+    constexpr qint64 kTargetCacheBytes = 1536LL * 1024 * 1024;      // Prune down to 1.5 GiB
+    QDir dir(castMediaCacheDir());
+    QFileInfoList entries = dir.entryInfoList({QStringLiteral("*.mp4")}, QDir::Files, QDir::Time | QDir::Reversed);
+    qint64 totalBytes = 0;
+    for (const QFileInfo& fi : std::as_const(entries)) {
+        totalBytes += fi.size();
+    }
+    if (totalBytes <= kMaxCacheBytes) {
+        return;
+    }
+    for (const QFileInfo& fi : std::as_const(entries)) {
+        if (totalBytes <= kTargetCacheBytes) break;
+        const qint64 sz = fi.size();
+        if (QFile::remove(fi.absoluteFilePath())) {
+            totalBytes -= sz;
+        }
+    }
 }
 
 QString buildCastCacheMp4Path(const QFileInfo& fi, int maxDim, const char* tag) {
@@ -525,23 +564,92 @@ void ensureCachedMp4BuiltOnce(const QString& finalCachePath, BuilderFn&& builder
     builder();
 }
 
-bool isMp4WithinCastHardwareLevel(const QString& mp4Path, int maxLevelIdc = 52) {
+bool inspectMp4AvcStream(const QString& mp4Path, int maxLevelIdc, bool* outFoundAvcC = nullptr) {
+    if (outFoundAvcC) *outFoundAvcC = false;
     QFile f(mp4Path);
     if (!f.open(QIODevice::ReadOnly)) return false;
-    auto checkBuf = [](const QByteArray& buf) -> int {
-        const qsizetype idx = buf.indexOf(QByteArrayLiteral("avcC"));
-        if (idx >= 4 && idx + 8 <= buf.size()) {
-            return static_cast<int>(static_cast<unsigned char>(buf.at(idx + 7)));
-        }
-        return -1;
+    const qint64 fileSize = f.size();
+    if (fileSize < 16) return false;
+
+    auto readBe32 = [](const uchar* p) -> quint32 {
+        return (static_cast<quint32>(p[0]) << 24) |
+               (static_cast<quint32>(p[1]) << 16) |
+               (static_cast<quint32>(p[2]) << 8)  |
+               static_cast<quint32>(p[3]);
     };
-    const QByteArray head = f.read(64 * 1024);
-    int level = checkBuf(head);
-    if (level < 0 && f.size() > 64 * 1024) {
-        f.seek(std::max<qint64>(0, f.size() - 64 * 1024));
-        level = checkBuf(f.read(64 * 1024));
+    auto readBe64 = [&](const uchar* p) -> qint64 {
+        const quint64 hi = readBe32(p);
+        const quint64 lo = readBe32(p + 4);
+        return static_cast<qint64>((hi << 32) | lo);
+    };
+
+    qint64 pos = 0;
+    QByteArray moovBytes;
+    while (pos + 8 <= fileSize) {
+        if (!f.seek(pos)) break;
+        uchar hdr[16]{};
+        const qint64 got = f.read(reinterpret_cast<char*>(hdr), 16);
+        if (got < 8) break;
+
+        const quint32 sz32 = readBe32(hdr);
+        const QByteArray boxType(reinterpret_cast<const char*>(hdr + 4), 4);
+        qint64 boxSize = 0;
+        qint64 hdrLen = 8;
+        if (sz32 == 1) {
+            if (got < 16) break;
+            boxSize = readBe64(hdr + 8);
+            hdrLen = 16;
+        } else if (sz32 == 0) {
+            boxSize = fileSize - pos;
+        } else {
+            boxSize = static_cast<qint64>(sz32);
+        }
+
+        if (boxSize < hdrLen || pos + boxSize > fileSize) {
+            break;
+        }
+        if (boxType == QByteArrayLiteral("moov") && (boxSize - hdrLen) <= 32LL * 1024 * 1024) {
+            if (f.seek(pos + hdrLen)) {
+                moovBytes = f.read(boxSize - hdrLen);
+            }
+            break;
+        }
+        pos += boxSize;
     }
-    return level <= 0 || level <= maxLevelIdc;
+
+    if (moovBytes.isEmpty()) {
+        return false;
+    }
+
+    qsizetype searchFrom = 0;
+    while (true) {
+        const qsizetype idx = moovBytes.indexOf(QByteArrayLiteral("avcC"), searchFrom);
+        if (idx < 4 || idx + 8 > moovBytes.size()) {
+            break;
+        }
+        const auto* base = reinterpret_cast<const uchar*>(moovBytes.constData() + (idx - 4));
+        const quint32 avccSize = readBe32(base);
+        if (avccSize >= 15 && (idx - 4 + static_cast<qsizetype>(avccSize)) <= moovBytes.size()) {
+            const int configVersion = static_cast<int>(base[8]);
+            const int profileIdc = static_cast<int>(base[9]);
+            const int levelIdc = static_cast<int>(base[11]);
+            if (configVersion == 1 && levelIdc > 0) {
+                if (outFoundAvcC) *outFoundAvcC = true;
+                // Reject 10-bit / 4:2:2 / 4:4:4 H.264 profiles unsupported by Cast 8-bit hardware MediaCodec
+                const bool unsupportedChromaOrBitDepth =
+                    (profileIdc == 44 || profileIdc == 110 || profileIdc == 122 || profileIdc == 244);
+                return !unsupportedChromaOrBitDepth && (levelIdc <= maxLevelIdc);
+            }
+        }
+        searchFrom = idx + 4;
+    }
+    return false;
+}
+
+bool isMp4WithinCastHardwareLevel(const QString& mp4Path, int maxLevelIdc = 52) {
+    bool hasAvc = false;
+    const bool ok = inspectMp4AvcStream(mp4Path, maxLevelIdc, &hasAvc);
+    return hasAvc && ok;
 }
 
 /// Convert an even-dimension QImage once into contiguous BT.709 limited-range NV12 planes (Y followed by UV).
@@ -898,6 +1006,7 @@ bool encodeStillImageToMp4(const QImage& srcImg, const QRect& contentRect, const
                 {},
                 {QStringLiteral("-vf"), padFilter,
                  QStringLiteral("-c:v"), QStringLiteral("libx264"),
+                 QStringLiteral("-threads"), QStringLiteral("2"),
                  QStringLiteral("-bf"), QStringLiteral("0"),
                  QStringLiteral("-g"), QStringLiteral("60"),
                  QStringLiteral("-preset"), QStringLiteral("veryfast"),
@@ -1030,12 +1139,12 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
             maxRateKbps = std::clamp(budgetKbps, 400, maxRateKbps);
         }
         const int bufSizeKbps = maxRateKbps * 2;
+        const int targetRateKbps = std::max(350, (maxRateKbps * 4) / 5);
         const QString vfExpr = QStringLiteral(
             "scale='min(%1,iw)':'min(%2,ih)':force_original_aspect_ratio=decrease,"
             "scale=trunc(iw/2)*2:trunc(ih/2)*2").arg(maxW).arg(maxH);
 
 #if defined(Q_OS_LINUX)
-        const int targetRateKbps = std::max(350, (maxRateKbps * 4) / 5);
         // 1a. Linux GPU hardware transcoding (VA-API for Intel/AMD, NVENC for NVIDIA) keeps CPU near 0%
         //     during live 60/120 Hz presentations while matching exact Cast VBR & Level <= 5.1/5.2 caps.
         const QString vaapiNode = findLinuxVaapiRenderNode();
@@ -1105,6 +1214,75 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
             }
             QFile::remove(tmpPath);
         }
+#elif defined(Q_OS_MACOS)
+        // 1a. macOS Apple Silicon / Intel hardware VideoToolbox transcoding keeps CPU near 0% during live shows
+        {
+            QFile::remove(tmpPath);
+            QProcess vtProc;
+            vtProc.start(ffmpegExe, {
+                QStringLiteral("-nostdin"),
+                QStringLiteral("-v"), QStringLiteral("error"),
+                QStringLiteral("-y"),
+                QStringLiteral("-hwaccel"), QStringLiteral("videotoolbox"),
+                QStringLiteral("-i"), inVideoPath,
+                QStringLiteral("-an"),
+                QStringLiteral("-vf"), vfExpr,
+                QStringLiteral("-c:v"), QStringLiteral("h264_videotoolbox"),
+                QStringLiteral("-realtime"), QStringLiteral("0"),
+                QStringLiteral("-allow_sw"), QStringLiteral("1"),
+                QStringLiteral("-b:v"), QStringLiteral("%1k").arg(targetRateKbps),
+                QStringLiteral("-maxrate"), QStringLiteral("%1k").arg(maxRateKbps),
+                QStringLiteral("-bufsize"), QStringLiteral("%1k").arg(bufSizeKbps),
+                QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                QStringLiteral("-profile:v"), QStringLiteral("high"),
+                QStringLiteral("-level:v"), QStringLiteral("5.1"),
+                QStringLiteral("-movflags"), QStringLiteral("+faststart"),
+                tmpPath
+            });
+            if (vtProc.waitForFinished(180000) &&
+                vtProc.exitStatus() == QProcess::NormalExit &&
+                vtProc.exitCode() == 0) {
+                const qint64 outBytes = QFileInfo(tmpPath).size();
+                if (outBytes > 256 && outBytes <= kMaxCastVideoCeilingBytes &&
+                    isMp4WithinCastHardwareLevel(tmpPath)) {
+                    return commitTempCacheFile(tmpPath, finalCachePath);
+                }
+            }
+            QFile::remove(tmpPath);
+        }
+#elif defined(Q_OS_WIN)
+        // 1a. Windows GPU hardware transcoding (NVIDIA NVENC, Intel QSV, AMD AMF)
+        for (const QString& hwCodec : {QStringLiteral("h264_nvenc"), QStringLiteral("h264_qsv"), QStringLiteral("h264_amf")}) {
+            QFile::remove(tmpPath);
+            QProcess hwProc;
+            hwProc.start(ffmpegExe, {
+                QStringLiteral("-nostdin"),
+                QStringLiteral("-v"), QStringLiteral("error"),
+                QStringLiteral("-y"),
+                QStringLiteral("-hwaccel"), QStringLiteral("auto"),
+                QStringLiteral("-i"), inVideoPath,
+                QStringLiteral("-an"),
+                QStringLiteral("-vf"), vfExpr,
+                QStringLiteral("-c:v"), hwCodec,
+                QStringLiteral("-b:v"), QStringLiteral("%1k").arg(targetRateKbps),
+                QStringLiteral("-maxrate"), QStringLiteral("%1k").arg(maxRateKbps),
+                QStringLiteral("-bufsize"), QStringLiteral("%1k").arg(bufSizeKbps),
+                QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                QStringLiteral("-level:v"), QStringLiteral("5.1"),
+                QStringLiteral("-movflags"), QStringLiteral("+faststart"),
+                tmpPath
+            });
+            if (hwProc.waitForFinished(180000) &&
+                hwProc.exitStatus() == QProcess::NormalExit &&
+                hwProc.exitCode() == 0) {
+                const qint64 outBytes = QFileInfo(tmpPath).size();
+                if (outBytes > 256 && outBytes <= kMaxCastVideoCeilingBytes &&
+                    isMp4WithinCastHardwareLevel(tmpPath)) {
+                    return commitTempCacheFile(tmpPath, finalCachePath);
+                }
+            }
+            QFile::remove(tmpPath);
+        }
 #endif
 
         QProcess proc;
@@ -1116,6 +1294,7 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
             QStringLiteral("-an"),
             QStringLiteral("-vf"), vfExpr,
             QStringLiteral("-c:v"), QStringLiteral("libx264"),
+            QStringLiteral("-threads"), QStringLiteral("2"),
             QStringLiteral("-preset"), QStringLiteral("veryfast"),
             QStringLiteral("-crf"), QStringLiteral("23"),
             QStringLiteral("-maxrate"), QStringLiteral("%1k").arg(maxRateKbps),
@@ -1282,19 +1461,9 @@ QByteArray escapeJsonStringContent(const QString& str) {
     return str.toUtf8();
 }
 
-QList<QByteArray> chunkEncodedBytes(const QString& mediaId,
-                                    const QString& mimeType,
-                                    const QByteArray& encoded) {
-    QList<QByteArray> out;
-    if (encoded.isEmpty()) return out;
-
-    // Cast V2 max message payload is 64 KB; 42 KB raw -> 56 KB base64 + JSON envelope stays safely under limit.
-    constexpr qsizetype kRawChunkBytes = 42 * 1024;
-    static_assert(kRawChunkBytes % 3 == 0, "Raw chunk size must be divisible by 3 to avoid mid-stream base64 padding");
-    const int totalChunks = static_cast<int>((encoded.size() + kRawChunkBytes - 1) / kRawChunkBytes);
-    out.reserve(totalChunks);
-
-    // Pre-build static UTF-8 JSON prefix once (avoids per-chunk UTF-16 QString + QJsonObject round-trips)
+QByteArray buildMediaChunkJsonPrefix(const QString& mediaId,
+                                     const QString& mimeType,
+                                     int totalChunks) {
     QByteArray prefix;
     prefix.reserve(96 + mediaId.size() + mimeType.size());
     prefix.append("{\"type\":\"media_chunk\",\"mediaId\":\"");
@@ -1304,32 +1473,104 @@ QList<QByteArray> chunkEncodedBytes(const QString& mediaId,
     prefix.append("\",\"totalChunks\":");
     prefix.append(QByteArray::number(totalChunks));
     prefix.append(",\"chunkIndex\":");
+    return prefix;
+}
 
-    const char* rawPtr = encoded.constData();
-    const qsizetype totalSize = encoded.size();
-
-    for (int idx = 0; idx < totalChunks; ++idx) {
-        const qsizetype offset = static_cast<qsizetype>(idx) * kRawChunkBytes;
-        const qsizetype sliceLen = std::min<qsizetype>(kRawChunkBytes, totalSize - offset);
-        const QByteArray b64 = QByteArray::fromRawData(rawPtr + offset, sliceLen).toBase64();
-
-        QByteArray chunkJson;
-        chunkJson.reserve(prefix.size() + b64.size() + 24);
-        chunkJson.append(prefix);
-        chunkJson.append(QByteArray::number(idx));
-        chunkJson.append(",\"data\":\"");
-        chunkJson.append(b64);
-        chunkJson.append("\"}");
-        out.append(std::move(chunkJson));
+PreparedCastMedia makeDiskPreparedMedia(const QString& mediaId,
+                                        const QString& mimeType,
+                                        const QString& diskPath) {
+    const QFileInfo fi(diskPath);
+    if (!fi.exists() || !fi.isFile() || fi.size() <= 0) {
+        return {};
     }
+    static_assert(PreparedCastMedia::kRawChunkBytes % 3 == 0,
+                  "Raw chunk size must be divisible by 3 to avoid mid-stream base64 padding");
+    PreparedCastMedia out;
+    out.mediaId = mediaId;
+    out.mimeType = mimeType;
+    out.diskFilePath = diskPath;
+    out.totalRawBytes = fi.size();
+    out.totalChunks = static_cast<int>(
+        (out.totalRawBytes + PreparedCastMedia::kRawChunkBytes - 1) / PreparedCastMedia::kRawChunkBytes);
+    out.jsonPrefixUtf8 = buildMediaChunkJsonPrefix(mediaId, mimeType, out.totalChunks);
+    return out;
+}
+
+PreparedCastMedia makeInMemoryPreparedMedia(const QString& mediaId,
+                                            const QString& mimeType,
+                                            QByteArray&& bytes) {
+    if (bytes.isEmpty()) {
+        return {};
+    }
+    PreparedCastMedia out;
+    out.mediaId = mediaId;
+    out.mimeType = mimeType;
+    out.totalRawBytes = bytes.size();
+    out.inMemoryBytes = std::move(bytes);
+    out.totalChunks = static_cast<int>(
+        (out.totalRawBytes + PreparedCastMedia::kRawChunkBytes - 1) / PreparedCastMedia::kRawChunkBytes);
+    out.jsonPrefixUtf8 = buildMediaChunkJsonPrefix(mediaId, mimeType, out.totalChunks);
     return out;
 }
 } // namespace
 
-QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
-                                          const QString& filePath,
-                                          int maxDim,
-                                          bool cover16x9) {
+bool isCastCompatibleAvcMp4(const QString& mp4Path, int maxLevelIdc) {
+    bool hasAvc = false;
+    const bool ok = inspectMp4AvcStream(mp4Path, maxLevelIdc, &hasAvc);
+    return hasAvc && ok;
+}
+
+QByteArray PreparedCastMedia::buildChunkPayload(int chunkIndex, QFile* reusableOpenFile) const {
+    if (!isValid() || chunkIndex < 0 || chunkIndex >= totalChunks) {
+        return {};
+    }
+
+    const qint64 offset = static_cast<qint64>(chunkIndex) * static_cast<qint64>(kRawChunkBytes);
+    if (offset >= totalRawBytes) {
+        return {};
+    }
+    const qsizetype sliceLen = static_cast<qsizetype>(
+        std::min<qint64>(kRawChunkBytes, totalRawBytes - offset));
+
+    QByteArray b64;
+    if (!diskFilePath.isEmpty()) {
+        QFile localFile;
+        QFile* f = reusableOpenFile ? reusableOpenFile : &localFile;
+        if (!f->isOpen()) {
+            f->setFileName(diskFilePath);
+            if (!f->open(QIODevice::ReadOnly)) {
+                return {};
+            }
+        }
+        if (f->pos() != offset && !f->seek(offset)) {
+            return {};
+        }
+        const QByteArray rawSlice = f->read(sliceLen);
+        if (rawSlice.isEmpty()) {
+            return {};
+        }
+        b64 = rawSlice.toBase64();
+    } else {
+        if (offset + sliceLen > inMemoryBytes.size()) {
+            return {};
+        }
+        b64 = QByteArray::fromRawData(inMemoryBytes.constData() + offset, sliceLen).toBase64();
+    }
+
+    QByteArray chunkJson;
+    chunkJson.reserve(jsonPrefixUtf8.size() + b64.size() + 24);
+    chunkJson.append(jsonPrefixUtf8);
+    chunkJson.append(QByteArray::number(chunkIndex));
+    chunkJson.append(",\"data\":\"");
+    chunkJson.append(b64);
+    chunkJson.append("\"}");
+    return chunkJson;
+}
+
+PreparedCastMedia prepareCastMediaSource(const QString& mediaId,
+                                         const QString& filePath,
+                                         int maxDim,
+                                         bool cover16x9) {
     if (mediaId.isEmpty() || filePath.isEmpty()) {
         return {};
     }
@@ -1339,6 +1580,8 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
         return {};
     }
 
+    pruneCastMediaCacheOnce();
+
     const QSize maxEnv = maxEnvelopeForCastDim(maxDim);
     const int maxW = maxEnv.width();
     const int maxH = maxEnv.height();
@@ -1346,17 +1589,17 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
     // ── Path 1: Video Assets (Background loops & Foreground Media Slide videos) ──
     if (isVideoFilePath(filePath)) {
         const QString ext = fi.suffix().toLower();
-        const bool isCastNativeContainer =
-            (ext == QLatin1String("mp4") || ext == QLatin1String("m4v") || ext == QLatin1String("webm"));
+        const bool isWebm = (ext == QLatin1String("webm"));
+        const bool isMp4Container = (ext == QLatin1String("mp4") || ext == QLatin1String("m4v"));
 
-        // Fast zero-transcode passthrough when already Cast-native, within 48 MiB, and at 4K maxDim
-        if (isCastNativeContainer && fi.size() <= kMaxDirectCastVideoBytes && maxW >= 3840) {
-            QFile rawVideo(filePath);
-            if (rawVideo.open(QIODevice::ReadOnly)) {
-                const QString mime = (ext == QLatin1String("webm"))
-                    ? QStringLiteral("video/webm")
-                    : QStringLiteral("video/mp4");
-                return chunkEncodedBytes(mediaId, mime, rawVideo.readAll());
+        // Fast zero-transcode passthrough when already Cast-compatible (`.webm` or 8-bit H.264 Level <= 5.2 `.mp4`),
+        // within 48 MiB, and at 4K maxDim — zero file readAll() on host!
+        if (fi.size() <= kMaxDirectCastVideoBytes && maxW >= 3840) {
+            if (isWebm) {
+                return makeDiskPreparedMedia(mediaId, QStringLiteral("video/webm"), filePath);
+            }
+            if (isMp4Container && isCastCompatibleAvcMp4(filePath, 52)) {
+                return makeDiskPreparedMedia(mediaId, QStringLiteral("video/mp4"), filePath);
             }
         }
 
@@ -1368,26 +1611,27 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
             });
         }
         if (QFileInfo::exists(cacheMp4) && QFileInfo(cacheMp4).size() > 256) {
-            QFile cachedFile(cacheMp4);
-            if (cachedFile.open(QIODevice::ReadOnly)) {
-                return chunkEncodedBytes(mediaId, QStringLiteral("video/mp4"), cachedFile.readAll());
-            }
+            return makeDiskPreparedMedia(mediaId, QStringLiteral("video/mp4"), cacheMp4);
         }
 
         // Last-resort passthrough if transcoding tools were unavailable on a Cast-native container
-        if (isCastNativeContainer && fi.size() <= 110LL * 1024 * 1024) {
-            QFile rawVideo(filePath);
-            if (rawVideo.open(QIODevice::ReadOnly)) {
-                const QString mime = (ext == QLatin1String("webm"))
-                    ? QStringLiteral("video/webm")
-                    : QStringLiteral("video/mp4");
-                return chunkEncodedBytes(mediaId, mime, rawVideo.readAll());
-            }
+        if ((isWebm || isMp4Container) && fi.size() <= 110LL * 1024 * 1024) {
+            const QString mime = isWebm ? QStringLiteral("video/webm") : QStringLiteral("video/mp4");
+            return makeDiskPreparedMedia(mediaId, mime, filePath);
         }
         return {};
     }
 
     // ── Path 2: Still Image Assets ──
+    const char* stillCacheTag = cover16x9 ? "cast_img_mp4_v7_bg" : "cast_img_mp4_v7_fg";
+    const QString stillCacheMp4 = buildCastCacheMp4Path(fi, maxW, stillCacheTag);
+
+    // Any existing cached MP4 for this exact (canonicalPath, size, mtime, maxW, bg/fg) was already
+    // verified opaque when encoded — return immediately in <0.1 ms for JPEGs, BMPs, AND opaque PNGs/WebPs!
+    if (QFileInfo::exists(stillCacheMp4) && QFileInfo(stillCacheMp4).size() > 256) {
+        return makeDiskPreparedMedia(mediaId, QStringLiteral("video/mp4"), stillCacheMp4);
+    }
+
     QImageReader reader(filePath);
     reader.setAutoTransform(true);
     if (!reader.canRead()) {
@@ -1400,20 +1644,8 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
     const bool fitsWithinMaxBox = rawSize.isValid() &&
                                   rawSize.width() <= maxW &&
                                   rawSize.height() <= maxH;
-
-    // Formats that cannot carry alpha (JPEG/BMP) can hit the persistent 4K MP4 disk cache
-    // immediately without even decoding the source image on repeat presentations!
     const bool formatNeverHasAlpha =
         (srcFormat == "jpeg" || srcFormat == "jpg" || srcFormat == "bmp");
-    const char* stillCacheTag = cover16x9 ? "cast_img_mp4_v7_bg" : "cast_img_mp4_v7_fg";
-    const QString stillCacheMp4 = buildCastCacheMp4Path(fi, maxW, stillCacheTag);
-
-    if (formatNeverHasAlpha && QFileInfo::exists(stillCacheMp4) && QFileInfo(stillCacheMp4).size() > 256) {
-        QFile cachedFile(stillCacheMp4);
-        if (cachedFile.open(QIODevice::ReadOnly)) {
-            return chunkEncodedBytes(mediaId, QStringLiteral("video/mp4"), cachedFile.readAll());
-        }
-    }
 
     if (rawSize.isValid()) {
         const bool rot90 = (reader.transformation() & QImageIOHandler::TransformationRotate90) != 0;
@@ -1440,15 +1672,9 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
 
     const bool hasAlpha = !formatNeverHasAlpha && imageHasEffectiveTransparency(img);
     if (hasAlpha) {
-        // Part 1 Speed Fix: stream unscaled translucent PNGs straight from disk (< 1 ms, zero libpng stall)
+        // Stream unscaled translucent PNGs straight from disk (< 1 ms, zero libpng stall)
         if (noExifTransform && fitsWithinMaxBox && srcFormat == "png" && fi.size() <= 24LL * 1024 * 1024) {
-            QFile rawPng(filePath);
-            if (rawPng.open(QIODevice::ReadOnly)) {
-                const QByteArray rawBytes = rawPng.readAll();
-                if (!rawBytes.isEmpty()) {
-                    return chunkEncodedBytes(mediaId, QStringLiteral("image/png"), rawBytes);
-                }
-            }
+            return makeDiskPreparedMedia(mediaId, QStringLiteral("image/png"), filePath);
         }
         if (img.width() > maxW || img.height() > maxH) {
             img = img.scaled(maxW, maxH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
@@ -1460,10 +1686,11 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
         writer.setQuality(70); // Fast zlib level 3 (~4x faster than default level 6/9)
         const bool saved = writer.write(img);
         buffer.close();
-        return saved ? chunkEncodedBytes(mediaId, QStringLiteral("image/png"), pngBytes) : QList<QByteArray>{};
+        return saved ? makeInMemoryPreparedMedia(mediaId, QStringLiteral("image/png"), std::move(pngBytes))
+                     : PreparedCastMedia{};
     }
 
-    // Opaque still image -> Option B disk-cached uniform-canvas H.264 fMP4 for native 4K hardware <video> plane
+    // Opaque still image -> disk-cached uniform-canvas H.264 fMP4 for native 4K hardware <video> plane
     if (!QFileInfo::exists(stillCacheMp4) || QFileInfo(stillCacheMp4).size() <= 256) {
         QRect contentRect;
         const QImage uniformCanvas = prepareUniformCastStillCanvas(img, maxEnv, cover16x9, &contentRect);
@@ -1474,10 +1701,7 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
         }
     }
     if (QFileInfo::exists(stillCacheMp4) && QFileInfo(stillCacheMp4).size() > 256) {
-        QFile cachedFile(stillCacheMp4);
-        if (cachedFile.open(QIODevice::ReadOnly)) {
-            return chunkEncodedBytes(mediaId, QStringLiteral("video/mp4"), cachedFile.readAll());
-        }
+        return makeDiskPreparedMedia(mediaId, QStringLiteral("video/mp4"), stillCacheMp4);
     }
 
     // Graceful fallback if H.264 encoder is unavailable in a minimal headless environment
@@ -1489,13 +1713,39 @@ QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
     writer.setOptimizedWrite(true);
     const bool saved = writer.write(img);
     buffer.close();
-    return saved ? chunkEncodedBytes(mediaId, QStringLiteral("image/jpeg"), jpgBytes) : QList<QByteArray>{};
+    return saved ? makeInMemoryPreparedMedia(mediaId, QStringLiteral("image/jpeg"), std::move(jpgBytes))
+                 : PreparedCastMedia{};
+}
+
+QList<QByteArray> buildMediaChunkPayloads(const QString& mediaId,
+                                          const QString& filePath,
+                                          int maxDim,
+                                          bool cover16x9) {
+    const PreparedCastMedia src = prepareCastMediaSource(mediaId, filePath, maxDim, cover16x9);
+    if (!src.isValid()) {
+        return {};
+    }
+    QList<QByteArray> out;
+    out.reserve(src.totalChunks);
+    QFile openFile;
+    for (int i = 0; i < src.totalChunks; ++i) {
+        QByteArray chunk = src.buildChunkPayload(i, src.isDiskBacked() ? &openFile : nullptr);
+        if (chunk.isEmpty()) {
+            return {};
+        }
+        out.append(std::move(chunk));
+    }
+    return out;
 }
 
 namespace {
 std::atomic<bool>& castPrewarmEnabledFlag() {
     static std::atomic<bool> flag{true};
     return flag;
+}
+std::atomic<int>& castPrewarmMaxDimValue() {
+    static std::atomic<int> dim{3840};
+    return dim;
 }
 QMutex& prewarmMutex() {
     static QMutex m;
@@ -1509,6 +1759,7 @@ QThreadPool& prewarmPool() {
     static QThreadPool* pool = []() {
         auto* p = new QThreadPool();
         p->setMaxThreadCount(1); // Single low-impact background worker; never starves live Cast encodes
+        p->setThreadPriority(QThread::LowPriority);
         p->setExpiryTimeout(15000);
         return p;
     }();
@@ -1520,15 +1771,18 @@ void warmCastMediaDiskCacheSync(const QString& fullPath, int maxDim, bool cover1
     const QFileInfo fi(fullPath);
     if (!fi.exists() || !fi.isFile() || fi.size() <= 0) return;
 
+    pruneCastMediaCacheOnce();
+
     const QSize maxEnv = maxEnvelopeForCastDim(maxDim);
     const int maxW = maxEnv.width();
     const int maxH = maxEnv.height();
 
     if (isVideoFilePath(fullPath)) {
         const QString ext = fi.suffix().toLower();
-        const bool isCastNative =
-            (ext == QLatin1String("mp4") || ext == QLatin1String("m4v") || ext == QLatin1String("webm"));
-        if (isCastNative && fi.size() <= kMaxDirectCastVideoBytes && maxW >= 3840) {
+        const bool isWebm = (ext == QLatin1String("webm"));
+        const bool isMp4Container = (ext == QLatin1String("mp4") || ext == QLatin1String("m4v"));
+        if (fi.size() <= kMaxDirectCastVideoBytes && maxW >= 3840 &&
+            (isWebm || (isMp4Container && isCastCompatibleAvcMp4(fullPath, 52)))) {
             return; // Streams directly from disk in <1 ms
         }
         const QString cacheMp4 = buildCastCacheMp4Path(fi, maxW, "cast_vid_v2");
@@ -1596,8 +1850,18 @@ bool isCastPrewarmEnabled() {
     return castPrewarmEnabledFlag().load(std::memory_order_relaxed);
 }
 
+void setCastPrewarmMaxDim(int maxDim) {
+    const int clamped = std::clamp(maxDim > 0 ? maxDim : 3840, 640, 3840);
+    castPrewarmMaxDimValue().store(clamped, std::memory_order_relaxed);
+}
+
+int castPrewarmMaxDim() {
+    return castPrewarmMaxDimValue().load(std::memory_order_relaxed);
+}
+
 void prewarmCastMediaCacheAsync(const QString& filePathOrMediaId, int maxDim, bool cover16x9) {
     if (!isCastPrewarmEnabled() || filePathOrMediaId.isEmpty() || QCoreApplication::closingDown()) return;
+    const int effMaxDim = (maxDim > 0) ? maxDim : castPrewarmMaxDim();
 
     QString fullPath = filePathOrMediaId;
     if (fullPath.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
@@ -1609,16 +1873,17 @@ void prewarmCastMediaCacheAsync(const QString& filePathOrMediaId, int maxDim, bo
     const QFileInfo fi(fullPath);
     if (!fi.exists() || !fi.isFile() || fi.size() <= 0) return;
 
-    const QSize maxEnv = maxEnvelopeForCastDim(maxDim);
+    const QSize maxEnv = maxEnvelopeForCastDim(effMaxDim);
     const int maxW = maxEnv.width();
 
     // Fast non-blocking check so already-cached or direct-passthrough files cost <0.02 ms
     QString targetCachePath;
     if (isVideoFilePath(fullPath)) {
         const QString ext = fi.suffix().toLower();
-        const bool isCastNative =
-            (ext == QLatin1String("mp4") || ext == QLatin1String("m4v") || ext == QLatin1String("webm"));
-        if (isCastNative && fi.size() <= kMaxDirectCastVideoBytes && maxW >= 3840) {
+        const bool isWebm = (ext == QLatin1String("webm"));
+        const bool isMp4Container = (ext == QLatin1String("mp4") || ext == QLatin1String("m4v"));
+        if (fi.size() <= kMaxDirectCastVideoBytes && maxW >= 3840 &&
+            (isWebm || (isMp4Container && isCastCompatibleAvcMp4(fullPath, 52)))) {
             return;
         }
         targetCachePath = buildCastCacheMp4Path(fi, maxW, "cast_vid_v2");

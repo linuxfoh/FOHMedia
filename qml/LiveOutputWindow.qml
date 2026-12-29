@@ -7,7 +7,7 @@ import QtMultimedia
 Rectangle {
     id: root
     color: {
-        if (root.isBlankOutput) return "#000000"
+        if (root.isBlankOutput) return root.transparentWhenBlank ? "transparent" : "#000000"
         if (root.isTransparentLayout) return "transparent"
         if (root.clearBackground) return "#000000"
         if (root.layoutProps && root.layoutProps.backgroundColor !== undefined) {
@@ -61,6 +61,7 @@ Rectangle {
     }
 
     property string layoutName: ""
+    property bool transparentWhenBlank: false
     readonly property bool isBlankOutput: root.layoutName === "" || root.layoutName === "Disabled"
     property string slideText: ""
     property string nextSlideText: ""
@@ -150,6 +151,7 @@ Rectangle {
     property bool pendingDissolve: false
     property bool pendingCut: false
     property bool useShaderDissolve: false
+    property bool twoPhasePreloaded: false
     readonly property bool twoPhaseRunning: fadeAnim.running || slideXAnim.running || slideYAnim.running
     readonly property bool anyTransitionRunning: dissolving || pendingDissolve || pendingCut || twoPhaseRunning || bgOpacityAnim.running
 
@@ -215,6 +217,7 @@ Rectangle {
         root.pendingCut = false;
         root.dissolving = false;
         root.useShaderDissolve = false;
+        root.twoPhasePreloaded = false;
     }
 
     function commitPendingCut() {
@@ -478,32 +481,48 @@ Rectangle {
             return;
         }
 
-        // Two-phase GPU-accelerated transitions (Fade, Slide Left/Right/Up/Down)
+        // Two-phase GPU-accelerated transitions (Fade, Slide Left/Right/Up/Down).
+        // When the incoming slide carries foreground media (image/video), pre-stage it on the
+        // inactive layer at opacity 0 during Phase 1 so MediaImageProvider / MediaPlayer decodes
+        // Frame 0 concurrently while the outgoing layer animates out.
         stopAllTransitions();
-        clearInactiveLayer(currentInactive);
+        const preloadIncoming = (root.effectiveForegroundMedia !== "");
+        root.twoPhasePreloaded = preloadIncoming;
+        if (preloadIncoming) {
+            setLayerContent(currentInactive, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia, root.clearForeground);
+            currentInactive.x = 0;
+            currentInactive.y = 0;
+            currentInactive.opacity = 0.0;
+            currentInactive.visible = true;
+        } else {
+            clearInactiveLayer(currentInactive);
+        }
         currentActive.x = 0;
         currentActive.y = 0;
         currentActive.opacity = 1.0;
         currentActive.visible = true;
 
+        let phase2Target = preloadIncoming ? currentInactive : currentActive;
         if (root.transitionType === "Fade") {
             fadeOutAnim.target = currentActive;
-            fadeInAnim.target = currentActive;
+            fadeInAnim.target = phase2Target;
             fadeAnim.start();
         } else if (root.transitionType === "Slide Left" || root.transitionType === "Slide Right") {
             root.slideOutOffset = (root.transitionType === "Slide Left") ? -root.width : root.width;
             root.slideInStartOffset = -root.slideOutOffset;
             slideOutXAnim.target = currentActive;
-            slideInXAnim.target = currentActive;
+            slideInXAnim.target = phase2Target;
             slideXAnim.start();
         } else if (root.transitionType === "Slide Up" || root.transitionType === "Slide Down") {
             root.slideOutOffset = (root.transitionType === "Slide Up") ? -root.height : root.height;
             root.slideInStartOffset = -root.slideOutOffset;
             slideOutYAnim.target = currentActive;
-            slideInYAnim.target = currentActive;
+            slideInYAnim.target = phase2Target;
             slideYAnim.start();
         } else {
             // Unknown transition string: fall back cleanly to Cut
+            root.twoPhasePreloaded = false;
+            clearInactiveLayer(currentInactive);
             syncDisplayedFromTarget();
             setLayerContent(currentActive, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia, root.clearForeground);
         }
@@ -516,9 +535,10 @@ Rectangle {
                lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm")
     }
 
+    readonly property bool allowDeckBackground: !(root.layoutProps && root.layoutProps.allowDeckBackground === false)
     readonly property string effectiveBackgroundVideo: {
         if (root.isBlankOutput || root.isTransparentLayout) return ""
-        if (!root.isStage && root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia)) {
+        if (!root.isStage && root.allowDeckBackground && root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia)) {
             return root.globalBackgroundMedia
         }
         if (root.layoutProps && root.layoutProps.backgroundUrl && isVideo(root.layoutProps.backgroundUrl)) {
@@ -820,7 +840,7 @@ Rectangle {
         sharedLayoutProps: root.layoutProps
         slideText: ""
         nextSlideText: ""
-        globalBackgroundMedia: root.isStage ? "" : root.globalBackgroundMedia
+        globalBackgroundMedia: (root.isStage || !root.allowDeckBackground) ? "" : root.globalBackgroundMedia
         showBackground: !root.isTransparentLayout && !root.hasGlobalVideo
 
         renderBackground: !root.isTransparentLayout && !root.hasGlobalVideo
@@ -1065,12 +1085,25 @@ Rectangle {
         }
         ScriptAction {
             script: {
-                let layer = root.activeLayer;
-                root.syncDisplayedFromTarget();
-                root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia, root.clearForeground);
-                layer.x = 0;
-                layer.y = 0;
-                layer.opacity = 0.0;
+                if (root.twoPhasePreloaded) {
+                    let outgoing = root.activeLayer;
+                    root.activeIsA = !root.activeIsA;
+                    root.twoPhasePreloaded = false;
+                    root.syncDisplayedFromTarget();
+                    root.clearInactiveLayer(outgoing);
+                    let incoming = root.activeLayer;
+                    incoming.x = 0;
+                    incoming.y = 0;
+                    incoming.opacity = 0.0;
+                    incoming.visible = true;
+                } else {
+                    let layer = root.activeLayer;
+                    root.syncDisplayedFromTarget();
+                    root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia, root.clearForeground);
+                    layer.x = 0;
+                    layer.y = 0;
+                    layer.opacity = 0.0;
+                }
             }
         }
         OpacityAnimator {
@@ -1079,6 +1112,10 @@ Rectangle {
             from: 0.0
             to: 1.0
             duration: Math.max(1, root.transitionDurationMs / 2)
+        }
+        onFinished: {
+            root.twoPhasePreloaded = false;
+            root.activeLayer.opacity = 1.0;
         }
     }
 
@@ -1097,12 +1134,25 @@ Rectangle {
         }
         ScriptAction {
             script: {
-                let layer = root.activeLayer;
-                root.syncDisplayedFromTarget();
-                root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia, root.clearForeground);
-                layer.x = root.slideInStartOffset;
-                layer.y = 0;
-                layer.opacity = 1.0;
+                if (root.twoPhasePreloaded) {
+                    let outgoing = root.activeLayer;
+                    root.activeIsA = !root.activeIsA;
+                    root.twoPhasePreloaded = false;
+                    root.syncDisplayedFromTarget();
+                    root.clearInactiveLayer(outgoing);
+                    let incoming = root.activeLayer;
+                    incoming.x = root.slideInStartOffset;
+                    incoming.y = 0;
+                    incoming.opacity = 1.0;
+                    incoming.visible = true;
+                } else {
+                    let layer = root.activeLayer;
+                    root.syncDisplayedFromTarget();
+                    root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia, root.clearForeground);
+                    layer.x = root.slideInStartOffset;
+                    layer.y = 0;
+                    layer.opacity = 1.0;
+                }
             }
         }
         XAnimator {
@@ -1112,6 +1162,10 @@ Rectangle {
             to: 0
             duration: Math.max(1, root.transitionDurationMs / 2)
             easing.type: Easing.OutCubic
+        }
+        onFinished: {
+            root.twoPhasePreloaded = false;
+            root.activeLayer.x = 0;
         }
     }
 
@@ -1130,12 +1184,25 @@ Rectangle {
         }
         ScriptAction {
             script: {
-                let layer = root.activeLayer;
-                root.syncDisplayedFromTarget();
-                root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia, root.clearForeground);
-                layer.x = 0;
-                layer.y = root.slideInStartOffset;
-                layer.opacity = 1.0;
+                if (root.twoPhasePreloaded) {
+                    let outgoing = root.activeLayer;
+                    root.activeIsA = !root.activeIsA;
+                    root.twoPhasePreloaded = false;
+                    root.syncDisplayedFromTarget();
+                    root.clearInactiveLayer(outgoing);
+                    let incoming = root.activeLayer;
+                    incoming.x = 0;
+                    incoming.y = root.slideInStartOffset;
+                    incoming.opacity = 1.0;
+                    incoming.visible = true;
+                } else {
+                    let layer = root.activeLayer;
+                    root.syncDisplayedFromTarget();
+                    root.setLayerContent(layer, root.layoutName, root.effectiveSlideText, root.effectiveNextSlideText, root.effectiveForegroundMedia, root.clearForeground);
+                    layer.x = 0;
+                    layer.y = root.slideInStartOffset;
+                    layer.opacity = 1.0;
+                }
             }
         }
         YAnimator {
@@ -1145,6 +1212,10 @@ Rectangle {
             to: 0
             duration: Math.max(1, root.transitionDurationMs / 2)
             easing.type: Easing.OutCubic
+        }
+        onFinished: {
+            root.twoPhasePreloaded = false;
+            root.activeLayer.y = 0;
         }
     }
 }

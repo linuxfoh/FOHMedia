@@ -127,11 +127,12 @@
     return bytes;
   }
 
-  async function decodeBase64ChunksToBlob(b64Chunks, mimeType) {
+  async function decodeBase64ChunksToBlob(b64Chunks, mimeType, consumeChunks = false) {
     if (typeof Uint8Array.fromBase64 === "function") {
       const parts = new Array(b64Chunks.length);
       for (let i = 0; i < b64Chunks.length; i++) {
         parts[i] = Uint8Array.fromBase64(b64Chunks[i] || "");
+        if (consumeChunks) b64Chunks[i] = "";
       }
       return new Blob(parts, { type: mimeType });
     }
@@ -140,14 +141,16 @@
     if (typeof fetch === "function") {
       try {
         const batchSize = 24;
-        const batchPromises = [];
+        const buffers = [];
         for (let i = 0; i < b64Chunks.length; i += batchSize) {
-          const joined = b64Chunks.slice(i, i + batchSize).join("");
-          batchPromises.push(
-            fetch("data:application/octet-stream;base64," + joined).then((r) => r.arrayBuffer())
-          );
+          const end = Math.min(b64Chunks.length, i + batchSize);
+          const joined = b64Chunks.slice(i, end).join("");
+          const ab = await fetch("data:application/octet-stream;base64," + joined).then((r) => r.arrayBuffer());
+          if (consumeChunks) {
+            for (let j = i; j < end; j++) b64Chunks[j] = "";
+          }
+          buffers.push(ab);
         }
-        const buffers = await Promise.all(batchPromises);
         return new Blob(buffers, { type: mimeType });
       } catch (_) {
         // Fall through to synchronous JS fallback below
@@ -156,6 +159,7 @@
     const parts = new Array(b64Chunks.length);
     for (let i = 0; i < b64Chunks.length; i++) {
       parts[i] = base64ToUint8Array(b64Chunks[i] || "");
+      if (consumeChunks) b64Chunks[i] = "";
     }
     return new Blob(parts, { type: mimeType });
   }
@@ -773,7 +777,7 @@
         if (firstMoofIdx < 0) firstMoofIdx = i;
         const m0 = topBoxes[i];
         const m1 = topBoxes[i + 1];
-        fragments.push(bytes.slice(m0.start, m1.end));
+        fragments.push(bytes.subarray(m0.start, m1.end));
 
         let ticks = 0;
         const traf = findDirectBoxes(bytes, m0.dataStart, m0.end).find((b) => b.type === "traf");
@@ -799,7 +803,7 @@
       }
     }
     if (firstMoofIdx <= 0 || fragments.length === 0) return null;
-    const initBytes = bytes.slice(0, topBoxes[firstMoofIdx].start);
+    const initBytes = bytes.subarray(0, topBoxes[firstMoofIdx].start);
     let totalBytes = initBytes.byteLength;
     for (const f of fragments) totalBytes += f.byteLength;
 
@@ -901,17 +905,53 @@
     };
   }
 
-  async function decodeBase64ChunksToUint8Array(b64Chunks, blobFallback) {
-    if (blobFallback && typeof blobFallback.arrayBuffer === "function") {
+  async function decodeBase64ChunksToUint8Array(b64Chunks, consumeChunks = false) {
+    if (typeof Uint8Array.fromBase64 === "function") {
+      const parts = new Array(b64Chunks.length);
+      let totalBytes = 0;
+      for (let i = 0; i < b64Chunks.length; i++) {
+        const arr = Uint8Array.fromBase64(b64Chunks[i] || "");
+        if (consumeChunks) b64Chunks[i] = "";
+        parts[i] = arr;
+        totalBytes += arr.byteLength;
+      }
+      const out = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const p of parts) {
+        out.set(p, offset);
+        offset += p.byteLength;
+      }
+      return out;
+    }
+    if (typeof fetch === "function") {
       try {
-        const ab = await blobFallback.arrayBuffer();
-        return new Uint8Array(ab);
+        const batchSize = 24;
+        const buffers = [];
+        let totalBytes = 0;
+        for (let i = 0; i < b64Chunks.length; i += batchSize) {
+          const end = Math.min(b64Chunks.length, i + batchSize);
+          const joined = b64Chunks.slice(i, end).join("");
+          const ab = await fetch("data:application/octet-stream;base64," + joined).then((r) => r.arrayBuffer());
+          if (consumeChunks) {
+            for (let j = i; j < end; j++) b64Chunks[j] = "";
+          }
+          buffers.push(new Uint8Array(ab));
+          totalBytes += ab.byteLength;
+        }
+        const out = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const buf of buffers) {
+          out.set(buf, offset);
+          offset += buf.byteLength;
+        }
+        return out;
       } catch (_) {}
     }
     const parts = new Array(b64Chunks.length);
     let totalBytes = 0;
     for (let i = 0; i < b64Chunks.length; i++) {
       const arr = base64ToUint8Array(b64Chunks[i] || "");
+      if (consumeChunks) b64Chunks[i] = "";
       parts[i] = arr;
       totalBytes += arr.byteLength;
     }
@@ -2716,6 +2756,7 @@
       if (this.useHttpMedia) {
         return {
           url: this._encodeMediaUrl(mediaId),
+          mimeType: "",
           isVideo: isVideoFileId(mediaId)
         };
       }
@@ -2725,13 +2766,57 @@
         this.mediaBlobs.delete(mediaId);
         this.mediaBlobs.set(mediaId, info);
         return {
-          url: info.url,
+          url: info.url || "",
+          mimeType: info.mimeType || "",
           isVideo: String(info.mimeType || "").toLowerCase().startsWith("video/"),
           fmp4: info.fmp4 || null,
           mseVideo: info.mseVideo || null
         };
       }
       return null;
+    }
+
+    _ensureMediaBlobUrl(mediaId) {
+      if (!mediaId || !this.mediaBlobs.has(mediaId)) return "";
+      const info = this.mediaBlobs.get(mediaId);
+      if (info.url) return info.url;
+      let blob = info.blob || null;
+      if (!blob) {
+        if (info.fmp4 && info.fmp4.fullBytes) {
+          blob = new Blob([info.fmp4.fullBytes], { type: info.mimeType || "video/mp4" });
+        } else if (info.mseVideo && info.mseVideo.initBytes && Array.isArray(info.mseVideo.fragments)) {
+          blob = new Blob([info.mseVideo.initBytes, ...info.mseVideo.fragments], { type: info.mimeType || "video/mp4" });
+        }
+      }
+      if (!blob) return "";
+      info.blob = blob;
+      info.url = URL.createObjectURL(blob);
+      return info.url;
+    }
+
+    async _upgradeBlobEntryToMseVideo(mediaId, onReady) {
+      if (!mediaId || !this.mediaBlobs.has(mediaId)) return;
+      const info = this.mediaBlobs.get(mediaId);
+      if (info.mseVideo || info._upgradingMse || !info.blob) return;
+      info._upgradingMse = true;
+      try {
+        const ab = await info.blob.arrayBuffer();
+        if (this.mediaBlobs.get(mediaId) !== info) return;
+        const mseVideo = parseMseLoopVideoAsset(new Uint8Array(ab));
+        if (mseVideo) {
+          if (info.url) URL.revokeObjectURL(info.url);
+          const oldSize = info.size || 0;
+          info.url = "";
+          info.blob = null;
+          info.mseVideo = mseVideo;
+          info.size = mseVideo.totalBytes || oldSize;
+          this.mediaBlobTotalBytes = Math.max(0, this.mediaBlobTotalBytes - oldSize) + info.size;
+          if (typeof onReady === "function") onReady();
+        }
+      } catch (_) {
+      } finally {
+        info._upgradingMse = false;
+      }
     }
 
     _applyBackgroundMedia(bgMediaId, clearBg, onPresented) {
@@ -2769,7 +2854,7 @@
       }
 
       const media = this._resolveMediaEntry(bgMediaId);
-      if (!media || !media.url) {
+      if (!media || (!media.url && !media.fmp4 && !media.mseVideo)) {
         // Chunks still in transit over CastV2: keep outgoing background visible rather than flashing black,
         // cancel any superseded standby preload, and pre-yield keep-awake before MediaCodec starts.
         if (this.targetBgMediaId !== bgMediaId && this.standbyBgVideoIdx >= 0) {
@@ -2822,13 +2907,14 @@
             "0",
             otherBgVisible,
             () => {
+              const mseSrcId = media.url || ("mse:" + bgMediaId);
               this.bgVideoEl = this.bgVideoEls[0];
               this.activeBgMode = "mse";
               this.activeBgVideoIdx = 0;
               this.standbyBgVideoIdx = -1;
-              this.displayedBgSrc = media.url;
+              this.displayedBgSrc = mseSrcId;
               this.displayedBgMediaId = bgMediaId;
-              this.targetBgSrc = media.url;
+              this.targetBgSrc = mseSrcId;
               this.targetBgMediaId = bgMediaId;
               this._hideFreezeCanvas(this.bgFreezeCanvasEl);
               if (this.bgImageEl && this.bgImageEl.style.display !== "none") {
@@ -2842,6 +2928,7 @@
               }
             },
             () => {
+              this._ensureMediaBlobUrl(bgMediaId);
               this._applyBackgroundMedia(bgMediaId, clearBg, onPresented);
             },
             () => {
@@ -2857,6 +2944,16 @@
         // 0b. Zero-flicker single-`<video>` MSE looping & live-splice path for H.264 `.mp4` background videos!
         //     Keeps ONE persistent `<video>` locked permanently on Android TV's 4K hardware SurfaceControl underlay,
         //     eliminating delayed TextureOwner -> SurfaceControl plane-promotion flicker across deck transitions.
+        if (!media.mseVideo && isVideoFileId(bgMediaId) && media.mimeType === "video/mp4" &&
+            this.bgMseChannel && !this.bgMseChannel.failed && !this.useHttpMedia) {
+          this._upgradeBlobEntryToMseVideo(bgMediaId, () => {
+            if (this.activeBgMediaId === bgMediaId) {
+              const bgCleared = Boolean(this.state && this.state.clearBackground);
+              this._applyBackgroundMedia(bgMediaId, bgCleared, onPresented);
+            }
+          });
+        }
+
         if (media.mseVideo && isVideoFileId(bgMediaId) && this.bgMseChannel && !this.bgMseChannel.failed) {
           if (this.standbyBgVideoIdx === 1) {
             this._bgMediaGen = (this._bgMediaGen || 0) + 1;
@@ -2869,7 +2966,8 @@
             this._displayedBgVideoWidth = loopW;
             this._displayedBgVideoHeight = loopH;
           }
-          this.targetBgSrc = media.url;
+          const mseLoopSrcId = media.url || ("mse:" + bgMediaId);
+          this.targetBgSrc = mseLoopSrcId;
           this.targetBgMediaId = bgMediaId;
           const ok = this._pushLoopingVideoToMseChannel(
             this.bgMseChannel,
@@ -2882,9 +2980,9 @@
               this.activeBgMode = "mse";
               this.activeBgVideoIdx = 0;
               this.standbyBgVideoIdx = -1;
-              this.displayedBgSrc = media.url;
+              this.displayedBgSrc = mseLoopSrcId;
               this.displayedBgMediaId = bgMediaId;
-              this.targetBgSrc = media.url;
+              this.targetBgSrc = mseLoopSrcId;
               this.targetBgMediaId = bgMediaId;
               this._displayedBgVideoWidth = loopW;
               this._displayedBgVideoHeight = loopH;
@@ -2898,6 +2996,7 @@
               notifyPresented();
             },
             () => {
+              this._ensureMediaBlobUrl(bgMediaId);
               this._applyBackgroundMedia(bgMediaId, clearBg, onPresented);
             }
           );
@@ -2905,6 +3004,11 @@
             this._syncKeepAwakeVideoYield();
             return;
           }
+        }
+
+        if (!media.url) {
+          media.url = this._ensureMediaBlobUrl(bgMediaId);
+          if (!media.url) return;
         }
 
         // Real background video file (or non-MSE fallback): if switching from MSE on slot 0, play on slot 1 first
@@ -3165,7 +3269,7 @@
       }
 
       const media = this._resolveMediaEntry(mediaId);
-      if (!media || !media.url) {
+      if (!media || (!media.url && !media.fmp4 && !media.mseVideo)) {
         // Chunks still in transit over CastV2: keep outgoing frame visible rather than flashing black,
         // while cancelling any superseded standby decode from an earlier skipped slide.
         if (record.targetMediaId !== mediaId && record.standbyVideoIdx >= 0) {
@@ -3204,15 +3308,16 @@
             "2",
             otherFgVisible,
             () => {
+              const mseFgSrcId = media.url || ("mse:" + mediaId);
               record.videoEl = record.videoEls[0];
               record.activeMode = "mse";
               record.activeVideoIdx = 0;
               record.standbyVideoIdx = -1;
-              record.displayedMediaSrc = media.url;
+              record.displayedMediaSrc = mseFgSrcId;
               record.displayedMediaId = mediaId;
-              record.targetMediaSrc = media.url;
+              record.targetMediaSrc = mseFgSrcId;
               record.targetMediaId = mediaId;
-              record.lastMediaSrc = media.url;
+              record.lastMediaSrc = mseFgSrcId;
               record.lastMediaId = mediaId;
               record.el.style.display = "block";
               this._hideFreezeCanvas(record.freezeCanvasEl);
@@ -3224,6 +3329,7 @@
               this._syncKeepAwakeVideoYield();
             },
             () => {
+              this._ensureMediaBlobUrl(mediaId);
               this._applyForegroundMedia(record, mediaId);
             },
             (rect) => {
@@ -3234,6 +3340,11 @@
             this._syncKeepAwakeVideoYield();
             return;
           }
+        }
+
+        if (!media.url) {
+          media.url = this._ensureMediaBlobUrl(mediaId);
+          if (!media.url) return;
         }
 
         // Real foreground video clips (.mp4/.mov/.webm) or non-MSE fallback:
@@ -3555,42 +3666,70 @@
         const mimeSnapshot = entry.mimeType;
 
         try {
-          const blob = await decodeBase64ChunksToBlob(chunksSnapshot, mimeSnapshot);
+          const pendingBgId = (this._pendingLayoutMsg && this._pendingLayoutMsg.canvas && this._pendingLayoutMsg.canvas.backgroundImage) || "";
+          const activeBgId = pendingBgId || (this.layout && this.layout.canvas && this.layout.canvas.backgroundImage) || "";
+          const activeFgId = (this.state && this.state.foregroundImage) || "";
+          const canUseMse = (typeof MediaSource === "function");
+          const isStillMp4 = (mimeSnapshot === "video/mp4" && !isVideoFileId(mediaId) && canUseMse);
+          const isActiveBgMp4 = (mimeSnapshot === "video/mp4" && isVideoFileId(mediaId) && canUseMse &&
+                                 (mediaId === pendingBgId || mediaId === activeBgId) &&
+                                 this.bgMseChannel && !this.bgMseChannel.failed);
+
+          let blob = null;
+          let blobUrl = "";
+          let rawByteLen = 0;
           let fmp4 = null;
           let mseVideo = null;
-          if (mimeSnapshot === "video/mp4" && !isVideoFileId(mediaId) && blob.size > 64 && blob.size <= 4 * 1024 * 1024) {
-            const rawBytes = await decodeBase64ChunksToUint8Array(chunksSnapshot, blob);
-            fmp4 = parseFmp4Segments(rawBytes);
-          } else if (mimeSnapshot === "video/mp4" && isVideoFileId(mediaId) && blob.size > 64 && blob.size <= 48 * 1024 * 1024) {
-            const rawBytes = await decodeBase64ChunksToUint8Array(chunksSnapshot, blob);
-            mseVideo = parseMseLoopVideoAsset(rawBytes);
+          let accountedBytes = 0;
+
+          if (isStillMp4 || isActiveBgMp4) {
+            // Single-pass Base64 -> Uint8Array decode (progressively freeing Base64 strings) with ZERO duplicate Blob allocation!
+            let rawBytes = await decodeBase64ChunksToUint8Array(chunksSnapshot, true);
+            rawByteLen = rawBytes.byteLength;
+            if (isStillMp4 && rawByteLen > 64 && rawByteLen <= 4 * 1024 * 1024) {
+              fmp4 = parseFmp4Segments(rawBytes);
+              accountedBytes = rawByteLen;
+            } else if (isActiveBgMp4 && rawByteLen > 64 && rawByteLen <= 48 * 1024 * 1024) {
+              mseVideo = parseMseLoopVideoAsset(rawBytes);
+              accountedBytes = mseVideo ? (mseVideo.totalBytes || rawByteLen) : rawByteLen;
+            }
+            if (!fmp4 && !mseVideo) {
+              blob = new Blob([rawBytes], { type: mimeSnapshot });
+              blobUrl = URL.createObjectURL(blob);
+              accountedBytes = blob.size;
+            }
+            rawBytes = null;
+          } else {
+            // PNGs, JPEGs, WebMs, and non-looping foreground video clips keep strictly ONE Blob copy in RAM.
+            blob = await decodeBase64ChunksToBlob(chunksSnapshot, mimeSnapshot, true);
+            rawByteLen = blob.size;
+            blobUrl = URL.createObjectURL(blob);
+            accountedBytes = blob.size;
           }
+
           if (this._mediaDecodeGen.get(mediaId) !== decodeGen) {
+            if (blobUrl) URL.revokeObjectURL(blobUrl);
             return; // Superseded by a newer upload of the same mediaId
           }
-          const extraMseBytes = mseVideo ? (mseVideo.totalBytes || 0) : 0;
-          const accountedBytes = blob.size + extraMseBytes;
+
           const existing = this.mediaBlobs.get(mediaId);
-          if (existing && existing.blobSize === blob.size && existing.mimeType === mimeSnapshot) {
+          if (existing && existing.blobSize === rawByteLen && existing.mimeType === mimeSnapshot) {
+            if (blobUrl) URL.revokeObjectURL(blobUrl);
             if (fmp4 && !existing.fmp4) existing.fmp4 = fmp4;
-            if (mseVideo && !existing.mseVideo) {
-              existing.mseVideo = mseVideo;
-              this.mediaBlobTotalBytes += extraMseBytes;
-              existing.size = (existing.size || existing.blobSize) + extraMseBytes;
-            }
+            if (mseVideo && !existing.mseVideo) existing.mseVideo = mseVideo;
             this.mediaBlobs.delete(mediaId);
             this.mediaBlobs.set(mediaId, existing);
           } else {
-            const blobUrl = URL.createObjectURL(blob);
             if (existing) {
-              URL.revokeObjectURL(existing.url);
+              if (existing.url) URL.revokeObjectURL(existing.url);
               this.mediaBlobTotalBytes = Math.max(0, this.mediaBlobTotalBytes - (existing.size || 0));
               this.mediaBlobs.delete(mediaId);
             }
             this.mediaBlobs.set(mediaId, {
               url: blobUrl,
+              blob,
               mimeType: mimeSnapshot,
-              blobSize: blob.size,
+              blobSize: rawByteLen,
               size: accountedBytes,
               fmp4,
               mseVideo
@@ -3598,16 +3737,13 @@
             this.mediaBlobTotalBytes += accountedBytes;
           }
 
-          const pendingBgId = (this._pendingLayoutMsg && this._pendingLayoutMsg.canvas && this._pendingLayoutMsg.canvas.backgroundImage) || "";
-          const activeBgId = pendingBgId || (this.layout && this.layout.canvas && this.layout.canvas.backgroundImage) || "";
-          const activeFgId = (this.state && this.state.foregroundImage) || "";
           const kMaxEntries = 24;
           const kMaxBlobBytes = 160 * 1024 * 1024;
           if (this.mediaBlobs.size > kMaxEntries || this.mediaBlobTotalBytes > kMaxBlobBytes) {
             for (const [key, info] of this.mediaBlobs.entries()) {
               if (this.mediaBlobs.size <= kMaxEntries && this.mediaBlobTotalBytes <= kMaxBlobBytes) break;
               if (key === mediaId || key === activeBgId || key === activeFgId) continue;
-              URL.revokeObjectURL(info.url);
+              if (info.url) URL.revokeObjectURL(info.url);
               this.mediaBlobTotalBytes = Math.max(0, this.mediaBlobTotalBytes - (info.size || 0));
               this.mediaBlobs.delete(key);
             }

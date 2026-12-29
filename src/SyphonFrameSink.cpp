@@ -9,9 +9,13 @@
 #import "SyphonMetalServer.h"
 #import "SyphonServerDirectory.h"
 
+#include <QMutex>
+#include <QMutexLocker>
 #include <rhi/qrhi.h>
 #include <rhi/qrhi_platform.h>
+#include <dispatch/dispatch.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 namespace {
@@ -33,6 +37,15 @@ public:
 
     bool requiresCpuReadback() const override {
         return false;
+    }
+
+    bool hasActiveConsumer() const override {
+        return m_syphonServer && ([m_syphonServer hasClients] == YES);
+    }
+
+    void setConsumerStateCallback(std::function<void(bool)> cb) override {
+        QMutexLocker locker(&m_callbackMutex);
+        m_consumerCallback = std::move(cb);
     }
 
     bool initialize(const QString& screenName, int width, int height) override {
@@ -90,6 +103,8 @@ public:
             }
 
             updateSurfaceId();
+            m_lastHasClients.store([m_syphonServer hasClients] == YES, std::memory_order_release);
+            startClientWatchTimer();
             m_active = true;
             return true;
         }
@@ -170,6 +185,7 @@ public:
         @autoreleasepool {
             m_active = false;
             m_surfaceId = 0;
+            stopClientWatchTimer();
             if (m_activityToken) {
                 [[NSProcessInfo processInfo] endActivity:m_activityToken];
                 m_activityToken = nil;
@@ -219,6 +235,40 @@ private:
         }
     }
 
+    void startClientWatchTimer() {
+        stopClientWatchTimer();
+        m_clientWatchTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        if (!m_clientWatchTimer) return;
+        dispatch_source_set_timer(m_clientWatchTimer,
+                                  dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC),
+                                  250 * NSEC_PER_MSEC,
+                                  50 * NSEC_PER_MSEC);
+        SyphonFrameSink* self = this;
+        dispatch_source_set_event_handler(m_clientWatchTimer, ^{
+            if (!self->m_active || !self->m_syphonServer) return;
+            const bool nowHas = ([self->m_syphonServer hasClients] == YES);
+            const bool prevHas = self->m_lastHasClients.exchange(nowHas, std::memory_order_acq_rel);
+            if (nowHas != prevHas) {
+                std::function<void(bool)> cbCopy;
+                {
+                    QMutexLocker locker(&self->m_callbackMutex);
+                    cbCopy = self->m_consumerCallback;
+                }
+                if (cbCopy) {
+                    cbCopy(nowHas);
+                }
+            }
+        });
+        dispatch_resume(m_clientWatchTimer);
+    }
+
+    void stopClientWatchTimer() {
+        if (m_clientWatchTimer) {
+            dispatch_source_cancel(m_clientWatchTimer);
+            m_clientWatchTimer = nil;
+        }
+    }
+
     QString m_screenName;
     int m_width = 1920;
     int m_height = 1080;
@@ -227,6 +277,10 @@ private:
     id<MTLTexture> m_fallbackTexture = nil;
     SyphonMetalServer* m_syphonServer = nil;
     id<NSObject> m_activityToken = nil;
+    dispatch_source_t m_clientWatchTimer = nil;
+    mutable QMutex m_callbackMutex;
+    std::function<void(bool)> m_consumerCallback;
+    std::atomic<bool> m_lastHasClients{false};
     IOSurfaceID m_surfaceId = 0;
     bool m_active = false;
 };

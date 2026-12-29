@@ -1923,6 +1923,16 @@ Item {
                                         onClicked: AppContext.layoutEditorModel.backgroundImage = ""
                                     }
                                 }
+
+                                StudioToolBtn {
+                                    Layout.fillWidth: true
+                                    text: AppContext.layoutEditorModel.allowDeckBackground
+                                          ? "Allow Deck Background Media"
+                                          : "Ignore Deck Background Media (Stage)"
+                                    active: AppContext.layoutEditorModel.allowDeckBackground
+                                    tip: "When disabled, deck-level background images and videos will not override this layout's background (recommended for Stage / Backstage confidence layouts)"
+                                    onClicked: AppContext.layoutEditorModel.allowDeckBackground = !AppContext.layoutEditorModel.allowDeckBackground
+                                }
                             }
                         }
                     }

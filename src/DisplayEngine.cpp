@@ -88,6 +88,20 @@ QString DisplayEngine::normalizeScreenKey(const QString& screenName) {
     return screenName.trimmed().toLower();
 }
 
+bool DisplayEngine::shouldSuppressDeckBackground(const QString& screenName, const QString& layoutName) const {
+    if (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    if (layoutName.isEmpty() || layoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
+        return false;
+    }
+    const QVariantMap props = Library::getLayoutProperties(layoutName);
+    if (!props.isEmpty() && !props.value(QStringLiteral("allowDeckBackground"), true).toBool()) {
+        return true;
+    }
+    return false;
+}
+
 QString DisplayEngine::resolveLayoutForScreen(const QString& screenName, const SlideData& slide) const {
     if (!hasAssociatedLayouts()) {
         return QString();
@@ -186,8 +200,8 @@ void DisplayEngine::setShowViewModel(ShowViewModel* showViewModel) {
                                             this, [this]() {
                                                 // Only act when an active 0-slide deck's screen layouts changed (ignores slide_card_layout edits)
                                                 if (!hasAssociatedLayouts() || !m_deck.isEmpty() || !m_showViewModel) {
-                                                    if (m_running) {
-                                                        refreshChromecastPrefetch();
+                                                    if (m_running && m_chromecastPrefetchTimer) {
+                                                        m_chromecastPrefetchTimer->start();
                                                     }
                                                     return;
                                                 }
@@ -201,8 +215,8 @@ void DisplayEngine::setShowViewModel(ShowViewModel* showViewModel) {
                                             }));
         m_showViewModelConns.append(connect(m_showViewModel.data(), &ShowViewModel::loadedShowsChanged,
                                             this, [this]() {
-                                                if (m_running) {
-                                                    refreshChromecastPrefetch();
+                                                if (m_running && m_chromecastPrefetchTimer) {
+                                                    m_chromecastPrefetchTimer->start();
                                                 }
                                             }));
     }
@@ -227,6 +241,7 @@ void DisplayEngine::setSettingsManager(SettingsManager* settingsManager) {
 void DisplayEngine::syncChromecastImageConfig() {
     if (!m_settingsManager) return;
     const int maxDim = m_settingsManager->chromecastMaxImageDim();
+    StageProtocol::setCastPrewarmMaxDim(maxDim);
     for (const auto& item : m_screenViews) {
         if (item.chromecastOutput) {
             item.chromecastOutput->setMaxMediaDim(maxDim);
@@ -294,15 +309,15 @@ void DisplayEngine::applyLiveRootMetadata(QQuickItem* root) const {
 QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName) const {
     QVariantMap out;
     const QString key = normalizeScreenKey(screenName);
-    const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
     const auto it = m_screenControls.constFind(key);
 
     if (it != m_screenControls.constEnd() && it->locked) {
+        const bool suppressBg = shouldSuppressDeckBackground(screenName, it->frozenLayoutName);
         out[QStringLiteral("layoutName")] = it->frozenLayoutName;
         out[QStringLiteral("slideText")] = it->frozenSlideText;
         out[QStringLiteral("nextSlideText")] = it->frozenNextSlideText;
         out[QStringLiteral("foregroundMedia")] = it->frozenForegroundMedia;
-        out[QStringLiteral("globalBackgroundMedia")] = isStage ? QString() : it->frozenGlobalBackgroundMedia;
+        out[QStringLiteral("globalBackgroundMedia")] = suppressBg ? QString() : it->frozenGlobalBackgroundMedia;
         out[QStringLiteral("clearForeground")] = it->frozenClearForeground;
         out[QStringLiteral("clearBackground")] = it->frozenClearBackground;
         out[QStringLiteral("locked")] = true;
@@ -324,12 +339,14 @@ QVariantMap DisplayEngine::screenEffectivePreviewState(const QString& screenName
 
     const int totalSlides = totalSlideCount();
     const int totalGroup = totalGroupSlideCount();
+    const QString resolvedLayout = resolveLayoutForScreen(screenName, currentSlide);
+    const bool suppressBg = shouldSuppressDeckBackground(screenName, resolvedLayout);
 
-    out[QStringLiteral("layoutName")] = resolveLayoutForScreen(screenName, currentSlide);
+    out[QStringLiteral("layoutName")] = resolvedLayout;
     out[QStringLiteral("slideText")] = currentSlideText();
     out[QStringLiteral("nextSlideText")] = currentNextSlideText();
     out[QStringLiteral("foregroundMedia")] = currentSlide.foregroundImage;
-    out[QStringLiteral("globalBackgroundMedia")] = isStage ? QString() : m_globalBackgroundMedia;
+    out[QStringLiteral("globalBackgroundMedia")] = suppressBg ? QString() : m_globalBackgroundMedia;
     out[QStringLiteral("clearForeground")] = (it != m_screenControls.constEnd()) ? it->clearForeground : false;
     out[QStringLiteral("clearBackground")] = (it != m_screenControls.constEnd()) ? it->clearBackground : false;
     out[QStringLiteral("locked")] = false;
@@ -444,10 +461,11 @@ void DisplayEngine::setScreenLockedInternal(const QString& screenName, bool lock
             const int totalGroup = totalGroupSlideCount();
 
             st.frozenLayoutName = resolveLayoutForScreen(screenName, currentSlide);
+            const bool suppressBg = shouldSuppressDeckBackground(screenName, st.frozenLayoutName);
             st.frozenSlideText = currentSlideText();
             st.frozenNextSlideText = currentNextSlideText();
             st.frozenForegroundMedia = currentSlide.foregroundImage;
-            st.frozenGlobalBackgroundMedia = isStage ? QString() : m_globalBackgroundMedia;
+            st.frozenGlobalBackgroundMedia = suppressBg ? QString() : m_globalBackgroundMedia;
             st.frozenSlideIndex = m_currentSlideIndex;
             st.frozenClearForeground = st.clearForeground;
             st.frozenClearBackground = st.clearBackground;
@@ -855,6 +873,11 @@ DisplayEngine::DisplayEngine(const DisplayOptions& opts, QObject* parent)
     m_cursorWatchTimer = new QTimer(this);
     m_cursorWatchTimer->setInterval(250);
     connect(m_cursorWatchTimer, &QTimer::timeout, this, &DisplayEngine::updateCursorVisibility);
+
+    m_chromecastPrefetchTimer = new QTimer(this);
+    m_chromecastPrefetchTimer->setSingleShot(true);
+    m_chromecastPrefetchTimer->setInterval(15);
+    connect(m_chromecastPrefetchTimer, &QTimer::timeout, this, &DisplayEngine::refreshChromecastPrefetch);
 }
 
 DisplayEngine::~DisplayEngine() {
@@ -1048,8 +1071,8 @@ const StageProtocol::LayoutPayload& DisplayEngine::getCachedLayoutPayload(const 
         m_cachedLayoutPayloadsGen = curGen;
     }
 
-    const bool isStage = (screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
-    const QString bgOverride = isStage ? QString() : deckBgMedia;
+    const bool suppressBg = shouldSuppressDeckBackground(screenName, layoutName);
+    const QString bgOverride = suppressBg ? QString() : deckBgMedia;
     const QString lowerName = layoutName.toLower();
     const QString key = lowerName + QLatin1Char('|') + bgOverride;
     auto it = m_cachedLayoutPayloads.find(key);
@@ -1305,7 +1328,12 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
     }
 
     if (hasAnyChromecast) {
-        refreshChromecastPrefetch();
+        // Defer & coalesce cross-deck Cast prefetch scanning off the synchronous keystroke hot path
+        if (m_chromecastPrefetchTimer) {
+            m_chromecastPrefetchTimer->start();
+        } else {
+            refreshChromecastPrefetch();
+        }
     }
 
     if (hasAnyWeb) {
@@ -1718,6 +1746,9 @@ void DisplayEngine::stop() {
     if (m_cursorWatchTimer) {
         m_cursorWatchTimer->stop();
     }
+    if (m_chromecastPrefetchTimer) {
+        m_chromecastPrefetchTimer->stop();
+    }
     const bool wasRunning = m_running;
     m_running = false;
     m_hoveredDisplayView.clear();
@@ -1895,13 +1926,13 @@ void DisplayEngine::reconcileActiveOutputs() {
             for (const auto& item : m_screenViews) {
                 if (normalizeScreenKey(item.screenName) != normalizeScreenKey(addedName)) continue;
                 if (QQuickItem* root = item.rootObject()) {
-                    const bool isStage = (item.screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
+                    const bool suppressBg = shouldSuppressDeckBackground(item.screenName, ctrlIt->frozenLayoutName);
                     root->setProperty("layoutName", ctrlIt->frozenLayoutName);
                     root->setProperty("slideText", ctrlIt->frozenSlideText);
                     root->setProperty("nextSlideText", ctrlIt->frozenNextSlideText);
                     root->setProperty("transitionType", QStringLiteral("Cut"));
                     root->setProperty("transitionDurationMs", 0);
-                    root->setProperty("globalBackgroundMedia", isStage ? QString() : ctrlIt->frozenGlobalBackgroundMedia);
+                    root->setProperty("globalBackgroundMedia", suppressBg ? QString() : ctrlIt->frozenGlobalBackgroundMedia);
                     root->setProperty("foregroundMedia", ctrlIt->frozenForegroundMedia);
                     root->setProperty("clearForeground", ctrlIt->frozenClearForeground);
                     root->setProperty("clearBackground", ctrlIt->frozenClearBackground);
@@ -1964,9 +1995,9 @@ void DisplayEngine::applySingleScreenUpdate(const QString& screenName) {
         if (normalizeScreenKey(item.screenName) != targetKey) continue;
 
         if (QQuickItem* root = item.rootObject()) {
-            const bool isStage = (item.screenName.compare(QLatin1String("Stage"), Qt::CaseInsensitive) == 0);
             const QString layout = resolveLayoutForScreen(item.screenName, currentSlide);
-            root->setProperty("globalBackgroundMedia", isStage ? QString() : m_globalBackgroundMedia);
+            const bool suppressBg = shouldSuppressDeckBackground(item.screenName, layout);
+            root->setProperty("globalBackgroundMedia", suppressBg ? QString() : m_globalBackgroundMedia);
             root->setProperty("layoutName", layout);
             root->setProperty("slideText", slideText);
             root->setProperty("nextSlideText", nextSlideLines);
@@ -2044,9 +2075,10 @@ void DisplayEngine::applyAudienceUpdate() {
         if (isScreenLocked(sName)) continue; // Frozen display ignores updates
 
         const QString layout = resolveLayoutForScreen(sName, currentSlide);
+        const bool suppressBg = shouldSuppressDeckBackground(sName, layout);
         QString slideText = currentSlide.lines.join("\n");
 
-        root->setProperty("globalBackgroundMedia", bgMedia);
+        root->setProperty("globalBackgroundMedia", suppressBg ? QString() : bgMedia);
         root->setProperty("layoutName", layout);
         root->setProperty("slideText", slideText);
         root->setProperty("nextSlideText", nextSlideLines);
@@ -2083,12 +2115,9 @@ void DisplayEngine::updateQmlContext(bool immediate) {
     const QString transType = m_transitionType;
     const int transDur = m_transitionDurationMs;
     const QString bgMedia = m_globalBackgroundMedia;
-
-    // Chromecast displays always receive instant (0 ms) updates
-    updateChromecastOutputs(immediate);
-
     const QString slideText = currentSlide.lines.join("\n");
 
+    // 1. Prioritize Native GPU windows and OBS Virtual Displays FIRST on the operator input hot path
     for (const auto& item : m_screenViews) {
         QQuickItem* root = item.rootObject();
         if (!root) continue;
@@ -2099,9 +2128,10 @@ void DisplayEngine::updateQmlContext(bool immediate) {
 
         if (isStage || immediate || m_audienceDelayMs <= 0) {
             const QString layout = resolveLayoutForScreen(sName, currentSlide);
+            const bool suppressBg = shouldSuppressDeckBackground(sName, layout);
 
             // Stage and non-delayed updates apply immediately (0 ms latency)
-            root->setProperty("globalBackgroundMedia", isStage ? QString() : bgMedia);
+            root->setProperty("globalBackgroundMedia", suppressBg ? QString() : bgMedia);
             root->setProperty("layoutName", layout);
             root->setProperty("slideText", slideText);
             root->setProperty("nextSlideText", nextSlideLines);
@@ -2141,8 +2171,9 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             QString newText = wantClearFg ? QString() : currentSlide.lines.join("\n");
             QString newFgMedia = wantClearFg ? QString() : currentSlide.foregroundImage;
             const QString layoutFile = resolveLayoutForScreen(item.screenName, currentSlide);
+            const QString wantBgMedia = shouldSuppressDeckBackground(item.screenName, layoutFile) ? QString() : bgMedia;
             if (curText != newText || curLayout != layoutFile ||
-                curBgMedia != bgMedia || curFgMedia != newFgMedia ||
+                curBgMedia != wantBgMedia || curFgMedia != newFgMedia ||
                 curClearFg != wantClearFg || curClearBg != wantClearBg) {
                 audienceAlreadyMatches = false;
                 break;
@@ -2160,4 +2191,7 @@ void DisplayEngine::updateQmlContext(bool immediate) {
             }
         }
     }
+
+    // 2. Dispatch Chromecast & Web updates AFTER Native physical windows and OBS virtual displays are scheduled
+    updateChromecastOutputs(immediate);
 }
