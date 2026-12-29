@@ -14,6 +14,7 @@
 ShowViewModel::ShowViewModel(Show* show, QObject* parent)
     : QAbstractListModel(parent)
 {
+    Library::ensureDirectories();
     refreshAvailableLayoutsCache();
     if (show) {
         m_shows.append(show);
@@ -1007,19 +1008,21 @@ void ShowViewModel::refreshAvailableLayoutsCache() {
     const QStringList files = Library::listLayoutFiles();
     QStringList names;
     QStringList cardNames;
-    names.reserve(files.size() + 2);
+    names.reserve(files.size() + 1);
     cardNames.reserve(files.size());
     names.append(QStringLiteral("Disabled"));
-    names.append(QStringLiteral("Background Only"));
     for (const QString& file : files) {
         const QString base = QFileInfo(file).completeBaseName();
-        if (!base.isEmpty() && !names.contains(base)) {
+        if (base.isEmpty() || base.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
+            continue;
+        }
+        if (!names.contains(base)) {
             names.append(base);
         }
-        if (!base.isEmpty() &&
-            base.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) != 0 &&
-            base.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) != 0 &&
-            !cardNames.contains(base)) {
+        const QVariantMap props = Library::getLayoutProperties(file);
+        const bool hasCardContent = props.value(QStringLiteral("hasMainText"), false).toBool() ||
+                                    props.value(QStringLiteral("hasSlideImage"), false).toBool();
+        if (hasCardContent && !cardNames.contains(base)) {
             cardNames.append(base);
         }
     }
@@ -1068,9 +1071,20 @@ QVariantList ShowViewModel::activeScreenLayoutMappings() const {
     }
     const QMap<QString, QString> map = s->deckDisplayLayouts(deckIdx);
     auto appendRow = [&](const QString& screenName, const QString& layoutName) {
+        bool isNoForeground = false;
+        if (!layoutName.isEmpty() && layoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) != 0) {
+            const QVariantMap props = Library::getLayoutProperties(layoutName);
+            if (!props.isEmpty() &&
+                !props.value(QStringLiteral("hasMainText"), true).toBool() &&
+                !props.value(QStringLiteral("hasNextText"), false).toBool() &&
+                !props.value(QStringLiteral("hasSlideImage"), false).toBool()) {
+                isNoForeground = true;
+            }
+        }
         QVariantMap row;
         row[QStringLiteral("screenName")] = screenName;
         row[QStringLiteral("layoutFile")] = layoutName;
+        row[QStringLiteral("isNoForeground")] = isNoForeground;
         list.append(row);
     };
 
@@ -1117,8 +1131,7 @@ bool ShowViewModel::activeAudienceSuppressesText() const {
     SlideDeck* deck = activeDeck();
     if (!deck) return false;
     const QString aud = activeAudienceLayout();
-    if (aud.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
-        aud.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+    if (aud.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
         return true;
     }
     const QVariantMap props = Library::getLayoutProperties(aud);

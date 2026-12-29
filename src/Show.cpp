@@ -374,8 +374,7 @@ void Show::setDeckSlideCardLayout(int index, const QString& layoutName) {
         m_deckSlideCardLayouts.append(QString());
     }
     QString clean = normalizeLayoutName(layoutName);
-    if (clean.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
-        clean.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+    if (clean.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
         clean.clear();
     }
     if (m_deckSlideCardLayouts[index] != clean) {

@@ -1286,8 +1286,7 @@ void SlideDeckViewModel::setSlideCardLayout(const QString& layoutName, bool emit
         clean.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) {
         clean.chop(5);
     }
-    if (clean.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
-        clean.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+    if (clean.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
         clean.clear();
     }
     if (m_slideCardLayout == clean) {
@@ -1439,13 +1438,16 @@ void SlideDeckViewModel::ensureCardLayoutCache() const {
             explicitLayout.chop(5);
         }
         if (!explicitLayout.isEmpty() &&
-            explicitLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) != 0 &&
-            explicitLayout.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) != 0 &&
-            !Library::getLayoutProperties(explicitLayout).isEmpty()) {
-            m_cachedCardLayoutText = explicitLayout;
-            m_cachedCardLayoutMixed = explicitLayout;
-            m_cachedCardLayoutPureImage = explicitLayout;
-            return;
+            explicitLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) != 0) {
+            const QVariantMap expProps = Library::getLayoutProperties(explicitLayout);
+            if (!expProps.isEmpty() &&
+                (expProps.value(QStringLiteral("hasMainText"), false).toBool() ||
+                 expProps.value(QStringLiteral("hasSlideImage"), false).toBool())) {
+                m_cachedCardLayoutText = explicitLayout;
+                m_cachedCardLayoutMixed = explicitLayout;
+                m_cachedCardLayoutPureImage = explicitLayout;
+                return;
+            }
         }
     }
 
@@ -1469,8 +1471,7 @@ void SlideDeckViewModel::ensureCardLayoutCache() const {
                 candidate.chop(5);
             }
             if (candidate.isEmpty() ||
-                candidate.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
-                candidate.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0) {
+                candidate.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
                 return false;
             }
             const QVariantMap props = Library::getLayoutProperties(candidate);

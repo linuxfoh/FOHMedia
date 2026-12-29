@@ -35,7 +35,7 @@ SplitView {
             delegate: Rectangle {
                 id: screenLayoutPill
                 readonly property bool isDisabledLayout: (modelData.layoutFile || "") === "Disabled"
-                readonly property bool isBgOnlyLayout: (modelData.layoutFile || "") === "Background Only"
+                readonly property bool isBgOnlyLayout: Boolean(modelData.isNoForeground)
                 readonly property bool isStageScreen: (modelData.screenName || "") === "Stage"
                 implicitHeight: 24
                 implicitWidth: pillInnerRow.implicitWidth + 14

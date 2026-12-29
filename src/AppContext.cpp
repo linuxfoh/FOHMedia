@@ -25,6 +25,7 @@ QColor AppContext::getComponentColor(const QString& name, const QColor& fallback
 }
 
 AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
+    Library::ensureDirectories();
     Show* defaultShow = nullptr;
     m_showModel = new ShowViewModel(defaultShow, this);
     m_slideDeckModel = new SlideDeckViewModel(m_showModel->activeDeck(), this);
@@ -246,8 +247,8 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::activeLayoutChanged, m_displayEngine, &DisplayEngine::clearLayoutCache);
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutSaved, m_displayEngine, &DisplayEngine::onLayoutSaved);
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutSaved, m_slideDeckModel, [this](const QString&) {
+        m_showModel->notifyAvailableLayoutsChanged();
         m_slideDeckModel->refreshCardLayouts();
-        emit m_showModel->activeScreenLayoutMappingsChanged();
     });
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutsListChanged, m_showModel, &ShowViewModel::notifyAvailableLayoutsChanged);
     QObject::connect(m_layoutEditorModel, &LayoutEditorViewModel::layoutsListChanged, m_slideDeckModel, &SlideDeckViewModel::refreshCardLayouts);

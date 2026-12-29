@@ -86,9 +86,16 @@ void ensureDirectories() {
     }
 
     QDir layouts(layoutsDir());
-    if (!layouts.exists()) {
+    const bool layoutsDirCreated = !layouts.exists();
+    if (layoutsDirCreated) {
         layouts.mkpath(".");
-        
+    }
+    const bool layoutsEmpty =
+        layouts.entryList({QStringLiteral("*.fohl"), QStringLiteral("*.json")}, QDir::Files).isEmpty();
+    const QString defaultsMarker = layouts.filePath(QStringLiteral(".default_layouts_seeded"));
+    const bool shouldSeedDefaults = layoutsDirCreated || layoutsEmpty || !QFile::exists(defaultsMarker);
+
+    if (layoutsDirCreated || layoutsEmpty) {
         // Generate Default.fohl
         QString defaultLayoutFile = layouts.filePath("Default.fohl");
         if (!QFile::exists(defaultLayoutFile)) {
@@ -102,8 +109,9 @@ void ensureDirectories() {
             defaultLayout.backgroundColor = Qt::black;
             defaultLayout.alignment = Qt::AlignCenter;
             defaultLayout.textBounds = QRect(0, 0, 1920, 1080);
-            
+
             ShowSerializer::saveLayoutToFile(defaultLayout, defaultLayoutFile);
+            invalidateLayoutCache(QStringLiteral("Default.fohl"));
         }
     }
 
@@ -111,15 +119,43 @@ void ensureDirectories() {
     if (!media.exists()) {
         media.mkpath(".");
     }
-    
-    QString defaultStage = layouts.filePath("StageDefault.fohl");
-    if (!QFile::exists(defaultStage)) {
-        SlideLayout l;
-        l.name = "StageDefault";
-        l.fontColor = QColor("#FFFF00"); // high contrast yellow
-        l.backgroundColor = QColor("#000000"); // black background
-        l.textBounds = QRect(100, 100, 1720, 440); // Top half
-        ShowSerializer::saveLayoutToFile(l, defaultStage);
+
+    if (shouldSeedDefaults) {
+        QString defaultStage = layouts.filePath("StageDefault.fohl");
+        if (!QFile::exists(defaultStage)) {
+            SlideLayout l;
+            l.name = "StageDefault";
+            l.fontColor = QColor("#FFFF00"); // high contrast yellow
+            l.backgroundColor = QColor("#000000"); // black background
+            l.textBounds = QRect(100, 100, 1720, 440); // Top half
+            ShowSerializer::saveLayoutToFile(l, defaultStage);
+            invalidateLayoutCache(QStringLiteral("StageDefault.fohl"));
+        }
+
+        // Seed Background Only.fohl as a real, visible, operator-editable layout file on disk.
+        // Once seeded, the operator can inspect, resize, edit, clone, rename, or delete it like any layout.
+        const QString bgOnlyFile = layouts.filePath(QStringLiteral("Background Only.fohl"));
+        if (!QFile::exists(bgOnlyFile)) {
+            SlideLayout bgOnly;
+            bgOnly.name = QStringLiteral("Background Only");
+            bgOnly.width = 1920;
+            bgOnly.height = 1080;
+            bgOnly.fontFamily = QStringLiteral("Bebas Neue");
+            bgOnly.fontSize = 90;
+            bgOnly.fontColor = Qt::white;
+            bgOnly.backgroundColor = Qt::black;
+            bgOnly.alignment = Qt::AlignCenter;
+            bgOnly.hasMainText = false;
+            bgOnly.hasNextText = false;
+            bgOnly.hasSlideImage = false;
+            ShowSerializer::saveLayoutToFile(bgOnly, bgOnlyFile);
+            invalidateLayoutCache(QStringLiteral("Background Only.fohl"));
+        }
+
+        QFile marker(defaultsMarker);
+        if (marker.open(QIODevice::WriteOnly)) {
+            marker.close();
+        }
     }
 }
 
@@ -240,21 +276,6 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
         layoutName.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0 ||
         layoutName.compare(QLatin1String("Disabled.fohl"), Qt::CaseInsensitive) == 0) {
         return {};
-    }
-    if (layoutName.compare(QLatin1String("Background Only"), Qt::CaseInsensitive) == 0 ||
-        layoutName.compare(QLatin1String("Background Only.fohl"), Qt::CaseInsensitive) == 0) {
-        QVariantMap bgOnly;
-        bgOnly[QStringLiteral("name")] = QStringLiteral("Background Only");
-        bgOnly[QStringLiteral("width")] = 1920;
-        bgOnly[QStringLiteral("height")] = 1080;
-        bgOnly[QStringLiteral("backgroundColor")] = QStringLiteral("#ff000000");
-        bgOnly[QStringLiteral("backgroundImage")] = QString();
-        bgOnly[QStringLiteral("hasMainText")] = false;
-        bgOnly[QStringLiteral("hasNextText")] = false;
-        bgOnly[QStringLiteral("hasSlideImage")] = false;
-        bgOnly[QStringLiteral("timers")] = QVariantList{};
-        bgOnly[QStringLiteral("customElements")] = QVariantList{};
-        return bgOnly;
     }
     QString filename = layoutName;
     if (!filename.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive) &&

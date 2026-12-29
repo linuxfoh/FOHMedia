@@ -5424,6 +5424,55 @@ private slots:
             webServer.stop();
         }
 
+        // ── 6. "Background Only" is a real, visible, operator-editable .fohl layout file (no hidden override) ──
+        {
+            const QString bgOnlyPath = QDir(Library::layoutsDir()).filePath(QStringLiteral("Background Only.fohl"));
+            QVERIFY2(QFile::exists(bgOnlyPath), "Background Only.fohl must exist on disk as a real layout file");
+            const SlideLayout origBgOnly = ShowSerializer::loadLayoutFile(bgOnlyPath);
+            const auto restoreBgOnly = qScopeGuard([&]() {
+                ShowSerializer::saveLayoutToFile(origBgOnly, bgOnlyPath);
+                Library::invalidateLayoutCache(QStringLiteral("Background Only"));
+            });
+
+            LayoutEditorViewModel layoutVm;
+            int bgOnlyIdx = -1;
+            for (int i = 0; i < layoutVm.rowCount(); ++i) {
+                if (layoutVm.data(layoutVm.index(i, 0), LayoutEditorViewModel::NameRole).toString() ==
+                    QStringLiteral("Background Only")) {
+                    bgOnlyIdx = i;
+                    break;
+                }
+            }
+            QVERIFY2(bgOnlyIdx >= 0, "Background Only must be listed in LayoutEditorViewModel");
+
+            // Select and manipulate Background Only like any other layout (resize canvas & add Main Text)
+            layoutVm.setActiveLayoutIndex(bgOnlyIdx);
+            QCOMPARE(layoutVm.layoutName(), QStringLiteral("Background Only"));
+            QCOMPARE(layoutVm.hasMainText(), false);
+
+            layoutVm.setCanvasSize(1920, 640);
+            layoutVm.saveActiveLayout();
+            QVariantMap propsAfterResize = Library::getLayoutProperties(QStringLiteral("Background Only"));
+            QCOMPARE(propsAfterResize.value(QStringLiteral("width")).toInt(), 1920);
+            QCOMPARE(propsAfterResize.value(QStringLiteral("height")).toInt(), 640);
+
+            ShowViewModel showVm(nullptr);
+            QVERIFY(!showVm.availableSlideCardLayouts().contains(QStringLiteral("Background Only")));
+
+            layoutVm.setHasMainText(true);
+            layoutVm.saveActiveLayout();
+            showVm.notifyAvailableLayoutsChanged();
+            QVERIFY2(showVm.availableSlideCardLayouts().contains(QStringLiteral("Background Only")),
+                     "Adding Main Text to Background Only must make it available as a Slide Card layout");
+
+            // Deleting Background Only removes it cleanly and ensureDirectories() does not resurrect it behind operator's back
+            layoutVm.removeActiveLayout();
+            QVERIFY(!QFile::exists(bgOnlyPath));
+            Library::ensureDirectories();
+            QVERIFY2(!QFile::exists(bgOnlyPath),
+                     "ensureDirectories() must respect operator deletion once defaults were already seeded");
+        }
+
         // ── 6. Performance & GPU Culling Guarantees: zero redundant DisplayEngine signals on deck switch / card-layout edits & 100% blank scene-graph culling ──
         {
             QQmlEngine qmlEngine;
