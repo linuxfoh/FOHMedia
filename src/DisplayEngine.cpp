@@ -1893,7 +1893,7 @@ void DisplayEngine::start() {
                     }
                 }
             } else {
-                QQuickView* view = new QQuickView(m_qmlEngine, nullptr);
+                QQuickView* view = m_qmlEngine ? new QQuickView(m_qmlEngine, nullptr) : new QQuickView();
                 setupView(view, cfg, isStage, i);
                 m_screenViews.append({cfg.name, cfg.hardwareDisplayIndex, view, nullptr, nullptr});
             }
@@ -2086,7 +2086,7 @@ void DisplayEngine::reconcileActiveOutputs() {
                 }
             }
         } else if (!hwScreens.isEmpty()) {
-            QQuickView* view = new QQuickView(m_qmlEngine, nullptr);
+            QQuickView* view = m_qmlEngine ? new QQuickView(m_qmlEngine, nullptr) : new QQuickView();
             setupView(view, cfg, isStage, i);
             m_screenViews.append({cfg.name, cfg.hardwareDisplayIndex, view, nullptr, nullptr});
             newlyAddedScreens.append(cfg.name);

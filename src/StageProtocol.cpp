@@ -22,6 +22,7 @@
 #include <QMutexLocker>
 #include <QPainter>
 #include <QProcess>
+#include <QQueue>
 #include <QRunnable>
 #include <QSet>
 #include <QStandardPaths>
@@ -444,16 +445,15 @@ QString findFfmpegExecutable() {
         }
         QString exe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
         if (!exe.isEmpty()) return exe;
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX)
 #if defined(Q_OS_MACOS)
         static const char* kCandidates[] = {
             "/opt/homebrew/bin/ffmpeg",
             "/usr/local/bin/ffmpeg",
             "/opt/local/bin/ffmpeg"
         };
-#elif defined(Q_OS_LINUX)
-        static const char* kCandidates[] = {"/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/snap/bin/ffmpeg"};
 #else
-        static const char* kCandidates[] = {};
+        static const char* kCandidates[] = {"/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/snap/bin/ffmpeg"};
 #endif
         for (const char* cand : kCandidates) {
             const QFileInfo fi(QString::fromLatin1(cand));
@@ -461,6 +461,7 @@ QString findFfmpegExecutable() {
                 return fi.absoluteFilePath();
             }
         }
+#endif
         return {};
     };
     static const QString s_cachedExe = probeOnce();
@@ -1454,8 +1455,34 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
         recorder.setOutputLocation(QUrl::fromLocalFile(tmpPath));
 
         bool recorderStarted = false;
+        bool playerEnded = false;
+        bool pausedForBackpressure = false;
         bool stopping = false;
         bool failed = false;
+        QSize targetSize;
+        qint64 lastEndUs = 0;
+        QQueue<QVideoFrame> pendingFrames;
+
+        auto pumpFrames = [&]() {
+            if (stopping || failed) return;
+            if (recorder.recorderState() != QMediaRecorder::RecordingState) return;
+            while (!pendingFrames.isEmpty()) {
+                if (!videoInput.sendVideoFrame(pendingFrames.head())) {
+                    break;
+                }
+                pendingFrames.dequeue();
+            }
+            if (pausedForBackpressure && !playerEnded && pendingFrames.size() <= 4) {
+                pausedForBackpressure = false;
+                player.play();
+            }
+            if (playerEnded && pendingFrames.isEmpty() && recorderStarted && !stopping) {
+                stopping = true;
+                recorder.stop();
+            }
+        };
+
+        QObject::connect(&videoInput, &QVideoFrameInput::readyToSendVideoFrame, &loop, pumpFrames);
 
         QObject::connect(&sink, &QVideoSink::videoFrameChanged, &loop, [&](const QVideoFrame& frame) {
             if (!frame.isValid() || stopping || failed) return;
@@ -1466,31 +1493,47 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
             }
             const int evenW = std::clamp(img.width() & ~1, 128, 3840);
             const int evenH = std::clamp(img.height() & ~1, 128, 2160);
-            if (img.width() != evenW || img.height() != evenH) {
-                img = img.scaled(evenW, evenH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            if (!recorderStarted) {
+                targetSize = QSize(evenW, evenH);
+            }
+            if (img.size() != targetSize) {
+                img = img.scaled(targetSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             }
             const QByteArray nv12 = convertImageToBt709Nv12(img);
             if (nv12.isEmpty()) return;
 
+            qint64 startUs = frame.startTime();
+            qint64 endUs = frame.endTime();
+            if (startUs < 0 || startUs < lastEndUs) {
+                startUs = lastEndUs;
+            }
+            if (endUs <= startUs) {
+                endUs = startUs + 33333;
+            }
+            lastEndUs = endUs;
+
+            pendingFrames.enqueue(buildVideoFrameFromNv12(targetSize, nv12, 0.0, startUs, endUs));
+
             if (!recorderStarted) {
                 recorderStarted = true;
-                recorder.setVideoResolution(QSize(evenW, evenH));
+                recorder.setVideoResolution(targetSize);
+                recorder.setVideoFrameRate(30.0);
                 recorder.record();
             }
-            if (recorder.recorderState() == QMediaRecorder::RecordingState) {
-                QVideoFrame outFrame = buildVideoFrameFromNv12(
-                    QSize(evenW, evenH), nv12, 0.0, frame.startTime(), frame.endTime());
-                videoInput.sendVideoFrame(outFrame);
+            pumpFrames();
+            if (!playerEnded && !pausedForBackpressure && pendingFrames.size() >= 12) {
+                pausedForBackpressure = true;
+                player.pause();
             }
         });
 
         QObject::connect(&player, &QMediaPlayer::mediaStatusChanged, &loop, [&](QMediaPlayer::MediaStatus status) {
             if (status == QMediaPlayer::EndOfMedia) {
-                if (recorderStarted && !stopping) {
-                    stopping = true;
-                    recorder.stop();
-                } else {
+                playerEnded = true;
+                if (!recorderStarted) {
                     loop.quit();
+                } else {
+                    pumpFrames();
                 }
             } else if (status == QMediaPlayer::InvalidMedia) {
                 failed = true;
@@ -1499,7 +1542,9 @@ bool transcodeVideoToCastMp4(const QString& inVideoPath, int maxDim, const QStri
         });
         QObject::connect(&recorder, &QMediaRecorder::recorderStateChanged, &loop,
                          [&](QMediaRecorder::RecorderState state) {
-                             if (state == QMediaRecorder::StoppedState && (stopping || failed)) {
+                             if (state == QMediaRecorder::RecordingState) {
+                                 pumpFrames();
+                             } else if (state == QMediaRecorder::StoppedState && (stopping || failed)) {
                                  loop.quit();
                              }
                          });

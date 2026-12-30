@@ -480,6 +480,14 @@ qt6_add_shaders(FOHMedia_GUITest "fohmedia_test_shaders"
         shaders/drop_shadow.frag
 )
 add_test(NAME GUITests COMMAND FOHMedia_GUITest)
+if (WIN32)
+    add_custom_command(TARGET FOHMedia_GUITest POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:Qt6::Test>"
+            "$<TARGET_FILE_DIR:FOHMedia_GUITest>"
+        COMMENT "Copying Qt6::Test DLL next to FOHMedia_GUITest..."
+    )
+endif()
 
 # add_executable(test_engine sandbox/test_engine.cpp)
 # target_link_libraries(test_engine PRIVATE fohmedia_core Qt6::Test)
