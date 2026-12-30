@@ -376,7 +376,12 @@ QVariantMap getLayoutProperties(const QString& layoutName) {
     map["customElements"] = customElementsList;
     
     if (!layout.backgroundImage.isEmpty()) {
-        QString bgPath = mediaDir() + "/" + layout.backgroundImage;
+        QString bgPath = layout.backgroundImage;
+        if (bgPath.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
+            bgPath = QUrl(bgPath).toLocalFile();
+        } else if (!QFileInfo(bgPath).isAbsolute()) {
+            bgPath = mediaDir() + QLatin1Char('/') + bgPath;
+        }
         if (QFile::exists(bgPath)) {
             map["backgroundUrl"] = QUrl::fromLocalFile(bgPath).toString();
         }

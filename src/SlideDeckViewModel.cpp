@@ -28,6 +28,11 @@ SlideDeckViewModel::SlideDeckViewModel(SlideDeck* deck, QObject* parent)
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(500); // 500ms debounce
     connect(m_saveTimer, &QTimer::timeout, this, &SlideDeckViewModel::performSaveDeck);
+
+    connect(this, &QAbstractItemModel::modelReset, this, &SlideDeckViewModel::minimapTypesChanged);
+    connect(this, &QAbstractItemModel::rowsInserted, this, &SlideDeckViewModel::minimapTypesChanged);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, &SlideDeckViewModel::minimapTypesChanged);
+    connect(this, &QAbstractItemModel::rowsMoved, this, &SlideDeckViewModel::minimapTypesChanged);
     
     setDeck(deck);
 }
@@ -101,6 +106,8 @@ QHash<int, QByteArray> SlideDeckViewModel::roleNames() const {
     roles[NextSlideTextRole] = "nextSlideText";
     roles[CardLayoutRole] = "cardLayout";
     roles[ForegroundMediaRole] = "foregroundMedia";
+    roles[GroupSlideCountTextRole] = "groupSlideCountText";
+    roles[NextComponentNameRole] = "nextComponentName";
     return roles;
 }
 
@@ -137,6 +144,23 @@ QVariant SlideDeckViewModel::data(const QModelIndex& index, int role) const {
         return getCardLayout(index.row());
     } else if (role == ForegroundMediaRole) {
         return slide->foregroundImage();
+    } else if (role == GroupSlideCountTextRole) {
+        const int row = index.row();
+        const int arrIdx = slide->property("arrangementIndex").toInt();
+        int start = row;
+        while (start > 0 && m_slides[start - 1]->property("arrangementIndex").toInt() == arrIdx) {
+            --start;
+        }
+        int end = row;
+        while (end + 1 < m_slides.size() && m_slides[end + 1]->property("arrangementIndex").toInt() == arrIdx) {
+            ++end;
+        }
+        return QStringLiteral("%1 / %2").arg((row - start) + 1).arg((end - start) + 1);
+    } else if (role == NextComponentNameRole) {
+        if (index.row() + 1 < m_slides.size()) {
+            return m_slides[index.row() + 1]->property("componentName").toString();
+        }
+        return QString();
     }
     return QVariant();
 }
@@ -216,8 +240,12 @@ void SlideDeckViewModel::onComponentInserted(int index, const QString& name) {
             emitSelectedSlideChanged();
         }
         
+        if (slideOffset > 0) {
+            const QModelIndex prevIdx = this->index(slideOffset - 1, 0);
+            emit dataChanged(prevIdx, prevIdx, {NextSlideTextRole, NextComponentNameRole});
+        }
         emit dataChanged(this->index(slideOffset, 0), this->index(static_cast<int>(m_slides.size()) - 1, 0),
-                         {SlideTextRole, ComponentNameRole, IsFirstRole, LayoutsRole, NextSlideTextRole, CardLayoutRole, ForegroundMediaRole});
+                         {SlideTextRole, ComponentNameRole, IsFirstRole, LayoutsRole, NextSlideTextRole, CardLayoutRole, ForegroundMediaRole, GroupSlideCountTextRole, NextComponentNameRole});
         emit slidesInserted(slideOffset, numSlides);
         emit slidesUpdated();
     }
@@ -267,9 +295,15 @@ void SlideDeckViewModel::onComponentRemoved(int index, const QString& /*name*/) 
         if (m_slides.isEmpty()) {
             // Failsafe so deck is never empty
             appendSlide();
-        } else if (oldSlideStart < m_slides.size()) {
-            emit dataChanged(this->index(oldSlideStart, 0), this->index(static_cast<int>(m_slides.size()) - 1, 0),
-                             {SlideTextRole, ComponentNameRole, IsFirstRole, LayoutsRole, NextSlideTextRole, CardLayoutRole, ForegroundMediaRole});
+        } else {
+            if (oldSlideStart > 0 && oldSlideStart - 1 < m_slides.size()) {
+                const QModelIndex prevIdx = this->index(oldSlideStart - 1, 0);
+                emit dataChanged(prevIdx, prevIdx, {NextSlideTextRole, NextComponentNameRole});
+            }
+            if (oldSlideStart < m_slides.size()) {
+                emit dataChanged(this->index(oldSlideStart, 0), this->index(static_cast<int>(m_slides.size()) - 1, 0),
+                                 {SlideTextRole, ComponentNameRole, IsFirstRole, LayoutsRole, NextSlideTextRole, CardLayoutRole, ForegroundMediaRole, GroupSlideCountTextRole, NextComponentNameRole});
+            }
         }
         
         emit slidesRemovedEvent(oldSlideStart, slideCount);
@@ -348,7 +382,7 @@ void SlideDeckViewModel::onComponentMoved(int fromIndex, int toIndex) {
         }
 
         emit dataChanged(this->index(0, 0), this->index(static_cast<int>(m_slides.size()) - 1, 0),
-                         {SlideTextRole, ComponentNameRole, IsFirstRole, LayoutsRole, NextSlideTextRole, CardLayoutRole, ForegroundMediaRole});
+                         {SlideTextRole, ComponentNameRole, IsFirstRole, LayoutsRole, NextSlideTextRole, CardLayoutRole, ForegroundMediaRole, GroupSlideCountTextRole, NextComponentNameRole});
         emit slidesUpdated();
     }
     
@@ -1378,6 +1412,15 @@ QString SlideDeckViewModel::selectedSlideText() const {
         return m_slides[m_selectedSlideIndex]->plainText();
     }
     return "";
+}
+
+QStringList SlideDeckViewModel::minimapTypes() const {
+    QStringList types;
+    types.reserve(m_slides.size());
+    for (const Slide* s : m_slides) {
+        types.append(s ? s->property("componentName").toString() : QString());
+    }
+    return types;
 }
 
 QString SlideDeckViewModel::getLayoutForScreen(int /*index*/, const QString& screenName) const {

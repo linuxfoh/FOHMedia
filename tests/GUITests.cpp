@@ -8642,6 +8642,141 @@ private slots:
             QVERIFY(jsSrc.contains("disablepictureinpicture"));
         }
     }
+
+    void testSlideDeckPreviewLayoutAndMonitorMetadata() {
+        // 1. LyricsEditorViewModel preview layout default, media-deck auto-default, and sticky user selection
+        LyricsEditorViewModel editor;
+        QCOMPARE(editor.previewLayoutName(), QStringLiteral("Default"));
+
+        QSignalSpy previewLayoutSpy(&editor, &LyricsEditorViewModel::previewLayoutNameChanged);
+
+        // Creating a media deck before manual selection auto-selects ImageDefault
+        editor.newImageDeck(QStringLiteral("Sunday Media"));
+        QCOMPARE(editor.previewLayoutName(), QStringLiteral("ImageDefault"));
+        QCOMPARE(previewLayoutSpy.count(), 1);
+
+        // Switching back to a lyrics deck before manual selection restores Default
+        editor.newDeck();
+        QCOMPARE(editor.previewLayoutName(), QStringLiteral("Default"));
+        QCOMPARE(previewLayoutSpy.count(), 2);
+
+        // Explicit user selection strips .fohl and persists across deck switches
+        editor.setPreviewLayoutName(QStringLiteral("StageDefault.fohl"));
+        QCOMPARE(editor.previewLayoutName(), QStringLiteral("StageDefault"));
+        QCOMPARE(previewLayoutSpy.count(), 3);
+
+        editor.newImageDeck(QStringLiteral("Sticky Test Media"));
+        QCOMPARE(editor.previewLayoutName(), QStringLiteral("StageDefault"));
+
+        editor.newDeck();
+        QCOMPARE(editor.previewLayoutName(), QStringLiteral("StageDefault"));
+
+        // Invalid/Disabled selection falls back cleanly to Default
+        editor.setPreviewLayoutName(QStringLiteral("Disabled"));
+        QCOMPARE(editor.previewLayoutName(), QStringLiteral("Default"));
+
+        // 2. SlideDeckViewModel monitor-parity preview metadata (groupSlideCountText, nextComponentName, minimapTypes)
+        editor.setRawLyricsText(QStringLiteral(
+            "[Verse 1]\nLine A\n\nLine B\n\n[Chorus]\nChorus Line\n\n[Bridge]\nBridge 1\n\nBridge 2\n\nBridge 3"));
+        editor.updateDeckFromRawText();
+
+        auto* previewModel = qobject_cast<SlideDeckViewModel*>(editor.previewDeckModel());
+        QVERIFY(previewModel != nullptr);
+        QCOMPARE(previewModel->rowCount(), 6);
+
+        const QStringList expectedMinimap{
+            QStringLiteral("Verse 1"), QStringLiteral("Verse 1"),
+            QStringLiteral("Chorus"),
+            QStringLiteral("Bridge"), QStringLiteral("Bridge"), QStringLiteral("Bridge")
+        };
+        QCOMPARE(previewModel->minimapTypes(), expectedMinimap);
+
+        QCOMPARE(previewModel->data(previewModel->index(0), SlideDeckViewModel::GroupSlideCountTextRole).toString(),
+                 QStringLiteral("1 / 2"));
+        QCOMPARE(previewModel->data(previewModel->index(1), SlideDeckViewModel::GroupSlideCountTextRole).toString(),
+                 QStringLiteral("2 / 2"));
+        QCOMPARE(previewModel->data(previewModel->index(2), SlideDeckViewModel::GroupSlideCountTextRole).toString(),
+                 QStringLiteral("1 / 1"));
+        QCOMPARE(previewModel->data(previewModel->index(5), SlideDeckViewModel::GroupSlideCountTextRole).toString(),
+                 QStringLiteral("3 / 3"));
+
+        QCOMPARE(previewModel->data(previewModel->index(0), SlideDeckViewModel::NextComponentNameRole).toString(),
+                 QStringLiteral("Verse 1"));
+        QCOMPARE(previewModel->data(previewModel->index(1), SlideDeckViewModel::NextComponentNameRole).toString(),
+                 QStringLiteral("Chorus"));
+        QCOMPARE(previewModel->data(previewModel->index(2), SlideDeckViewModel::NextComponentNameRole).toString(),
+                 QStringLiteral("Bridge"));
+        QCOMPARE(previewModel->data(previewModel->index(5), SlideDeckViewModel::NextComponentNameRole).toString(),
+                 QString());
+
+        QSignalSpy minimapSpy(previewModel, &SlideDeckViewModel::minimapTypesChanged);
+        auto* arrModel = qobject_cast<ArrangementViewModel*>(editor.arrangementModel());
+        QVERIFY(arrModel != nullptr);
+        arrModel->appendComponent(QStringLiteral("Chorus"));
+        QVERIFY(minimapSpy.count() >= 1);
+        QCOMPARE(previewModel->rowCount(), 7);
+        QCOMPARE(previewModel->data(previewModel->index(5), SlideDeckViewModel::NextComponentNameRole).toString(),
+                 QStringLiteral("Chorus"));
+        QCOMPARE(previewModel->data(previewModel->index(6), SlideDeckViewModel::NextComponentNameRole).toString(),
+                 QString());
+
+        // 3. SlidePreview background resolution (allowDeckBackground=false + video background with spaces)
+        const QString videoRel = QStringLiteral("videos/Worship Loop Test.mp4");
+        const QString videoAbs = QDir(Library::mediaDir()).filePath(videoRel);
+        QDir().mkpath(QFileInfo(videoAbs).absolutePath());
+        {
+            QFile vf(videoAbs);
+            QVERIFY(vf.open(QIODevice::WriteOnly));
+            vf.write("stub");
+        }
+
+        SlideLayout customBgLayout;
+        customBgLayout.name = QStringLiteral("CustomVideoBgPreview");
+        customBgLayout.allowDeckBackground = false;
+        customBgLayout.backgroundImage = videoRel;
+        const QString layoutPath = QDir(Library::layoutsDir()).filePath(QStringLiteral("CustomVideoBgPreview.fohl"));
+        ShowSerializer::saveLayoutToFile(customBgLayout, layoutPath);
+        Library::invalidateLayoutCache(QStringLiteral("CustomVideoBgPreview.fohl"));
+
+        const QVariantMap props = Library::getLayoutProperties(QStringLiteral("CustomVideoBgPreview"));
+        QCOMPARE(props.value(QStringLiteral("allowDeckBackground")).toBool(), false);
+        QVERIFY2(QUrl(props.value(QStringLiteral("backgroundUrl")).toString()).toLocalFile() == videoAbs,
+                 qPrintable(props.value(QStringLiteral("backgroundUrl")).toString()));
+
+        QQmlEngine qmlEngine;
+        qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider());
+        AppContext appCtx(&qmlEngine);
+        qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+        qmlRegisterType(QUrl(QStringLiteral("qrc:/fohmedia/qml/SlidePreview.qml")), "fohmedia", 0, 5, "SlidePreview");
+        qmlRegisterType(QUrl(QStringLiteral("qrc:/fohmedia/qml/TextDropShadow.qml")), "fohmedia", 0, 5, "TextDropShadow");
+        qmlRegisterUncreatableType<ShowViewModel>("fohmedia", 1, 0, "ShowViewModel", "Provided by AppContext");
+        qmlRegisterUncreatableType<DisplayEngine>("fohmedia", 1, 0, "DisplayEngine", "Provided by AppContext");
+
+        QQmlComponent comp(&qmlEngine, QUrl(QStringLiteral("qrc:/fohmedia/qml/SlidePreview.qml")));
+        QVERIFY2(comp.status() == QQmlComponent::Ready, qPrintable(comp.errorString()));
+        std::unique_ptr<QObject> previewObj(comp.create(qmlEngine.rootContext()));
+        QVERIFY(previewObj != nullptr);
+
+        previewObj->setProperty("width", 320);
+        previewObj->setProperty("height", 180);
+        previewObj->setProperty("showBackground", true);
+        previewObj->setProperty("playVideos", false);
+        previewObj->setProperty("globalBackgroundMedia", QStringLiteral("images/deck_override.png"));
+        previewObj->setProperty("layoutName", QStringLiteral("CustomVideoBgPreview"));
+
+        // allowDeckBackground=false must ignore deck image and resolve to the layout's video background
+        QCOMPARE(QUrl(previewObj->property("effectiveBackgroundPath").toString()).toLocalFile(), videoAbs);
+        QCOMPARE(previewObj->property("isBackgroundVideo").toBool(), true);
+
+        // Switching to Default (allowDeckBackground=true) must use deck's globalBackgroundMedia
+        previewObj->setProperty("layoutName", QStringLiteral("Default"));
+        QCOMPARE(previewObj->property("effectiveBackgroundPath").toString(), QStringLiteral("images/deck_override.png"));
+        QCOMPARE(previewObj->property("isBackgroundVideo").toBool(), false);
+
+        QFile::remove(layoutPath);
+        QFile::remove(videoAbs);
+        Library::invalidateLayoutCache(QStringLiteral("CustomVideoBgPreview.fohl"));
+    }
 };
 
 QTEST_MAIN(GUITests)

@@ -23,6 +23,7 @@ class SlideDeckViewModel : public QAbstractListModel {
     Q_PROPERTY(QString selectedSlideText READ selectedSlideText NOTIFY selectedSlideChanged)
     Q_PROPERTY(QString selectedNextSlideText READ selectedNextSlideText NOTIFY selectedSlideChanged)
     Q_PROPERTY(bool editingArrangement READ isEditingArrangement WRITE setEditingArrangement NOTIFY editingArrangementChanged)
+    Q_PROPERTY(QStringList minimapTypes READ minimapTypes NOTIFY minimapTypesChanged)
 
 public:
     enum SlideRoles {
@@ -32,7 +33,9 @@ public:
         LayoutsRole,
         NextSlideTextRole,
         CardLayoutRole,
-        ForegroundMediaRole
+        ForegroundMediaRole,
+        GroupSlideCountTextRole,
+        NextComponentNameRole
     };
     explicit SlideDeckViewModel(SlideDeck* deck = nullptr, QObject* parent = nullptr);
     ~SlideDeckViewModel() override;
@@ -95,6 +98,7 @@ public slots:
     
     QString selectedSlideText() const;
     QString selectedNextSlideText() const;
+    QStringList minimapTypes() const;
 
     /// Rebuilds the m_slides list dynamically based on the active arrangement
     void buildActiveSlides();
@@ -116,6 +120,7 @@ signals:
     void slidesUpdated(); // Emitted when existing slides are edited (text or layout)
     void selectedSlideChanged();
     void editingArrangementChanged();
+    void minimapTypesChanged();
 
 private slots:
     void onActiveArrangementChanged();

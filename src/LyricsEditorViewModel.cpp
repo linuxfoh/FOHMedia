@@ -406,6 +406,7 @@ void LyricsEditorViewModel::newDeck() {
 
     setRawLyricsText("");
     syncImageSlidesModelFromDeck();
+    syncDefaultPreviewLayoutForCurrentDeck();
     emit currentTitleChanged();
     emit currentArtistsChanged();
     emit currentCcliChanged();
@@ -439,6 +440,7 @@ void LyricsEditorViewModel::newImageDeck(const QString& title) {
 
     updateRawTextFromDeck();
     syncImageSlidesModelFromDeck();
+    syncDefaultPreviewLayoutForCurrentDeck();
     emit currentTitleChanged();
     emit currentArtistsChanged();
     emit currentCcliChanged();
@@ -470,6 +472,7 @@ void LyricsEditorViewModel::loadFromLibrary(const QString& filename) {
     
     updateRawTextFromDeck();
     syncImageSlidesModelFromDeck();
+    syncDefaultPreviewLayoutForCurrentDeck();
     
     emit currentTitleChanged();
     emit currentArtistsChanged();
@@ -867,6 +870,37 @@ int LyricsEditorViewModel::imageSlideCount() const {
 
 QString LyricsEditorViewModel::currentSourceFile() const {
     return m_currentDeck ? QFileInfo(m_currentDeck->sourceFile()).fileName() : QString();
+}
+
+QString LyricsEditorViewModel::previewLayoutName() const {
+    return m_previewLayoutName;
+}
+
+void LyricsEditorViewModel::setPreviewLayoutName(const QString& layoutName) {
+    QString clean = layoutName.trimmed();
+    if (clean.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+        clean.chop(5);
+    }
+    if (clean.isEmpty() || clean.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
+        clean = QStringLiteral("Default");
+    }
+    m_previewLayoutUserSelected = true;
+    if (m_previewLayoutName != clean) {
+        m_previewLayoutName = clean;
+        emit previewLayoutNameChanged();
+    }
+}
+
+void LyricsEditorViewModel::syncDefaultPreviewLayoutForCurrentDeck() {
+    if (m_previewLayoutUserSelected) return;
+    QString desired = QStringLiteral("Default");
+    if (isCurrentDeckImageDeck() && !Library::getLayoutProperties(QStringLiteral("ImageDefault")).isEmpty()) {
+        desired = QStringLiteral("ImageDefault");
+    }
+    if (m_previewLayoutName != desired) {
+        m_previewLayoutName = desired;
+        emit previewLayoutNameChanged();
+    }
 }
 
 QVariantList LyricsEditorViewModel::imageSlides() const {

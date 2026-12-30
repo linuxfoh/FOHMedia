@@ -122,6 +122,7 @@ class LyricsEditorViewModel : public QObject {
     Q_PROPERTY(QObject* imageSlidesModel READ imageSlidesModel CONSTANT)
     Q_PROPERTY(int imageSlideCount READ imageSlideCount NOTIFY imageSlidesChanged)
     Q_PROPERTY(QString currentSourceFile READ currentSourceFile NOTIFY currentSourceFileChanged)
+    Q_PROPERTY(QString previewLayoutName READ previewLayoutName WRITE setPreviewLayoutName NOTIFY previewLayoutNameChanged)
 
 public:
     explicit LyricsEditorViewModel(QObject* parent = nullptr);
@@ -182,6 +183,8 @@ public:
     QObject* imageSlidesModel() const;
     int imageSlideCount() const;
     QString currentSourceFile() const;
+    QString previewLayoutName() const;
+    void setPreviewLayoutName(const QString& layoutName);
     Q_INVOKABLE void addImageSlidesFromUrls(const QVariantList& fileUrls);
     Q_INVOKABLE void addImageSlideFromMedia(const QString& filePathOrUrl);
     Q_INVOKABLE void replaceImageSlide(int index, const QString& filePathOrUrl);
@@ -214,6 +217,7 @@ signals:
     void availableComponentsChanged();
     void imageSlidesChanged();
     void currentSourceFileChanged();
+    void previewLayoutNameChanged();
     void deckSaved(const QString& sourceFile);
 
 private:
@@ -222,6 +226,7 @@ private:
     QString activeImageComponentName() const;
     QString importMediaFileForDeck(const QString& filePathOrUrl) const;
     void ensureImagesComponentReady();
+    void syncDefaultPreviewLayoutForCurrentDeck();
 
     SlideDeck* m_currentDeck = nullptr;
     QObject* m_arrangementModel = nullptr;
@@ -231,6 +236,8 @@ private:
     LibraryDeckFilterProxyModel* m_filteredLibraryModel = nullptr;
     QString m_librarySearchQuery;
     QString m_rawLyricsText;
+    QString m_previewLayoutName = QStringLiteral("Default");
+    bool m_previewLayoutUserSelected = false;
     QVariantList m_libraryFiles;
     LyricsSyntaxHighlighter::ColorResolver m_componentColorResolver;
     QPointer<LyricsSyntaxHighlighter> m_highlighter;

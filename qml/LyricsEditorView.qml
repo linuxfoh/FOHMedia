@@ -68,6 +68,7 @@ Item {
             }
             defaultArrCombo.syncIndex()
             activeArrCombo.syncIndex()
+            previewLayoutCombo.syncIndex()
         }
     }
 
@@ -2348,8 +2349,43 @@ Item {
 
         // Fourth Pane: Arrangement Preview
         Rectangle {
+            id: previewPane
             SplitView.fillWidth: true
             color: palette.window
+
+            readonly property var previewLayoutOptions: {
+                let all = AppContext.showModel ? AppContext.showModel.availableLayouts : []
+                let filtered = []
+                for (let i = 0; i < all.length; ++i) {
+                    if (all[i] && all[i].toLowerCase() !== "disabled") {
+                        filtered.push(all[i])
+                    }
+                }
+                if (filtered.length === 0) {
+                    filtered.push("Default")
+                }
+                return filtered
+            }
+
+            readonly property string effectivePreviewLayout: {
+                let list = previewPane.previewLayoutOptions
+                let chosen = (AppContext.lyricsModel ? AppContext.lyricsModel.previewLayoutName : "Default").replace(/\.fohl$/i, "")
+                if (list && list.indexOf(chosen) >= 0) {
+                    return chosen
+                }
+                if (list && list.indexOf("Default") >= 0) {
+                    return "Default"
+                }
+                return (list && list.length > 0) ? list[0] : "Default"
+            }
+            onEffectivePreviewLayoutChanged: previewLayoutCombo.syncIndex()
+
+            Connections {
+                target: AppContext.lyricsModel
+                function onPreviewLayoutNameChanged() {
+                    previewLayoutCombo.syncIndex()
+                }
+            }
 
             ColumnLayout {
                 anchors.fill: parent
@@ -2365,7 +2401,52 @@ Item {
                         font.pixelSize: Qt.platform.os === "osx" || Qt.platform.os === "macos" ? 14 : 16
                         font.bold: true
                         Layout.fillWidth: true
-                        topPadding: 6
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    Label {
+                        text: "Layout:"
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: "#9a9ca8"
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    ComboBox {
+                        id: previewLayoutCombo
+                        focusPolicy: Qt.NoFocus
+                        Layout.minimumWidth: 120
+                        Layout.preferredWidth: 190
+                        Layout.maximumWidth: 260
+                        model: previewPane.previewLayoutOptions
+
+                        function syncIndex() {
+                            let list = previewPane.previewLayoutOptions
+                            if (!list || list.length === 0) {
+                                currentIndex = -1
+                                return
+                            }
+                            let idx = list.indexOf(previewPane.effectivePreviewLayout)
+                            if (idx < 0) idx = 0
+                            if (currentIndex !== idx) {
+                                currentIndex = idx
+                            }
+                        }
+
+                        onModelChanged: syncIndex()
+                        Component.onCompleted: syncIndex()
+                        onActivated: function(idx) {
+                            let chosen = textAt(idx)
+                            if (chosen !== "") {
+                                AppContext.lyricsModel.previewLayoutName = chosen
+                            }
+                        }
+
+                        FohToolTip {
+                            visible: previewLayoutCombo.hovered
+                            text: "Select layout for previewing slides"
+                        }
                     }
                 }
 
@@ -2405,6 +2486,10 @@ Item {
                     Connections {
                         target: AppContext.layoutEditorModel
                         function onLayoutSaved() {
+                            previewGrid._layoutPropsCache = ({});
+                            previewGrid._layoutCacheRev++;
+                        }
+                        function onLayoutsListChanged() {
                             previewGrid._layoutPropsCache = ({});
                             previewGrid._layoutCacheRev++;
                         }
@@ -2455,24 +2540,42 @@ Item {
                                 }
                             }
                             
-                            // Slide Preview (display-agnostic content preview)
-                            SlidePreview {
+                            // Slide Preview (renders with monitor fidelity using selected layout)
+                            Rectangle {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                layoutName: (model.cardLayout !== undefined && model.cardLayout !== "")
-                                            ? model.cardLayout
-                                            : (AppContext.lyricsModel.isCurrentDeckImageDeck ? "ImageDefault" : "Default")
-                                sharedLayoutProps: previewGrid.getCachedLayoutProps(layoutName)
-                                slideText: model.slideText || ""
-                                nextSlideText: model.nextSlideText || ""
-                                foregroundMedia: model.foregroundMedia || ""
-                                globalBackgroundMedia: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
-                                allowImageFallback: true
-                                showBackground: true
-                                renderTimers: false
-                                renderCustomElements: false
+                                color: "#000000"
                                 topRightRadius: 11
                                 bottomRightRadius: 11
+                                clip: true
+
+                                SlidePreview {
+                                    anchors.fill: parent
+                                    layoutName: previewPane.effectivePreviewLayout
+                                    sharedLayoutProps: previewGrid.getCachedLayoutProps(layoutName)
+                                    slideText: model.slideText || ""
+                                    nextSlideText: model.nextSlideText || ""
+                                    foregroundMedia: model.foregroundMedia || ""
+                                    globalBackgroundMedia: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
+                                    allowImageFallback: false
+                                    showBackground: true
+                                    playVideos: false
+                                    renderTimers: true
+                                    renderCustomElements: true
+                                    useExplicitMetadata: true
+                                    slideCountText: previewGrid.count > 0 ? ((index + 1) + " / " + previewGrid.count) : ""
+                                    groupSlideCountText: model.groupSlideCountText || ""
+                                    componentGroupName: model.componentName || ""
+                                    nextComponentGroupName: model.nextComponentName || ""
+                                    showProgressHtml: (AppContext.showModel && AppContext.showModel.showProgressText !== "")
+                                                      ? AppContext.showModel.showProgressText
+                                                      : (AppContext.lyricsModel.currentTitle || "")
+                                    explicitMinimapTypes: AppContext.lyricsModel.previewDeckModel ? AppContext.lyricsModel.previewDeckModel.minimapTypes : []
+                                    explicitMinimapActiveIndex: index
+                                    quickEditEnabled: false
+                                    topRightRadius: 11
+                                    bottomRightRadius: 11
+                                }
                             }
                         }
 

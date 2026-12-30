@@ -61,10 +61,23 @@ Rectangle {
                lower.endsWith(".avi") || lower.endsWith(".mkv") || lower.endsWith(".webm");
     }
 
+    function safeBaseFileName(path) {
+        let part = String(path || "").split("/").pop();
+        try {
+            return decodeURIComponent(part).toLowerCase();
+        } catch (e) {
+            return part.toLowerCase();
+        }
+    }
+
     readonly property bool isForegroundVideo: root.foregroundMedia !== "" && root.isVideoPath(root.foregroundMedia)
-    readonly property string effectiveBackgroundPath: root.globalBackgroundMedia !== ""
-        ? root.globalBackgroundMedia
-        : ((layoutProps && layoutProps.backgroundUrl) ? layoutProps.backgroundUrl : "")
+    readonly property string effectiveBackgroundPath: {
+        let allowDeckBg = !(layoutProps && layoutProps.allowDeckBackground === false);
+        if (allowDeckBg && root.globalBackgroundMedia !== "") {
+            return root.globalBackgroundMedia;
+        }
+        return (layoutProps && layoutProps.backgroundUrl) ? layoutProps.backgroundUrl : "";
+    }
     readonly property bool isBackgroundVideo: root.effectiveBackgroundPath !== "" && root.isVideoPath(root.effectiveBackgroundPath)
 
     Connections {
@@ -72,9 +85,9 @@ Rectangle {
         enabled: root.visible && !root.playVideos && (root.isForegroundVideo || root.isBackgroundVideo)
         function onThumbnailReady(readyPath) {
             // Only invalidate when the newly generated thumbnail matches this preview's active video
-            let fn = String(readyPath || "").split("/").pop().toLowerCase();
-            let fgFn = root.isForegroundVideo ? root.foregroundMedia.split("/").pop().toLowerCase() : "";
-            let bgFn = root.isBackgroundVideo ? root.effectiveBackgroundPath.split("/").pop().toLowerCase() : "";
+            let fn = root.safeBaseFileName(readyPath);
+            let fgFn = root.isForegroundVideo ? root.safeBaseFileName(root.foregroundMedia) : "";
+            let bgFn = root.isBackgroundVideo ? root.safeBaseFileName(root.effectiveBackgroundPath) : "";
             if (!fn || fn === fgFn || fn === bgFn) {
                 root.videoThumbRev++;
             }
@@ -206,14 +219,8 @@ Rectangle {
             source: {
                 if (!root.visible || !root.renderBackground || !root.showBackground || root.isTransparentLayout) return "";
                 if (root.width <= 0 || root.height <= 0) return "";
-                
-                var rawPath = "";
-                var allowDeckBg = !(layoutProps && layoutProps.allowDeckBackground === false);
-                if (allowDeckBg && root.globalBackgroundMedia !== "") {
-                    rawPath = root.globalBackgroundMedia;
-                } else if (layoutProps && layoutProps.backgroundUrl) {
-                    rawPath = layoutProps.backgroundUrl;
-                }
+
+                var rawPath = root.effectiveBackgroundPath;
                 if (rawPath === "") return "";
 
                 if (root.isVideoPath(rawPath)) {
