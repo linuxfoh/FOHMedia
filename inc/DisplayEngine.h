@@ -76,6 +76,7 @@ public:
         QString frozenSlideText;
         QString frozenNextSlideText;
         QString frozenForegroundMedia;
+        qint64 frozenForegroundMediaStartEpochMs = 0;
         QString frozenGlobalBackgroundMedia;
         int frozenSlideIndex = -1;
         bool frozenClearForeground = false;
@@ -261,6 +262,8 @@ private:
     QString resolveDefaultLayoutFile(const QString& screenName, bool defaultToStage) const;
     void updateCursorWatchTimerState();
     void syncChromecastImageConfig();
+    void syncWebVideoConfig();
+    void refreshForegroundVideoEpoch(bool forceRestart = false);
     void updateChromecastOutputs(bool forceLayoutRefresh = false);
     void refreshChromecastPrefetch();
     const StageProtocol::LayoutPayload& getCachedLayoutPayload(const QString& layoutName,
@@ -285,6 +288,9 @@ private:
     mutable quint64 m_cachedLayoutPayloadsGen = 0;
     int m_currentSlideIndex = 0;
     int m_pendingDeckInitialSlide = -2;
+    int m_activeFgVideoSlideIndex = -1;
+    QString m_activeFgVideoMedia;
+    qint64 m_foregroundMediaStartEpochMs = 0;
     
     QString m_transitionType = "Cut";
     int m_transitionDurationMs = 0;

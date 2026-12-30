@@ -1347,6 +1347,94 @@ Item {
                                                  value: AppContext.settingsManager.webDisplayPort
                                              }
                                          }
+
+                                         Rectangle { Layout.fillWidth: true; height: 1; color: "#2c2c35" }
+
+                                         // Web Video Max Resolution (720p .. 4K UHD, default 1080p)
+                                         ColumnLayout {
+                                             Layout.fillWidth: true
+                                             spacing: 8
+
+                                             RowLayout {
+                                                 Layout.fillWidth: true
+                                                 spacing: 10
+                                                 ColumnLayout {
+                                                     Layout.fillWidth: true
+                                                     spacing: 2
+                                                     Label {
+                                                         text: "Web Video Max Resolution"
+                                                         font.pixelSize: 12
+                                                         font.bold: true
+                                                         color: "#e2e4ec"
+                                                     }
+                                                     Label {
+                                                         text: "Maximum resolution for muted background & foreground videos streamed to LAN browsers and tablets."
+                                                         font.pixelSize: 11
+                                                         color: "#7e808c"
+                                                         wrapMode: Text.WordWrap
+                                                         Layout.fillWidth: true
+                                                     }
+                                                 }
+                                                 Rectangle {
+                                                     radius: 4
+                                                     color: "#18181d"
+                                                     border.color: "#32323c"
+                                                     border.width: 1
+                                                     implicitHeight: 22
+                                                     implicitWidth: webVidResPillLbl.implicitWidth + 14
+                                                     Label {
+                                                         id: webVidResPillLbl
+                                                         anchors.centerIn: parent
+                                                         text: AppContext.settingsManager.webVideoMaxDim + " px"
+                                                         font.pixelSize: 11
+                                                         font.family: AppContext.fixedFontFamily
+                                                         color: "#f0f2f8"
+                                                     }
+                                                 }
+                                             }
+
+                                             Flow {
+                                                 Layout.fillWidth: true
+                                                 spacing: 6
+
+                                                 Repeater {
+                                                     model: [
+                                                         { dim: 1280, label: "720p (1280px)" },
+                                                         { dim: 1920, label: "1080p (1920px)" },
+                                                         { dim: 2560, label: "1440p (2560px)" },
+                                                         { dim: 3840, label: "4K UHD (3840px)" }
+                                                     ]
+                                                     delegate: AbstractButton {
+                                                         id: webVidResChip
+                                                         padding: 0
+                                                         focusPolicy: Qt.NoFocus
+                                                         implicitHeight: 30
+                                                         implicitWidth: webVidResLbl.implicitWidth + 20
+                                                         readonly property bool active: AppContext.settingsManager.webVideoMaxDim === modelData.dim
+                                                         onClicked: AppContext.settingsManager.webVideoMaxDim = modelData.dim
+
+                                                         background: Rectangle {
+                                                             radius: 5
+                                                             color: webVidResChip.active
+                                                                    ? Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.18)
+                                                                    : (webVidResChip.hovered ? "#2c2c35" : "#18181d")
+                                                             border.color: webVidResChip.active ? palette.highlight : "#32323c"
+                                                             border.width: 1
+                                                             Behavior on color { ColorAnimation { duration: 100 } }
+                                                         }
+                                                         contentItem: Label {
+                                                             id: webVidResLbl
+                                                             text: modelData.label
+                                                             font.pixelSize: 12
+                                                             font.bold: webVidResChip.active
+                                                             color: webVidResChip.active ? "#ffffff" : "#b4b6c2"
+                                                             horizontalAlignment: Text.AlignHCenter
+                                                             verticalAlignment: Text.AlignVCenter
+                                                         }
+                                                     }
+                                                 }
+                                             }
+                                         }
                                      }
                                  }
 

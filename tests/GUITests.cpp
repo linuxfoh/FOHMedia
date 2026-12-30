@@ -6014,8 +6014,8 @@ private slots:
             QFile htmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/index.html");
             QVERIFY(htmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString htmlContent = QString::fromUtf8(htmlFile.readAll());
-            QVERIFY(htmlContent.contains("styles.css?v=10"));
-            QVERIFY(htmlContent.contains("receiver.js?v=10"));
+            QVERIFY(htmlContent.contains("styles.css?v=11"));
+            QVERIFY(htmlContent.contains("receiver.js?v=11"));
             QVERIFY(rxContent.contains("_syncTimerLoopState"));
             QVERIFY(rxContent.contains("clockFormattersByTz"));
             QVERIFY(rxContent.contains("_armVideoFirstFrame"));
@@ -8126,6 +8126,521 @@ private slots:
         obs2.stop();
         QTRY_COMPARE_WITH_TIMEOUT(vOut->frameSink()->hasActiveConsumer(), false, 1500);
 #endif
+    }
+
+    void testWebViewVideoStreamingKeepAliveTranscodeAndSync() {
+        // 1. SettingsManager::webVideoMaxDim default, clamping, persistence, and SettingsView.qml UI wiring
+        {
+            SettingsManager sm;
+            const int origWebMax = sm.webVideoMaxDim();
+            QCOMPARE(origWebMax, 1920);
+
+            int changedCount = 0;
+            QObject::connect(&sm, &SettingsManager::webVideoMaxDimChanged, [&]() { ++changedCount; });
+
+            sm.setWebVideoMaxDim(1280);
+            QCOMPARE(sm.webVideoMaxDim(), 1280);
+            QCOMPARE(changedCount, 1);
+
+            sm.setWebVideoMaxDim(200);
+            QCOMPARE(sm.webVideoMaxDim(), 640);
+            sm.setWebVideoMaxDim(9999);
+            QCOMPARE(sm.webVideoMaxDim(), 3840);
+
+            sm.setWebVideoMaxDim(2560);
+            sm.flushPendingSave();
+            {
+                SettingsManager reloaded;
+                reloaded.loadSettings();
+                QCOMPARE(reloaded.webVideoMaxDim(), 2560);
+            }
+            sm.setWebVideoMaxDim(1920);
+            sm.flushPendingSave();
+
+            QFile qmlFile(QString(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/qml/SettingsView.qml"));
+            QVERIFY(qmlFile.open(QIODevice::ReadOnly));
+            const QByteArray qmlSrc = qmlFile.readAll();
+            QVERIFY(qmlSrc.contains("Web Video Max Resolution"));
+            QVERIFY(qmlSrc.contains("AppContext.settingsManager.webVideoMaxDim = modelData.dim"));
+        }
+
+        // 2. Media ID normalization & resolution-aware revision tokens
+        const QString mediaDir = Library::mediaDir();
+        QDir().mkpath(mediaDir);
+
+        const QString keepAliveImgName = QStringLiteral("__web_ka_stream_test.png");
+        const QString keepAliveImgPath = mediaDir + QLatin1Char('/') + keepAliveImgName;
+        const QString movClipName = QStringLiteral("__web_transcode_1080p_test.mov");
+        const QString movClipPath = mediaDir + QLatin1Char('/') + movClipName;
+        const QString bigBinName = QStringLiteral("__web_concurrent_2mb_test.png");
+        const QString bigBinPath = mediaDir + QLatin1Char('/') + bigBinName;
+        const QString bgLoopName = QStringLiteral("__web_bg_loop_sync_test.mp4");
+        const QString bgLoopPath = mediaDir + QLatin1Char('/') + bgLoopName;
+        const QString fgClipName = QStringLiteral("__web_fg_clip_sync_test.mp4");
+        const QString fgClipPath = mediaDir + QLatin1Char('/') + fgClipName;
+
+        struct CleanupFiles {
+            QStringList paths;
+            ~CleanupFiles() {
+                for (const QString& p : paths) {
+                    QFile::remove(p);
+                }
+            }
+        } cleanup{{keepAliveImgPath, movClipPath, bigBinPath, bgLoopPath, fgClipPath}};
+
+        QImage testImg(64, 64, QImage::Format_RGBA8888);
+        testImg.fill(QColor(0x20, 0x80, 0xE0, 0xFF));
+        QVERIFY(testImg.save(keepAliveImgPath, "PNG"));
+
+        QByteArray dummyMp4Bytes(4096, '\0');
+        for (int i = 0; i < dummyMp4Bytes.size(); ++i) {
+            dummyMp4Bytes[i] = static_cast<char>((i * 37 + 13) & 0xFF);
+        }
+        {
+            QFile f1(bgLoopPath);
+            QVERIFY(f1.open(QIODevice::WriteOnly));
+            f1.write(dummyMp4Bytes);
+            f1.close();
+            QFile f2(fgClipPath);
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write(dummyMp4Bytes);
+            f2.close();
+        }
+
+        QCOMPARE(StageProtocol::normalizeRemoteMediaId(fgClipName), fgClipName);
+        QCOMPARE(StageProtocol::normalizeRemoteMediaId(fgClipPath), fgClipName);
+        QCOMPARE(StageProtocol::normalizeRemoteMediaId(QUrl::fromLocalFile(fgClipPath).toString()), fgClipName);
+
+        const QString rev1920 = StageProtocol::computeMediaRevisionToken(fgClipName, 1920);
+        const QString rev1280 = StageProtocol::computeMediaRevisionToken(fgClipName, 1280);
+        QVERIFY(!rev1920.isEmpty());
+        QVERIFY(!rev1280.isEmpty());
+        QVERIFY(rev1920 != rev1280);
+        QVERIFY(rev1920.endsWith(QLatin1String("-1920")));
+        QVERIFY(rev1280.endsWith(QLatin1String("-1280")));
+
+        // 3. HTTP/1.1 Keep-Alive sequential Range streaming + `?v=` immutable caching + `If-Range` RFC 9110 fallback
+        QFile imgReadFile(keepAliveImgPath);
+        QVERIFY(imgReadFile.open(QIODevice::ReadOnly));
+        const QByteArray fullImgBytes = imgReadFile.readAll();
+        imgReadFile.close();
+        QVERIFY(fullImgBytes.size() >= 64);
+        const QString imgRev = StageProtocol::computeMediaRevisionToken(keepAliveImgName, 1920);
+
+        WebStageServer server;
+        server.setEnabledScreenNames({QStringLiteral("WebConf")});
+        QVERIFY(server.start(0));
+        const quint16 port = static_cast<quint16>(server.port());
+        QVERIFY(port > 0);
+
+        auto readFramedHttpResponse = [](QTcpSocket& sock, QByteArray& rxBuf, QByteArray& outHeaders, QByteArray& outBody, int timeoutMs = 4000) -> bool {
+            QElapsedTimer t;
+            t.start();
+            qsizetype hdrEnd = -1;
+            while (t.elapsed() < timeoutMs) {
+                hdrEnd = rxBuf.indexOf("\r\n\r\n");
+                if (hdrEnd >= 0) break;
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                if (sock.bytesAvailable() > 0) rxBuf.append(sock.readAll());
+                else sock.waitForReadyRead(10);
+                if (sock.bytesAvailable() > 0) rxBuf.append(sock.readAll());
+            }
+            if (hdrEnd < 0) return false;
+            outHeaders = rxBuf.left(hdrEnd + 4);
+            rxBuf.remove(0, hdrEnd + 4);
+
+            qint64 contentLen = 0;
+            const QList<QByteArray> lines = outHeaders.split('\n');
+            for (const QByteArray& line : lines) {
+                const QByteArray trimmed = line.trimmed();
+                if (trimmed.toLower().startsWith("content-length:")) {
+                    contentLen = trimmed.mid(15).trimmed().toLongLong();
+                    break;
+                }
+            }
+            while (rxBuf.size() < contentLen && t.elapsed() < timeoutMs) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                if (sock.bytesAvailable() > 0) rxBuf.append(sock.readAll());
+                else sock.waitForReadyRead(10);
+                if (sock.bytesAvailable() > 0) rxBuf.append(sock.readAll());
+            }
+            if (rxBuf.size() < contentLen) return false;
+            outBody = rxBuf.left(static_cast<qsizetype>(contentLen));
+            rxBuf.remove(0, static_cast<qsizetype>(contentLen));
+            return true;
+        };
+
+        {
+            QTcpSocket kaSock;
+            kaSock.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(kaSock.waitForConnected(2000));
+            QByteArray rxBuf;
+
+            const QList<QPair<int, int>> ranges = {{0, 7}, {8, 23}, {4, 35}};
+            for (const auto& r : ranges) {
+                const QByteArray req =
+                    "GET /media/" + keepAliveImgName.toUtf8() + "?v=" + imgRev.toUtf8() + " HTTP/1.1\r\n"
+                    "Host: localhost\r\n"
+                    "Connection: keep-alive\r\n"
+                    "Range: bytes=" + QByteArray::number(r.first) + "-" + QByteArray::number(r.second) + "\r\n\r\n";
+                kaSock.write(req);
+                kaSock.flush();
+
+                QByteArray hdrs, body;
+                QVERIFY(readFramedHttpResponse(kaSock, rxBuf, hdrs, body));
+                QVERIFY2(hdrs.startsWith("HTTP/1.1 206 Partial Content\r\n"), hdrs.constData());
+                QVERIFY2(hdrs.toLower().contains("connection: keep-alive\r\n"), hdrs.constData());
+                QVERIFY2(hdrs.contains("Cache-Control: private, max-age=86400, immutable\r\n"), hdrs.constData());
+                QCOMPARE(body, fullImgBytes.mid(r.first, r.second - r.first + 1));
+                QCOMPARE(kaSock.state(), QAbstractSocket::ConnectedState);
+            }
+
+            // 4th request on the SAME keep-alive socket with stale If-Range -> must fall back to 200 OK full body
+            const QByteArray staleIfRangeReq =
+                "GET /media/" + keepAliveImgName.toUtf8() + "?v=" + imgRev.toUtf8() + " HTTP/1.1\r\n"
+                "Host: localhost\r\n"
+                "Connection: close\r\n"
+                "If-Range: \"stale-etag\"\r\n"
+                "Range: bytes=0-7\r\n\r\n";
+            kaSock.write(staleIfRangeReq);
+            kaSock.flush();
+
+            QByteArray hdrs4, body4;
+            QVERIFY(readFramedHttpResponse(kaSock, rxBuf, hdrs4, body4));
+            QVERIFY2(hdrs4.startsWith("HTTP/1.1 200 OK\r\n"), hdrs4.constData());
+            QCOMPARE(body4, fullImgBytes);
+        }
+
+        // 4. First-use `.mov` (1920x1080 + audio) -> off-GUI-thread `+faststart` silent `video/mp4` capped to 1280x720 + `media_ready` WS broadcast
+        const QString ffmpegExe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        if (!ffmpegExe.isEmpty()) {
+            QProcess genMov;
+            genMov.start(ffmpegExe, {
+                QStringLiteral("-nostdin"),
+                QStringLiteral("-v"), QStringLiteral("error"),
+                QStringLiteral("-y"),
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("color=c=0x1864ab:s=1920x1080:d=0.35:r=15"),
+                QStringLiteral("-f"), QStringLiteral("lavfi"),
+                QStringLiteral("-i"), QStringLiteral("anullsrc=r=44100:cl=mono"),
+                QStringLiteral("-shortest"),
+                QStringLiteral("-c:v"), QStringLiteral("libx264"),
+                QStringLiteral("-preset"), QStringLiteral("ultrafast"),
+                QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                QStringLiteral("-c:a"), QStringLiteral("aac"),
+                movClipPath
+            });
+            if (genMov.waitForFinished(15000) && genMov.exitCode() == 0 && QFileInfo(movClipPath).size() > 256) {
+                server.setMaxVideoDim(1280);
+                QCOMPARE(StageProtocol::isWebDirectStreamableVideo(movClipPath, 1280), false);
+
+                // Connect a WebSocket viewer to capture the `media_ready` notification when background transcode finishes
+                QTcpSocket wsObserver;
+                wsObserver.connectToHost(QHostAddress::LocalHost, port);
+                QVERIFY(wsObserver.waitForConnected(2000));
+                wsObserver.write(
+                    "GET /ws?screen=WebConf HTTP/1.1\r\n"
+                    "Host: localhost\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    "Sec-WebSocket-Version: 13\r\n\r\n");
+                wsObserver.flush();
+
+                QTcpSocket vidSock;
+                vidSock.connectToHost(QHostAddress::LocalHost, port);
+                QVERIFY(vidSock.waitForConnected(2000));
+                const QString movRev = StageProtocol::computeMediaRevisionToken(movClipName, 1280);
+                vidSock.write(
+                    "GET /media/" + movClipName.toUtf8() + "?v=" + movRev.toUtf8() + " HTTP/1.1\r\n"
+                    "Host: localhost\r\n"
+                    "Connection: keep-alive\r\n\r\n");
+                vidSock.flush();
+
+                QByteArray vidRxBuf, vidHdrs, vidBody;
+                QVERIFY2(readFramedHttpResponse(vidSock, vidRxBuf, vidHdrs, vidBody, 25000),
+                         "Timed out waiting for background .mov -> +faststart .mp4 Web transcode stream");
+                QVERIFY2(vidHdrs.startsWith("HTTP/1.1 200 OK\r\n"), vidHdrs.constData());
+                QVERIFY2(vidHdrs.toLower().contains("content-type: video/mp4\r\n"), vidHdrs.constData());
+                QVERIFY(vidBody.size() > 256);
+
+                // Walk top-level ISO-BMFF boxes of streamed MP4: verify `moov` precedes `mdat` (+faststart),
+                // no `mp4a` audio box exists (-an muted policy), and `avc1` coded size is 1280x720!
+                qint64 pos = 0;
+                qint64 moovPos = -1;
+                qint64 mdatPos = -1;
+                QByteArray moovSlice;
+                while (pos + 8 <= vidBody.size()) {
+                    const auto* p = reinterpret_cast<const uchar*>(vidBody.constData() + pos);
+                    quint64 boxSz = qFromBigEndian<quint32>(p);
+                    const QByteArray bType(vidBody.constData() + pos + 4, 4);
+                    qint64 hdrLen = 8;
+                    if (boxSz == 1 && pos + 16 <= vidBody.size()) {
+                        boxSz = qFromBigEndian<quint64>(p + 8);
+                        hdrLen = 16;
+                    } else if (boxSz == 0) {
+                        boxSz = static_cast<quint64>(vidBody.size() - pos);
+                    }
+                    if (boxSz < static_cast<quint64>(hdrLen) || pos + static_cast<qint64>(boxSz) > vidBody.size()) {
+                        break;
+                    }
+                    if (bType == "moov" && moovPos < 0) {
+                        moovPos = pos;
+                        moovSlice = vidBody.mid(pos + hdrLen, static_cast<qsizetype>(boxSz) - hdrLen);
+                    } else if (bType == "mdat" && mdatPos < 0) {
+                        mdatPos = pos;
+                    }
+                    pos += static_cast<qint64>(boxSz);
+                }
+                QVERIFY2(moovPos >= 0 && mdatPos >= 0 && moovPos < mdatPos,
+                         "Web video stream must place `moov` before `mdat` (+faststart)");
+                QVERIFY2(!moovSlice.contains("mp4a"),
+                         "Transcoded Web video must strip audio tracks (-an)");
+                const qsizetype avc1Idx = moovSlice.indexOf("avc1");
+                QVERIFY2(avc1Idx >= 4 && avc1Idx + 36 <= moovSlice.size(), "Expected avc1 sample entry in moov");
+                const auto* avc1Box = reinterpret_cast<const uchar*>(moovSlice.constData() + (avc1Idx - 4));
+                const quint16 codedW = qFromBigEndian<quint16>(avc1Box + 32);
+                const quint16 codedH = qFromBigEndian<quint16>(avc1Box + 34);
+                QCOMPARE(static_cast<int>(codedW), 1280);
+                QCOMPARE(static_cast<int>(codedH), 720);
+
+                // Subsequent Range request on the same keep-alive socket hits the hot disk cache in <50 ms
+                QElapsedTimer hotTimer;
+                hotTimer.start();
+                vidSock.write(
+                    "GET /media/" + movClipName.toUtf8() + "?v=" + movRev.toUtf8() + " HTTP/1.1\r\n"
+                    "Host: localhost\r\n"
+                    "Connection: close\r\n"
+                    "Range: bytes=0-63\r\n\r\n");
+                vidSock.flush();
+                QByteArray hotHdrs, hotBody;
+                QVERIFY(readFramedHttpResponse(vidSock, vidRxBuf, hotHdrs, hotBody, 2000));
+                QVERIFY(hotHdrs.startsWith("HTTP/1.1 206 Partial Content\r\n"));
+                QCOMPARE(hotBody, vidBody.left(64));
+
+                // Verify WebSocket observer received the `media_ready` broadcast
+                QByteArray wsAll;
+                QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                    if (wsObserver.bytesAvailable() > 0) wsAll.append(wsObserver.readAll());
+                    return wsAll.contains("\"media_ready\"") && wsAll.contains(movClipName.toUtf8());
+                }()), 2000);
+                wsObserver.abort();
+                server.setMaxVideoDim(1920);
+            }
+        }
+
+        // 5. Multi-client concurrent 2 MiB chunked streaming + mid-stream client abort resilience
+        {
+            QByteArray bigPayload(2 * 1024 * 1024, '\0');
+            for (qsizetype i = 0; i < bigPayload.size(); ++i) {
+                bigPayload[i] = static_cast<char>((i * 17 + (i >> 9)) & 0xFF);
+            }
+            QFile bf(bigBinPath);
+            QVERIFY(bf.open(QIODevice::WriteOnly));
+            QCOMPARE(bf.write(bigPayload), static_cast<qint64>(bigPayload.size()));
+            bf.close();
+
+            QTcpSocket fullA, fullB, abortA, abortB;
+            for (QTcpSocket* s : {&fullA, &fullB, &abortA, &abortB}) {
+                s->connectToHost(QHostAddress::LocalHost, port);
+                QVERIFY(s->waitForConnected(2000));
+            }
+
+            fullA.write("GET /media/" + bigBinName.toUtf8() + " HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-1048575\r\n\r\n");
+            fullB.write("GET /media/" + bigBinName.toUtf8() + " HTTP/1.1\r\nHost: localhost\r\nRange: bytes=524288-2097151\r\n\r\n");
+            abortA.write("GET /media/" + bigBinName.toUtf8() + " HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            abortB.write("GET /media/" + bigBinName.toUtf8() + " HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            for (QTcpSocket* s : {&fullA, &fullB, &abortA, &abortB}) s->flush();
+
+            // Wait until abortA receives initial chunk bytes, then abruptly abort abortA & abortB mid-stream
+            QTRY_VERIFY_WITH_TIMEOUT(abortA.bytesAvailable() > 0, 2000);
+            abortA.abort();
+            abortB.abort();
+
+            QByteArray rxA, hdrA, bodyA;
+            QByteArray rxB, hdrB, bodyB;
+            QVERIFY(readFramedHttpResponse(fullA, rxA, hdrA, bodyA, 5000));
+            QVERIFY(readFramedHttpResponse(fullB, rxB, hdrB, bodyB, 5000));
+            QCOMPARE(bodyA.size(), 1048576);
+            QCOMPARE(bodyB.size(), 1572864);
+            QCOMPARE(bodyA, bigPayload.mid(0, 1048576));
+            QCOMPARE(bodyB, bigPayload.mid(524288, 1572864));
+        }
+
+        // 6. End-to-end DisplayEngine -> WebStageServer foreground video epoch sync, media revisions & tab-wake resync
+        {
+            const QString layoutName = QStringLiteral("__WebVideoSyncLayout_Test");
+            const QString layoutFile = QDir(Library::layoutsDir()).filePath(layoutName + QLatin1String(".fohl"));
+            struct CleanupLayout {
+                QString path;
+                ~CleanupLayout() { QFile::remove(path); Library::invalidateLayoutCache(); }
+            } cleanupLayout{layoutFile};
+
+            SlideLayout vidLayout;
+            vidLayout.width = 1920;
+            vidLayout.height = 1080;
+            vidLayout.hasSlideImage = true;
+            vidLayout.slideImageBounds = QRect(0, 0, 1920, 1080);
+            vidLayout.hasMainText = true;
+            vidLayout.textBounds = QRect(100, 800, 1720, 200);
+            vidLayout.name = layoutName;
+            QVERIFY(ShowSerializer::saveLayoutToFile(vidLayout, layoutFile));
+            Library::invalidateLayoutCache();
+
+            ScreenModel screenModel;
+            ScreenConfig webCfg;
+            webCfg.name = QStringLiteral("WebConf");
+            webCfg.hardwareDisplayIndex = ScreenConfig::WebDisplay;
+            screenModel.setScreens({webCfg});
+
+            DisplayOptions opts;
+            opts.audienceDelayMs = 0;
+            DisplayEngine engine(opts);
+            engine.setScreenModel(&screenModel);
+            engine.setWebStageServer(&server);
+            engine.setGlobalBackgroundMedia(bgLoopPath, false); // Absolute path inside Library::mediaDir() -> must normalize
+
+            SlideData s0;
+            s0.lines = {QStringLiteral("Video Slide 1")};
+            s0.foregroundImage = fgClipPath; // Absolute path inside Library::mediaDir() -> must normalize to fgClipName
+            s0.layouts.insert(QStringLiteral("WebConf"), layoutName);
+
+            SlideData s1;
+            s1.lines = {QStringLiteral("Lyrics Only Slide 2")};
+            s1.layouts.insert(QStringLiteral("WebConf"), layoutName);
+
+            engine.setSlidesContent({s0, s1});
+            const qint64 beforeStartMs = QDateTime::currentMSecsSinceEpoch();
+            engine.start();
+            const qint64 afterStartMs = QDateTime::currentMSecsSinceEpoch();
+            QVERIFY(engine.isRunning());
+
+            QTcpSocket wsSock;
+            wsSock.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(wsSock.waitForConnected(2000));
+            wsSock.write(
+                "GET /ws?screen=WebConf HTTP/1.1\r\n"
+                "Host: localhost\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n");
+            wsSock.flush();
+
+            auto drainWsJsonObjects = [](QTcpSocket& sock, QByteArray& buf, QList<QJsonObject>& outObjs) {
+                if (sock.bytesAvailable() > 0) buf.append(sock.readAll());
+                const qsizetype httpEnd = buf.indexOf("\r\n\r\n");
+                if (httpEnd >= 0 && buf.startsWith("HTTP/1.1 101")) {
+                    buf.remove(0, httpEnd + 4);
+                }
+                while (buf.size() >= 2) {
+                    const auto* d = reinterpret_cast<const uchar*>(buf.constData());
+                    const quint8 opcode = d[0] & 0x0F;
+                    quint64 len = d[1] & 0x7F;
+                    qsizetype hLen = 2;
+                    if (len == 126) {
+                        if (buf.size() < 4) break;
+                        len = qFromBigEndian<quint16>(d + 2);
+                        hLen = 4;
+                    } else if (len == 127) {
+                        if (buf.size() < 10) break;
+                        len = qFromBigEndian<quint64>(d + 2);
+                        hLen = 10;
+                    }
+                    if (buf.size() < hLen + static_cast<qsizetype>(len)) break;
+                    const QByteArray payload = buf.mid(hLen, static_cast<qsizetype>(len));
+                    buf.remove(0, hLen + static_cast<qsizetype>(len));
+                    if (opcode == 0x01) {
+                        const QJsonDocument doc = QJsonDocument::fromJson(payload);
+                        if (doc.isObject()) outObjs.append(doc.object());
+                    }
+                }
+            };
+
+            QByteArray wsBuf;
+            QList<QJsonObject> wsMsgs;
+            QJsonObject gotLayout, gotState;
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                drainWsJsonObjects(wsSock, wsBuf, wsMsgs);
+                for (const QJsonObject& m : std::as_const(wsMsgs)) {
+                    if (m.value(QStringLiteral("type")).toString() == QLatin1String("layout")) gotLayout = m;
+                    if (m.value(QStringLiteral("type")).toString() == QLatin1String("state")) gotState = m;
+                }
+                return !gotLayout.isEmpty() && !gotState.isEmpty();
+            }()), 2000);
+
+            const QJsonObject canvas = gotLayout.value(QStringLiteral("canvas")).toObject();
+            QCOMPARE(canvas.value(QStringLiteral("backgroundImage")).toString(), bgLoopName);
+            QVERIFY(!canvas.value(QStringLiteral("backgroundMediaRev")).toString().isEmpty());
+
+            QCOMPARE(gotState.value(QStringLiteral("foregroundImage")).toString(), fgClipName);
+            QVERIFY(!gotState.value(QStringLiteral("foregroundMediaRev")).toString().isEmpty());
+            const qint64 fgEpoch = static_cast<qint64>(gotState.value(QStringLiteral("foregroundMediaStartEpochMs")).toDouble());
+            QVERIFY2(fgEpoch >= beforeStartMs && fgEpoch <= afterStartMs + 50,
+                     "foregroundMediaStartEpochMs must match slide activation timestamp");
+
+            // Advance to non-video Slide 1 -> foregroundMediaStartEpochMs must reset to 0
+            wsMsgs.clear();
+            gotState = QJsonObject{};
+            engine.advanceSlides(1);
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                drainWsJsonObjects(wsSock, wsBuf, wsMsgs);
+                for (const QJsonObject& m : std::as_const(wsMsgs)) {
+                    if (m.value(QStringLiteral("type")).toString() == QLatin1String("state")) gotState = m;
+                }
+                return !gotState.isEmpty();
+            }()), 2000);
+            QCOMPARE(gotState.value(QStringLiteral("foregroundImage")).toString(), QString());
+            QCOMPARE(static_cast<qint64>(gotState.value(QStringLiteral("foregroundMediaStartEpochMs")).toDouble()), 0LL);
+
+            // Simulate browser tab wake sending masked client `{ "type": "hello", "resync": true }` frame
+            wsMsgs.clear();
+            const QByteArray helloJson = R"({"type":"hello","resync":true,"bundledFonts":["Bebas Neue"]})";
+            QByteArray maskedFrame;
+            maskedFrame.append(static_cast<char>(0x81));
+            maskedFrame.append(static_cast<char>(0x80 | helloJson.size()));
+            const uchar maskKey[4] = {0x12, 0x34, 0x56, 0x78};
+            maskedFrame.append(reinterpret_cast<const char*>(maskKey), 4);
+            for (qsizetype i = 0; i < helloJson.size(); ++i) {
+                maskedFrame.append(static_cast<char>(static_cast<uchar>(helloJson[i]) ^ maskKey[i & 3]));
+            }
+            wsSock.write(maskedFrame);
+            wsSock.flush();
+
+            bool sawResyncLayout = false;
+            bool sawResyncState = false;
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                drainWsJsonObjects(wsSock, wsBuf, wsMsgs);
+                for (const QJsonObject& m : std::as_const(wsMsgs)) {
+                    if (m.value(QStringLiteral("type")).toString() == QLatin1String("layout")) sawResyncLayout = true;
+                    if (m.value(QStringLiteral("type")).toString() == QLatin1String("state")) sawResyncState = true;
+                }
+                return sawResyncLayout && sawResyncState;
+            }()), 2000);
+
+            wsSock.abort();
+            engine.stop();
+        }
+
+        server.stop();
+
+        // 7. Verify embedded Web Receiver HTML/JS features & Modern Web Guidance attributes
+        {
+            QFile idxFile(QString(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/chromecast-receiver/index.html"));
+            QVERIFY(idxFile.open(QIODevice::ReadOnly));
+            const QByteArray idxHtml = idxFile.readAll();
+            QVERIFY(idxHtml.contains("id=\"autoplay-unlock-btn\""));
+
+            QFile jsFile(QString(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/chromecast-receiver/receiver.js"));
+            QVERIFY(jsFile.open(QIODevice::ReadOnly));
+            const QByteArray jsSrc = jsFile.readAll();
+            QVERIFY(jsSrc.contains("enableHttpMediaMode"));
+            QVERIFY(jsSrc.contains("_safePlayVideo"));
+            QVERIFY(jsSrc.contains("_attachForegroundVideoClockSync"));
+            QVERIFY(jsSrc.contains("foregroundMediaStartEpochMs"));
+            QVERIFY(jsSrc.contains("media_ready"));
+            QVERIFY(jsSrc.contains("disablepictureinpicture"));
+        }
     }
 };
 

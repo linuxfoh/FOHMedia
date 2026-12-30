@@ -235,6 +235,26 @@ html, body {
   background: #2a82da;
 }
 
+#autoplay-unlock-btn {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 9001;
+  padding: 10px 18px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  background: rgba(42, 130, 218, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+#autoplay-unlock-btn[hidden] {
+  display: none;
+}
+
 #fullscreen-btn {
   position: fixed;
   right: 16px;

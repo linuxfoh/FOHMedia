@@ -75,6 +75,7 @@ void SettingsManager::applyDefaults() {
     m_chromecastStopOnEnd = true;
     m_chromecastMaxImageDim = 3840;
     m_webDisplayPort = 8090;
+    m_webVideoMaxDim = 1920;
     m_controlServerEnabled = true;
     m_controlServerPort = 8091;
     m_controlServerLanAccess = false;
@@ -158,6 +159,9 @@ void SettingsManager::loadSettings() {
         }
         if (root.contains("webDisplayPort")) {
             setWebDisplayPort(root["webDisplayPort"].toInt(8090));
+        }
+        if (root.contains("webVideoMaxDim")) {
+            setWebVideoMaxDim(root["webVideoMaxDim"].toInt(1920));
         }
         if (root.contains("controlServerEnabled")) {
             setControlServerEnabled(root["controlServerEnabled"].toBool(true));
@@ -301,6 +305,7 @@ void SettingsManager::saveSettings() {
     root["chromecastStopOnEnd"] = m_chromecastStopOnEnd;
     root["chromecastMaxImageDim"] = m_chromecastMaxImageDim;
     root["webDisplayPort"] = m_webDisplayPort;
+    root["webVideoMaxDim"] = m_webVideoMaxDim;
     root["controlServerEnabled"] = m_controlServerEnabled;
     root["controlServerPort"] = m_controlServerPort;
     root["controlServerLanAccess"] = m_controlServerLanAccess;
@@ -503,6 +508,15 @@ void SettingsManager::setWebDisplayPort(int port) {
     if (m_webDisplayPort != clamped) {
         m_webDisplayPort = clamped;
         emit webDisplayPortChanged();
+        scheduleSave();
+    }
+}
+
+void SettingsManager::setWebVideoMaxDim(int maxDim) {
+    const int clamped = qBound(640, maxDim, 3840);
+    if (m_webVideoMaxDim != clamped) {
+        m_webVideoMaxDim = clamped;
+        emit webVideoMaxDimChanged();
         scheduleSave();
     }
 }

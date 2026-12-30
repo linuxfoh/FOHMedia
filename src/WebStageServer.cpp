@@ -13,6 +13,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkInterface>
+#include <QRunnable>
+#include <QThread>
+#include <QThreadPool>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtEndian>
@@ -22,10 +25,36 @@
 namespace {
 constexpr int kWsPingIntervalMs = 20000;
 constexpr int kPeriodicResyncMs = 5 * 60 * 1000;
+constexpr int kHttpKeepAliveIdleTimeoutMs = 15000;
 constexpr qint64 kLanIpCacheTtlMs = 5000;
 constexpr qsizetype kMaxHttpHeaderBytes = 16384;
 constexpr quint64 kMaxWsPayloadBytes = 256 * 1024;
 constexpr qint64 kMaxClientWriteBufferBytes = 2 * 1024 * 1024; // 2 MiB backpressure cap
+constexpr qint64 kMediaStreamSliceBytes = 256 * 1024;          // 256 KiB background disk slice
+constexpr qint64 kMediaStreamHighWatermark = 512 * 1024;       // Pause disk reads above 512 KiB socket queue
+constexpr qint64 kMediaStreamLowWatermark = 256 * 1024;        // Resume disk reads below 256 KiB socket queue
+
+QThreadPool& webMediaIoPool() {
+    static QThreadPool* pool = []() {
+        auto* p = new QThreadPool();
+        p->setMaxThreadCount(2);
+        p->setThreadPriority(QThread::LowPriority);
+        p->setExpiryTimeout(15000);
+        return p;
+    }();
+    return *pool;
+}
+
+QThreadPool& webTranscodePool() {
+    static QThreadPool* pool = []() {
+        auto* p = new QThreadPool();
+        p->setMaxThreadCount(1);
+        p->setThreadPriority(QThread::LowPriority);
+        p->setExpiryTimeout(15000);
+        return p;
+    }();
+    return *pool;
+}
 } // namespace
 
 WebStageServer::WebStageServer(QObject* parent)
@@ -214,6 +243,16 @@ void WebStageServer::stop() {
     m_periodicResyncTimer->stop();
 
     for (ClientConn* conn : m_clients) {
+        if (conn->streamAbort) {
+            conn->streamAbort->store(true, std::memory_order_relaxed);
+        }
+        if (conn->streamBytesWrittenConn) {
+            disconnect(conn->streamBytesWrittenConn);
+            conn->streamBytesWrittenConn = QMetaObject::Connection();
+        }
+        if (conn->keepAliveIdleTimer) {
+            conn->keepAliveIdleTimer->stop();
+        }
         if (conn->socket) {
             conn->socket->disconnect(this);
             if (conn->isWebSocket && conn->socket->state() == QAbstractSocket::ConnectedState) {
@@ -227,6 +266,7 @@ void WebStageServer::stop() {
     }
     const bool hadClients = !m_clients.isEmpty();
     m_clients.clear();
+    m_clientsById.clear();
 
     if (m_server) {
         m_server->close();
@@ -243,6 +283,10 @@ void WebStageServer::stop() {
 
 void WebStageServer::setEnabledScreenNames(const QStringList& screenNames) {
     m_enabledScreenNames = screenNames;
+}
+
+void WebStageServer::setMaxVideoDim(int maxDim) {
+    m_maxVideoDim = std::clamp(maxDim > 0 ? maxDim : 1920, 640, 3840);
 }
 
 void WebStageServer::updateScreenLayout(const QString& screenName, const StageProtocol::LayoutPayload& payload) {
@@ -275,6 +319,37 @@ void WebStageServer::updateScreenState(const QString& screenName, const QByteArr
     }
 }
 
+void WebStageServer::updateScreenPrefetch(const QString& screenName, const QByteArray& compactPrefetchJsonUtf8) {
+    const QString key = normalizeScreenKey(screenName);
+    ScreenCache& cache = m_screenCaches[key];
+    cache.screenName = screenName;
+    if (cache.lastPrefetchJson == compactPrefetchJsonUtf8) {
+        return;
+    }
+    cache.lastPrefetchJson = compactPrefetchJsonUtf8;
+    cache.prefetchWsFrame = encodeWebSocketFrame(0x01, compactPrefetchJsonUtf8);
+
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket && conn->screenKey == key) {
+            sendWebSocketFrame(conn, cache.prefetchWsFrame);
+        }
+    }
+}
+
+void WebStageServer::broadcastMediaReady(const QString& mediaId, const QString& rev) {
+    if (mediaId.isEmpty() || m_clients.isEmpty()) return;
+    QJsonObject msg;
+    msg[QStringLiteral("type")] = QStringLiteral("media_ready");
+    msg[QStringLiteral("mediaId")] = mediaId;
+    msg[QStringLiteral("rev")] = rev;
+    const QByteArray frame = encodeWebSocketFrame(0x01, StageProtocol::serializeCompactJson(msg));
+    for (ClientConn* conn : m_clients) {
+        if (conn && conn->isWebSocket) {
+            sendWebSocketFrame(conn, frame);
+        }
+    }
+}
+
 void WebStageServer::clearLiveScreen(const QString& screenName) {
     const QString key = normalizeScreenKey(screenName);
     auto it = m_screenCaches.find(key);
@@ -283,6 +358,8 @@ void WebStageServer::clearLiveScreen(const QString& screenName) {
         it->layout = StageProtocol::LayoutPayload{};
         it->layoutWsFrame.clear();
         it->stateWsFrame.clear();
+        it->lastPrefetchJson.clear();
+        it->prefetchWsFrame.clear();
     }
 
     QJsonObject waitingMsg;
@@ -304,6 +381,8 @@ void WebStageServer::clearLiveScreens() {
         it->layout = StageProtocol::LayoutPayload{};
         it->layoutWsFrame.clear();
         it->stateWsFrame.clear();
+        it->lastPrefetchJson.clear();
+        it->prefetchWsFrame.clear();
     }
 
     QJsonObject waitingMsg;
@@ -343,9 +422,11 @@ void WebStageServer::onNewConnection() {
         sock->setSocketOption(QAbstractSocket::LowDelayOption, 1); // TCP_NODELAY for low-latency slide updates
 
         auto* conn = new ClientConn();
+        conn->connId = ++m_nextConnId;
         conn->socket = sock;
         conn->bundledFonts.insert(QStringLiteral("bebas neue"));
         m_clients.append(conn);
+        m_clientsById.insert(conn->connId, conn);
 
         connect(sock, &QIODevice::readyRead, this, [this, conn]() {
             handleClientReadyRead(conn);
@@ -361,28 +442,101 @@ void WebStageServer::handleClientReadyRead(ClientConn* conn) {
     conn->rxBuffer.append(conn->socket->readAll());
 
     if (!conn->isWebSocket) {
+        if (conn->keepAliveIdleTimer) {
+            conn->keepAliveIdleTimer->stop();
+        }
+        processBufferedHttpRequests(conn);
+    } else {
+        handleWebSocketFrames(conn);
+    }
+}
+
+void WebStageServer::processBufferedHttpRequests(ClientConn* conn) {
+    while (conn && conn->socket && !conn->isWebSocket && !conn->httpResponseInFlight) {
         const qsizetype headerEnd = conn->rxBuffer.indexOf("\r\n\r\n");
         if (headerEnd < 0) {
             if (conn->rxBuffer.size() > kMaxHttpHeaderBytes) {
                 conn->socket->disconnectFromHost();
+            } else if (conn->httpKeepAlive && conn->keepAliveIdleTimer) {
+                conn->keepAliveIdleTimer->start(kHttpKeepAliveIdleTimeoutMs);
             }
             return;
         }
         const QByteArray rawRequest = conn->rxBuffer.left(headerEnd + 4);
         conn->rxBuffer.remove(0, headerEnd + 4);
+        conn->httpResponseInFlight = true;
+        const quint64 cid = conn->connId;
         handleHttpRequest(conn, rawRequest);
-        // If upgraded to WebSocket, parse any trailing bytes already buffered
-        if (conn->isWebSocket && !conn->rxBuffer.isEmpty()) {
-            handleWebSocketFrames(conn);
+        if (!m_clientsById.contains(cid)) {
+            return;
         }
+        if (conn->isWebSocket) {
+            if (!conn->rxBuffer.isEmpty()) {
+                handleWebSocketFrames(conn);
+            }
+            return;
+        }
+    }
+}
+
+void WebStageServer::finishHttpResponse(ClientConn* conn, bool keepAlive) {
+    if (!conn || !conn->socket) return;
+    if (conn->streamBytesWrittenConn) {
+        disconnect(conn->streamBytesWrittenConn);
+        conn->streamBytesWrittenConn = QMetaObject::Connection();
+    }
+    conn->streamAbort.reset();
+    conn->httpResponseInFlight = false;
+    conn->httpKeepAlive = keepAlive;
+
+    if (!keepAlive) {
+        if (conn->keepAliveIdleTimer) {
+            conn->keepAliveIdleTimer->stop();
+        }
+        conn->socket->flush();
+        conn->socket->disconnectFromHost();
+        return;
+    }
+
+    if (!conn->keepAliveIdleTimer) {
+        conn->keepAliveIdleTimer = new QTimer(conn->socket);
+        conn->keepAliveIdleTimer->setSingleShot(true);
+        const quint64 cid = conn->connId;
+        connect(conn->keepAliveIdleTimer, &QTimer::timeout, this, [this, cid]() {
+            ClientConn* c = m_clientsById.value(cid, nullptr);
+            if (c && !c->isWebSocket && !c->httpResponseInFlight && c->socket) {
+                c->socket->disconnectFromHost();
+            }
+        });
+    }
+
+    if (!conn->rxBuffer.isEmpty()) {
+        const quint64 cid = conn->connId;
+        QTimer::singleShot(0, this, [this, cid]() {
+            ClientConn* c = m_clientsById.value(cid, nullptr);
+            if (c && !c->isWebSocket && !c->httpResponseInFlight) {
+                processBufferedHttpRequests(c);
+            }
+        });
     } else {
-        handleWebSocketFrames(conn);
+        conn->keepAliveIdleTimer->start(kHttpKeepAliveIdleTimeoutMs);
     }
 }
 
 void WebStageServer::handleClientDisconnected(ClientConn* conn) {
     if (!conn) return;
     const bool wasWs = conn->isWebSocket;
+    if (conn->streamAbort) {
+        conn->streamAbort->store(true, std::memory_order_relaxed);
+    }
+    if (conn->streamBytesWrittenConn) {
+        disconnect(conn->streamBytesWrittenConn);
+        conn->streamBytesWrittenConn = QMetaObject::Connection();
+    }
+    if (conn->keepAliveIdleTimer) {
+        conn->keepAliveIdleTimer->stop();
+    }
+    m_clientsById.remove(conn->connId);
     m_clients.removeAll(conn);
     if (conn->socket) {
         conn->socket->deleteLater();
@@ -396,14 +550,15 @@ void WebStageServer::handleClientDisconnected(ClientConn* conn) {
     }
 }
 
-void WebStageServer::sendHttpResponse(QTcpSocket* sock,
+void WebStageServer::sendHttpResponse(ClientConn* conn,
                                       int statusCode,
                                       const QByteArray& statusText,
                                       const QByteArray& contentType,
-                                      const QByteArray& body) {
-    if (!sock) return;
+                                      const QByteArray& body,
+                                      bool keepAlive) {
+    if (!conn || !conn->socket) return;
     QByteArray resp;
-    resp.reserve(256 + body.size());
+    resp.reserve(320 + body.size());
     resp.append("HTTP/1.1 ");
     resp.append(QByteArray::number(statusCode));
     resp.append(' ');
@@ -412,30 +567,34 @@ void WebStageServer::sendHttpResponse(QTcpSocket* sock,
     resp.append(contentType);
     resp.append("\r\nContent-Length: ");
     resp.append(QByteArray::number(body.size()));
-    resp.append("\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+    resp.append("\r\nCache-Control: no-cache");
+    if (keepAlive) {
+        resp.append("\r\nConnection: keep-alive\r\nKeep-Alive: timeout=15, max=1000\r\n\r\n");
+    } else {
+        resp.append("\r\nConnection: close\r\n\r\n");
+    }
     resp.append(body);
-    sock->write(resp);
-    sock->flush();
-    sock->disconnectFromHost();
+    conn->socket->write(resp);
+    finishHttpResponse(conn, keepAlive);
 }
 
 void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRequest) {
     const QList<QByteArray> lines = rawRequest.split('\n');
     if (lines.isEmpty()) {
-        conn->socket->disconnectFromHost();
+        finishHttpResponse(conn, false);
         return;
     }
 
     const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
     if (reqLine.size() < 2) {
-        sendHttpResponse(conn->socket, 400, "Bad Request", "text/plain", "Bad Request");
+        sendHttpResponse(conn, 400, "Bad Request", "text/plain", "Bad Request", false);
         return;
     }
 
     const QByteArray method = reqLine.at(0);
     const QUrl url = QUrl::fromEncoded(reqLine.at(1), QUrl::StrictMode);
     if (!url.isValid()) {
-        sendHttpResponse(conn->socket, 400, "Bad Request", "text/plain", "Bad Request");
+        sendHttpResponse(conn, 400, "Bad Request", "text/plain", "Bad Request", false);
         return;
     }
     const QString path = url.path(QUrl::FullyDecoded);
@@ -448,6 +607,9 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
             headers.insert(line.left(colon).trimmed().toLower(), line.mid(colon + 1).trimmed());
         }
     }
+
+    const QByteArray connHdr = headers.value("connection").toLower();
+    const bool keepAlive = connHdr.contains("keep-alive") && !connHdr.contains("close");
 
     // 1. WebSocket upgrade on /ws
     if (path == QLatin1String("/ws") &&
@@ -470,6 +632,11 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
             requestedScreen = m_enabledScreenNames.isEmpty() ? QStringLiteral("Stage") : m_enabledScreenNames.first();
         }
 
+        if (conn->keepAliveIdleTimer) {
+            conn->keepAliveIdleTimer->stop();
+        }
+        conn->httpResponseInFlight = false;
+        conn->httpKeepAlive = false;
         conn->isWebSocket = true;
         conn->screenName = requestedScreen;
         conn->screenKey = normalizeScreenKey(requestedScreen);
@@ -484,7 +651,7 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
     }
 
     if (method != "GET" && method != "HEAD") {
-        sendHttpResponse(conn->socket, 405, "Method Not Allowed", "text/plain", "Method Not Allowed");
+        sendHttpResponse(conn, 405, "Method Not Allowed", "text/plain", "Method Not Allowed", keepAlive);
         return;
     }
 
@@ -495,11 +662,12 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
             arr.append(name);
         }
         const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("screens"), arr}}).toJson(QJsonDocument::Compact);
-        sendHttpResponse(conn->socket, 200, "OK", "application/json; charset=utf-8", method == "HEAD" ? QByteArray() : body);
+        sendHttpResponse(conn, 200, "OK", "application/json; charset=utf-8", method == "HEAD" ? QByteArray() : body, keepAlive);
         return;
     }
 
-    // 2b. Media endpoint for layout fixed background images & slide images (cached via ETag, streamed asynchronously)
+    // 2b. Media endpoint for layout fixed background media & slide images/videos
+    //     (HTTP/1.1 Keep-Alive Range streaming, versioned immutable caching, off-GUI-thread disk I/O & transcode)
     if (path.startsWith(QLatin1String("/media/"))) {
         const QString relPath = path.mid(7);
         bool invalidPath = relPath.isEmpty() ||
@@ -516,7 +684,7 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
             }
         }
         if (invalidPath) {
-            sendHttpResponse(conn->socket, 403, "Forbidden", "text/plain", "Forbidden");
+            sendHttpResponse(conn, 403, "Forbidden", "text/plain", "Forbidden", keepAlive);
             return;
         }
 
@@ -526,7 +694,7 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         const QString canonicalFile = fi.canonicalFilePath();
         if (canonicalBase.isEmpty() || canonicalFile.isEmpty() || !fi.exists() || !fi.isFile() ||
             !canonicalFile.startsWith(canonicalBase + QLatin1Char('/'))) {
-            sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
+            sendHttpResponse(conn, 404, "Not Found", "text/plain", "Not Found", keepAlive);
             return;
         }
 
@@ -544,22 +712,33 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         else if (suffix == QLatin1String("avi")) { mime = "video/x-msvideo"; isVideoAsset = true; }
         else if (suffix == QLatin1String("mkv")) { mime = "video/x-matroska"; isVideoAsset = true; }
         else {
-            sendHttpResponse(conn->socket, 415, "Unsupported Media Type", "text/plain", "Unsupported Media Type");
+            sendHttpResponse(conn, 415, "Unsupported Media Type", "text/plain", "Unsupported Media Type", keepAlive);
             return;
         }
 
         const qint64 kMaxMediaBytes = isVideoAsset ? (2LL * 1024 * 1024 * 1024) : (50LL * 1024 * 1024);
         if (fi.size() <= 0) {
-            sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
+            sendHttpResponse(conn, 404, "Not Found", "text/plain", "Not Found", keepAlive);
             return;
         }
         if (fi.size() > kMaxMediaBytes) {
-            sendHttpResponse(conn->socket, 413, "Payload Too Large", "text/plain", "Payload Too Large");
+            sendHttpResponse(conn, 413, "Payload Too Large", "text/plain", "Payload Too Large", keepAlive);
             return;
         }
 
-        const QByteArray etag = "\"" + QByteArray::number(fi.size()) + "-" +
-                                QByteArray::number(fi.lastModified().toMSecsSinceEpoch()) + "\"";
+        const QUrlQuery query(url);
+        const bool hasVersionQuery = !query.queryItemValue(QStringLiteral("v"), QUrl::FullyDecoded).trimmed().isEmpty();
+        const QByteArray cacheControl = hasVersionQuery
+            ? QByteArrayLiteral("private, max-age=86400, immutable")
+            : QByteArrayLiteral("no-cache");
+
+        const QString revToken = StageProtocol::computeMediaRevisionToken(relPath, m_maxVideoDim);
+        const QByteArray etag = "\"" +
+            (revToken.isEmpty()
+                 ? (QByteArray::number(fi.size()) + "-" + QByteArray::number(fi.lastModified().toMSecsSinceEpoch()))
+                 : revToken.toUtf8()) +
+            "\"";
+
         const QByteArray ifNoneMatch = headers.value("if-none-match").trimmed();
         bool etagMatched = false;
         if (!ifNoneMatch.isEmpty() && !headers.contains("range")) {
@@ -581,140 +760,106 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         }
         if (etagMatched) {
             QByteArray resp;
+            resp.reserve(256);
             resp.append("HTTP/1.1 304 Not Modified\r\nETag: ");
             resp.append(etag);
-            resp.append("\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+            resp.append("\r\nCache-Control: ");
+            resp.append(cacheControl);
+            resp.append("\r\nX-Content-Type-Options: nosniff");
+            if (keepAlive) {
+                resp.append("\r\nConnection: keep-alive\r\nKeep-Alive: timeout=15, max=1000\r\n\r\n");
+            } else {
+                resp.append("\r\nConnection: close\r\n\r\n");
+            }
             conn->socket->write(resp);
-            conn->socket->disconnectFromHost();
+            finishHttpResponse(conn, keepAlive);
             return;
         }
 
-        auto* mediaFile = new QFile(canonicalFile, conn->socket);
-        if (!mediaFile->open(QIODevice::ReadOnly)) {
-            mediaFile->deleteLater();
-            sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
-            return;
-        }
-        const qint64 actualSize = mediaFile->size();
-        if (actualSize <= 0 || actualSize > kMaxMediaBytes) {
-            mediaFile->close();
-            mediaFile->deleteLater();
-            sendHttpResponse(conn->socket, actualSize <= 0 ? 404 : 413,
-                             actualSize <= 0 ? "Not Found" : "Payload Too Large",
-                             "text/plain",
-                             actualSize <= 0 ? "Not Found" : "Payload Too Large");
+        if (!isVideoAsset) {
+            startAsyncMediaStream(conn, canonicalFile, mime, etag, cacheControl, method, headers, kMaxMediaBytes, keepAlive);
             return;
         }
 
-        qint64 rangeStart = 0;
-        qint64 rangeEnd = actualSize - 1;
-        bool isPartial = false;
-        const QByteArray rangeHeader = headers.value("range").trimmed();
-        if (rangeHeader.startsWith("bytes=")) {
-            const QByteArray spec = rangeHeader.mid(6).split(',').first().trimmed();
-            const qsizetype dash = spec.indexOf('-');
-            if (dash >= 0) {
-                const QByteArray startPart = spec.left(dash).trimmed();
-                const QByteArray endPart = spec.mid(dash + 1).trimmed();
-                bool okStart = false;
-                bool okEnd = false;
-                if (startPart.isEmpty() && !endPart.isEmpty()) {
-                    const qint64 suffixLen = endPart.toLongLong(&okEnd);
-                    if (okEnd && suffixLen > 0) {
-                        rangeStart = std::max<qint64>(0, actualSize - suffixLen);
-                        rangeEnd = actualSize - 1;
-                        isPartial = true;
-                    }
-                } else if (!startPart.isEmpty()) {
-                    const qint64 parsedStart = startPart.toLongLong(&okStart);
-                    if (okStart && parsedStart >= 0 && parsedStart < actualSize) {
-                        rangeStart = parsedStart;
-                        if (!endPart.isEmpty()) {
-                            const qint64 parsedEnd = endPart.toLongLong(&okEnd);
-                            if (okEnd && parsedEnd >= rangeStart) {
-                                rangeEnd = std::min<qint64>(actualSize - 1, parsedEnd);
-                            }
+        QString readyVideoPath;
+        QByteArray readyVideoMime;
+        if (StageProtocol::tryResolveReadyWebVideo(canonicalFile, m_maxVideoDim, &readyVideoPath, &readyVideoMime)) {
+            startAsyncMediaStream(conn, readyVideoPath, readyVideoMime, etag, cacheControl, method, headers, kMaxMediaBytes, keepAlive);
+            return;
+        }
+
+        // First-use `.mov` / `.mkv` / non-faststart / >maxDim video: remux or hardware-transcode off the GUI thread
+        // on `webTranscodePool()` (0.0 ms UI stall), broadcast `media_ready`, and stream immediately when ready.
+        auto abortFlag = std::make_shared<std::atomic<bool>>(false);
+        conn->streamAbort = abortFlag;
+        const quint64 connId = conn->connId;
+        const int targetMaxDim = m_maxVideoDim;
+
+        class WebVideoPrepareTask : public QRunnable {
+        public:
+            WebStageServer* server;
+            quint64 connId;
+            std::shared_ptr<std::atomic<bool>> abortFlag;
+            QString sourceFile;
+            QString relPath;
+            QString revToken;
+            int maxDim;
+            QByteArray etag;
+            QByteArray cacheControl;
+            QByteArray method;
+            QHash<QByteArray, QByteArray> headers;
+            qint64 maxAllowedBytes;
+            bool keepAlive;
+
+            void run() override {
+                QByteArray resolvedMime;
+                const QString resolvedPath = StageProtocol::ensureWebVideoCachedSync(sourceFile, maxDim, &resolvedMime);
+                QMetaObject::invokeMethod(server,
+                    [srv = server,
+                     cid = connId,
+                     abort = abortFlag,
+                     resolvedPath,
+                     resolvedMime,
+                     rel = relPath,
+                     rev = revToken,
+                     et = etag,
+                     cc = cacheControl,
+                     m = method,
+                     hdrs = headers,
+                     maxB = maxAllowedBytes,
+                     ka = keepAlive]() {
+                        if (!resolvedPath.isEmpty()) {
+                            srv->broadcastMediaReady(rel, rev);
                         }
-                        isPartial = true;
-                    } else if (okStart && parsedStart >= actualSize) {
-                        mediaFile->close();
-                        mediaFile->deleteLater();
-                        QByteArray errHdr("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */");
-                        errHdr.append(QByteArray::number(actualSize));
-                        errHdr.append("\r\nConnection: close\r\n\r\n");
-                        conn->socket->write(errHdr);
-                        conn->socket->disconnectFromHost();
-                        return;
-                    }
-                }
-            }
-        }
-
-        if (isPartial && !mediaFile->seek(rangeStart)) {
-            isPartial = false;
-            rangeStart = 0;
-            rangeEnd = actualSize - 1;
-            mediaFile->seek(0);
-        }
-        const qint64 bytesToSend = (rangeEnd - rangeStart) + 1;
-
-        QByteArray hdr;
-        hdr.reserve(320);
-        hdr.append(isPartial ? "HTTP/1.1 206 Partial Content\r\nContent-Type: "
-                             : "HTTP/1.1 200 OK\r\nContent-Type: ");
-        hdr.append(mime);
-        hdr.append("\r\nAccept-Ranges: bytes\r\nContent-Length: ");
-        hdr.append(QByteArray::number(bytesToSend));
-        if (isPartial) {
-            hdr.append("\r\nContent-Range: bytes ");
-            hdr.append(QByteArray::number(rangeStart));
-            hdr.append('-');
-            hdr.append(QByteArray::number(rangeEnd));
-            hdr.append('/');
-            hdr.append(QByteArray::number(actualSize));
-        }
-        hdr.append("\r\nETag: ");
-        hdr.append(etag);
-        hdr.append("\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
-        conn->socket->write(hdr);
-
-        if (method == "HEAD") {
-            mediaFile->close();
-            mediaFile->deleteLater();
-            conn->socket->disconnectFromHost();
-            return;
-        }
-
-        // Stream requested byte range in 64 KB chunks driven by bytesWritten to avoid RAM spikes & UI stalls
-        QTcpSocket* sock = conn->socket;
-        auto remainingPtr = std::make_shared<qint64>(bytesToSend);
-        auto pumpChunks = [sock, mediaFile, remainingPtr]() {
-            if (!mediaFile->isOpen()) return;
-            constexpr qint64 kChunkSize = 64 * 1024;
-            constexpr qint64 kMaxBuffered = 256 * 1024;
-            while (sock->bytesToWrite() < kMaxBuffered && *remainingPtr > 0 && !mediaFile->atEnd()) {
-                const qint64 toRead = std::min<qint64>(kChunkSize, *remainingPtr);
-                const QByteArray chunk = mediaFile->read(toRead);
-                if (chunk.isEmpty()) break;
-                if (sock->write(chunk) < 0) {
-                    mediaFile->close();
-                    mediaFile->deleteLater();
-                    sock->abort();
-                    return;
-                }
-                *remainingPtr -= chunk.size();
-            }
-            if (*remainingPtr <= 0 || mediaFile->atEnd()) {
-                mediaFile->close();
-                mediaFile->deleteLater();
-                sock->disconnectFromHost();
+                        ClientConn* c = srv->m_clientsById.value(cid, nullptr);
+                        if (!c || !c->socket || abort->load(std::memory_order_relaxed)) {
+                            return;
+                        }
+                        if (resolvedPath.isEmpty()) {
+                            srv->sendHttpResponse(c, 404, "Not Found", "text/plain", "Not Found", ka);
+                            return;
+                        }
+                        srv->startAsyncMediaStream(c, resolvedPath, resolvedMime, et, cc, m, hdrs, maxB, ka);
+                    },
+                    Qt::QueuedConnection);
             }
         };
 
-        connect(sock, &QTcpSocket::bytesWritten, mediaFile, [pumpChunks](qint64) {
-            pumpChunks();
-        });
-        pumpChunks();
+        auto* task = new WebVideoPrepareTask();
+        task->server = this;
+        task->connId = connId;
+        task->abortFlag = abortFlag;
+        task->sourceFile = canonicalFile;
+        task->relPath = relPath;
+        task->revToken = revToken;
+        task->maxDim = targetMaxDim;
+        task->etag = etag;
+        task->cacheControl = cacheControl;
+        task->method = method;
+        task->headers = headers;
+        task->maxAllowedBytes = kMaxMediaBytes;
+        task->keepAlive = keepAlive;
+        webTranscodePool().start(task);
         return;
     }
 
@@ -737,17 +882,238 @@ void WebStageServer::handleHttpRequest(ClientConn* conn, const QByteArray& rawRe
         qrcPath = QStringLiteral(":/fohmedia/fonts/BebasNeue-Regular.ttf");
         contentType = "font/ttf";
     } else {
-        sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Not Found");
+        sendHttpResponse(conn, 404, "Not Found", "text/plain", "Not Found", keepAlive);
         return;
     }
 
     QFile file(qrcPath);
     if (!file.open(QIODevice::ReadOnly)) {
-        sendHttpResponse(conn->socket, 404, "Not Found", "text/plain", "Resource Not Found");
+        sendHttpResponse(conn, 404, "Not Found", "text/plain", "Resource Not Found", keepAlive);
         return;
     }
     const QByteArray body = file.readAll();
-    sendHttpResponse(conn->socket, 200, "OK", contentType, method == "HEAD" ? QByteArray() : body);
+    sendHttpResponse(conn, 200, "OK", contentType, method == "HEAD" ? QByteArray() : body, keepAlive);
+}
+
+void WebStageServer::startAsyncMediaStream(ClientConn* conn,
+                                           const QString& serveFilePath,
+                                           const QByteArray& mime,
+                                           const QByteArray& etag,
+                                           const QByteArray& cacheControl,
+                                           const QByteArray& method,
+                                           const QHash<QByteArray, QByteArray>& headers,
+                                           qint64 maxAllowedBytes,
+                                           bool keepAlive) {
+    if (!conn || !conn->socket) return;
+
+    const QFileInfo serveInfo(serveFilePath);
+    const qint64 actualSize = serveInfo.exists() && serveInfo.isFile() ? serveInfo.size() : -1;
+    if (actualSize <= 0 || actualSize > maxAllowedBytes) {
+        sendHttpResponse(conn,
+                         actualSize <= 0 ? 404 : 413,
+                         actualSize <= 0 ? "Not Found" : "Payload Too Large",
+                         "text/plain",
+                         actualSize <= 0 ? "Not Found" : "Payload Too Large",
+                         keepAlive);
+        return;
+    }
+
+    bool allowRange = true;
+    const QByteArray ifRange = headers.value("if-range").trimmed();
+    if (!ifRange.isEmpty()) {
+        QByteArray normIfRange = ifRange;
+        if (normIfRange.startsWith("W/")) {
+            normIfRange = normIfRange.mid(2).trimmed();
+        }
+        if (normIfRange != etag) {
+            allowRange = false;
+        }
+    }
+
+    qint64 rangeStart = 0;
+    qint64 rangeEnd = actualSize - 1;
+    bool isPartial = false;
+    const QByteArray rangeHeader = allowRange ? headers.value("range").trimmed() : QByteArray();
+    if (rangeHeader.startsWith("bytes=")) {
+        const QByteArray spec = rangeHeader.mid(6).split(',').first().trimmed();
+        const qsizetype dash = spec.indexOf('-');
+        if (dash >= 0) {
+            const QByteArray startPart = spec.left(dash).trimmed();
+            const QByteArray endPart = spec.mid(dash + 1).trimmed();
+            bool okStart = false;
+            bool okEnd = false;
+            if (startPart.isEmpty() && !endPart.isEmpty()) {
+                const qint64 suffixLen = endPart.toLongLong(&okEnd);
+                if (okEnd && suffixLen > 0) {
+                    rangeStart = std::max<qint64>(0, actualSize - suffixLen);
+                    rangeEnd = actualSize - 1;
+                    isPartial = true;
+                }
+            } else if (!startPart.isEmpty()) {
+                const qint64 parsedStart = startPart.toLongLong(&okStart);
+                if (okStart && parsedStart >= 0 && parsedStart < actualSize) {
+                    rangeStart = parsedStart;
+                    if (!endPart.isEmpty()) {
+                        const qint64 parsedEnd = endPart.toLongLong(&okEnd);
+                        if (okEnd && parsedEnd >= rangeStart) {
+                            rangeEnd = std::min<qint64>(actualSize - 1, parsedEnd);
+                        }
+                    }
+                    isPartial = true;
+                } else if (okStart && parsedStart >= actualSize) {
+                    QByteArray errHdr;
+                    errHdr.reserve(160);
+                    errHdr.append("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */");
+                    errHdr.append(QByteArray::number(actualSize));
+                    errHdr.append("\r\nContent-Length: 0");
+                    if (keepAlive) {
+                        errHdr.append("\r\nConnection: keep-alive\r\nKeep-Alive: timeout=15, max=1000\r\n\r\n");
+                    } else {
+                        errHdr.append("\r\nConnection: close\r\n\r\n");
+                    }
+                    conn->socket->write(errHdr);
+                    finishHttpResponse(conn, keepAlive);
+                    return;
+                }
+            }
+        }
+    }
+
+    const qint64 bytesToSend = (rangeEnd - rangeStart) + 1;
+
+    QByteArray hdr;
+    hdr.reserve(384);
+    hdr.append(isPartial ? "HTTP/1.1 206 Partial Content\r\nContent-Type: "
+                         : "HTTP/1.1 200 OK\r\nContent-Type: ");
+    hdr.append(mime);
+    hdr.append("\r\nAccept-Ranges: bytes\r\nContent-Length: ");
+    hdr.append(QByteArray::number(bytesToSend));
+    if (isPartial) {
+        hdr.append("\r\nContent-Range: bytes ");
+        hdr.append(QByteArray::number(rangeStart));
+        hdr.append('-');
+        hdr.append(QByteArray::number(rangeEnd));
+        hdr.append('/');
+        hdr.append(QByteArray::number(actualSize));
+    }
+    hdr.append("\r\nETag: ");
+    hdr.append(etag);
+    hdr.append("\r\nCache-Control: ");
+    hdr.append(cacheControl);
+    hdr.append("\r\nX-Content-Type-Options: nosniff");
+    if (keepAlive) {
+        hdr.append("\r\nConnection: keep-alive\r\nKeep-Alive: timeout=15, max=1000\r\n\r\n");
+    } else {
+        hdr.append("\r\nConnection: close\r\n\r\n");
+    }
+    conn->socket->write(hdr);
+
+    if (method == "HEAD") {
+        finishHttpResponse(conn, keepAlive);
+        return;
+    }
+
+    struct AsyncStreamState : public std::enable_shared_from_this<AsyncStreamState> {
+        WebStageServer* server = nullptr;
+        quint64 connId = 0;
+        QString filePath;
+        qint64 nextOffset = 0;
+        qint64 remaining = 0;
+        bool readInFlight = false;
+        bool keepAlive = false;
+        std::shared_ptr<std::atomic<bool>> abortFlag;
+
+        void scheduleNextSlice() {
+            if (readInFlight || remaining <= 0 || abortFlag->load(std::memory_order_relaxed)) {
+                return;
+            }
+            readInFlight = true;
+            const qint64 readOffset = nextOffset;
+            const qint64 readLen = std::min<qint64>(kMediaStreamSliceBytes, remaining);
+            auto self = shared_from_this();
+
+            class DiskSliceTask : public QRunnable {
+            public:
+                std::shared_ptr<AsyncStreamState> st;
+                qint64 offset;
+                qint64 length;
+                DiskSliceTask(std::shared_ptr<AsyncStreamState> s, qint64 off, qint64 len)
+                    : st(std::move(s)), offset(off), length(len) {}
+                void run() override {
+                    if (st->abortFlag->load(std::memory_order_relaxed)) return;
+                    QByteArray chunk;
+                    bool ioFailed = false;
+                    QFile f(st->filePath);
+                    if (f.open(QIODevice::ReadOnly) && f.seek(offset)) {
+                        chunk = f.read(length);
+                        if (chunk.isEmpty()) {
+                            ioFailed = true;
+                        }
+                    } else {
+                        ioFailed = true;
+                    }
+                    if (st->abortFlag->load(std::memory_order_relaxed)) return;
+                    WebStageServer* srv = st->server;
+                    QMetaObject::invokeMethod(srv,
+                        [st = this->st, chunk = std::move(chunk), ioFailed]() {
+                            ClientConn* c = st->server->m_clientsById.value(st->connId, nullptr);
+                            if (!c || !c->socket || st->abortFlag->load(std::memory_order_relaxed)) {
+                                return;
+                            }
+                            st->readInFlight = false;
+                            if (ioFailed || chunk.isEmpty()) {
+                                // Close socket if file truncated mid-stream so Content-Length framing stays strict
+                                st->server->finishHttpResponse(c, false);
+                                return;
+                            }
+                            if (c->socket->write(chunk) < 0) {
+                                c->socket->abort();
+                                return;
+                            }
+                            st->nextOffset += chunk.size();
+                            st->remaining -= chunk.size();
+                            if (st->remaining <= 0) {
+                                st->server->finishHttpResponse(c, st->keepAlive);
+                                return;
+                            }
+                            if (c->socket->bytesToWrite() < kMediaStreamHighWatermark) {
+                                st->scheduleNextSlice();
+                            }
+                        },
+                        Qt::QueuedConnection);
+                }
+            };
+            webMediaIoPool().start(new DiskSliceTask(std::move(self), readOffset, readLen));
+        }
+    };
+
+    auto abortFlag = std::make_shared<std::atomic<bool>>(false);
+    conn->streamAbort = abortFlag;
+    if (conn->streamBytesWrittenConn) {
+        disconnect(conn->streamBytesWrittenConn);
+        conn->streamBytesWrittenConn = QMetaObject::Connection();
+    }
+
+    auto state = std::make_shared<AsyncStreamState>();
+    state->server = this;
+    state->connId = conn->connId;
+    state->filePath = serveFilePath;
+    state->nextOffset = rangeStart;
+    state->remaining = bytesToSend;
+    state->keepAlive = keepAlive;
+    state->abortFlag = abortFlag;
+
+    conn->streamBytesWrittenConn = connect(conn->socket, &QTcpSocket::bytesWritten, this, [this, state](qint64) {
+        ClientConn* c = m_clientsById.value(state->connId, nullptr);
+        if (!c || !c->socket || state->abortFlag->load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (!state->readInFlight && state->remaining > 0 && c->socket->bytesToWrite() < kMediaStreamLowWatermark) {
+            state->scheduleNextSlice();
+        }
+    });
+
+    state->scheduleNextSlice();
 }
 
 void WebStageServer::handleWebSocketFrames(ClientConn* conn) {
@@ -837,6 +1203,12 @@ void WebStageServer::handleWebSocketJson(ClientConn* conn, const QJsonObject& ob
                 conn->bundledFonts.insert(v.toString().trimmed().toLower());
             }
         }
+        if (obj.value(QStringLiteral("resync")).toBool()) {
+            pushCachedScreenToClient(conn);
+            if (!conn->clockSync.inFlight) {
+                startClockSync(conn);
+            }
+        }
         return;
     }
 
@@ -896,6 +1268,9 @@ void WebStageServer::pushCachedScreenToClient(ClientConn* conn) {
         }
         if (!it->stateWsFrame.isEmpty()) {
             sendWebSocketFrame(conn, it->stateWsFrame);
+        }
+        if (!it->prefetchWsFrame.isEmpty()) {
+            sendWebSocketFrame(conn, it->prefetchWsFrame);
         }
         enqueueMissingFonts(conn, it->layout.requiredFonts);
     } else {

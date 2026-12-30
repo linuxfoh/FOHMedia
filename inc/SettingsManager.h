@@ -44,6 +44,7 @@ class SettingsManager : public QObject {
     Q_PROPERTY(bool chromecastStopOnEnd READ chromecastStopOnEnd WRITE setChromecastStopOnEnd NOTIFY chromecastStopOnEndChanged)
     Q_PROPERTY(int chromecastMaxImageDim READ chromecastMaxImageDim WRITE setChromecastMaxImageDim NOTIFY chromecastMaxImageDimChanged)
     Q_PROPERTY(int webDisplayPort READ webDisplayPort WRITE setWebDisplayPort NOTIFY webDisplayPortChanged)
+    Q_PROPERTY(int webVideoMaxDim READ webVideoMaxDim WRITE setWebVideoMaxDim NOTIFY webVideoMaxDimChanged)
     Q_PROPERTY(bool controlServerEnabled READ controlServerEnabled WRITE setControlServerEnabled NOTIFY controlServerEnabledChanged)
     Q_PROPERTY(int controlServerPort READ controlServerPort WRITE setControlServerPort NOTIFY controlServerPortChanged)
     Q_PROPERTY(bool controlServerLanAccess READ controlServerLanAccess WRITE setControlServerLanAccess NOTIFY controlServerLanAccessChanged)
@@ -141,6 +142,9 @@ public:
 
     int webDisplayPort() const { return m_webDisplayPort; }
     void setWebDisplayPort(int port);
+
+    int webVideoMaxDim() const { return m_webVideoMaxDim; }
+    void setWebVideoMaxDim(int maxDim);
 
     bool controlServerEnabled() const { return m_controlServerEnabled; }
     void setControlServerEnabled(bool enabled);
@@ -249,6 +253,7 @@ signals:
     void chromecastStopOnEndChanged();
     void chromecastMaxImageDimChanged();
     void webDisplayPortChanged();
+    void webVideoMaxDimChanged();
     void controlServerEnabledChanged();
     void controlServerPortChanged();
     void controlServerLanAccessChanged();
@@ -287,6 +292,7 @@ private:
     bool m_chromecastStopOnEnd = true;
     int m_chromecastMaxImageDim = 3840;
     int m_webDisplayPort = 8090;
+    int m_webVideoMaxDim = 1920;
     bool m_controlServerEnabled = true;
     int m_controlServerPort = 8091;
     bool m_controlServerLanAccess = false;

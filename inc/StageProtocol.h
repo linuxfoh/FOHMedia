@@ -76,8 +76,25 @@ struct ClockSyncTracker {
 QString toCssColor(const QColor& c);
 bool isBuiltinOrGenericFont(const QString& family);
 bool isVideoFilePath(const QString& path);
+/// Normalize a `Library::mediaDir()`-rooted absolute or `file://` media path to a relative media ID.
+QString normalizeRemoteMediaId(const QString& rawPath);
+/// Build a deterministic cache-busting revision token (`size-mtime` for images, `size-mtime-maxW` for videos).
+QString computeMediaRevisionToken(const QString& mediaIdOrPath, int webVideoMaxDim = 0);
 /// Inspect ISO-BMFF boxes of an `.mp4`/`.m4v` file to verify an 8-bit 4:2:0 H.264 (`avcC`) track within `maxLevelIdc`.
 bool isCastCompatibleAvcMp4(const QString& mp4Path, int maxLevelIdc = 52);
+/// Verify whether a video file can be streamed directly over HTTP Range to browsers without remux/transcode
+/// (must be `+faststart` 8-bit 4:2:0 H.264 `.mp4`/`.m4v` within `maxDim`, or compact `.webm`).
+bool isWebDirectStreamableVideo(const QString& videoPath, int maxDim = 1920);
+/// Non-blocking (<0.2 ms) check for a direct-streamable video or an already-built `web_vid_v1` `+faststart` MP4 cache file.
+bool tryResolveReadyWebVideo(const QString& sourcePath,
+                             int maxDim,
+                             QString* outServePath,
+                             QByteArray* outMimeType = nullptr);
+/// Thread-safe background worker helper: remux (`-c:v copy -an -movflags +faststart`) or hardware-transcode
+/// a video into the persistent `web_vid_v1` `+faststart` silent H.264 MP4 disk cache capped to `maxDim`.
+QString ensureWebVideoCachedSync(const QString& sourcePath,
+                                 int maxDim,
+                                 QByteArray* outMimeType = nullptr);
 QByteArray serializeCompactJson(const QJsonObject& obj);
 
 /// Build the layout JSON object and collect referenced fonts.
@@ -131,5 +148,16 @@ bool isCastPrewarmEnabled();
 /// Sync active `chromecastMaxImageDim` so background pre-warming builds the exact configured target resolution.
 void setCastPrewarmMaxDim(int maxDim);
 int castPrewarmMaxDim();
+
+/// Asynchronously pre-remux or pre-transcode `filePathOrMediaId` into the persistent Web `+faststart` MP4 cache.
+void prewarmWebVideoCacheAsync(const QString& filePathOrMediaId, int maxDim = 0, bool force = false);
+
+/// Enable/disable background Web video disk-cache pre-warming (disabled when 0 Web screens are active).
+void setWebVideoPrewarmEnabled(bool enabled);
+bool isWebVideoPrewarmEnabled();
+
+/// Sync active `webVideoMaxDim` (default 1920 / 1080p) for Web video cache pre-warming and revision tokens.
+void setWebVideoPrewarmMaxDim(int maxDim);
+int webVideoPrewarmMaxDim();
 
 } // namespace StageProtocol

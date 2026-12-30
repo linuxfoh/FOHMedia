@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#000000" />
   <title>FOHMedia Stage Display</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="stylesheet" href="styles.css?v=11" />
 </head>
 <body>
   <div id="viewport">
@@ -30,6 +30,7 @@
       </div>
     </div>
 
+    <button id="autoplay-unlock-btn" type="button" hidden aria-label="Enable live video playback">▶ Tap to enable live video</button>
     <button id="fullscreen-btn" type="button" hidden aria-label="Enter Fullscreen">⛶ Fullscreen</button>
   </div>
 
@@ -48,11 +49,11 @@
       var params = new URLSearchParams(window.location.search);
       var isLocalWebClient = params.has("screen") || window.location.protocol === "http:" || window.parent !== window;
       if (isLocalWebClient) {
-        loadScript("receiver.js?v=10");
+        loadScript("receiver.js?v=11");
       } else {
         // Chromecast HTTPS mode: ensure CAF SDK finishes loading before receiver.js runs
         loadScript("https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js", function () {
-          loadScript("receiver.js?v=10");
+          loadScript("receiver.js?v=11");
         });
       }
     })();

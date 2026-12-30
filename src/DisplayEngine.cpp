@@ -14,6 +14,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QSurfaceFormat>
+#include <QDateTime>
 #include <QFile>
 #include <QDir>
 #include <QJsonDocument>
@@ -160,6 +161,9 @@ void DisplayEngine::setChromecastManager(ChromecastManager* manager) {
 
 void DisplayEngine::setWebStageServer(WebStageServer* server) {
     m_webStageServer = server;
+    if (m_webStageServer && m_settingsManager) {
+        m_webStageServer->setMaxVideoDim(m_settingsManager->webVideoMaxDim());
+    }
 }
 
 void DisplayEngine::setTimerManager(TimerManager* timerManager) {
@@ -232,9 +236,15 @@ void DisplayEngine::setSettingsManager(SettingsManager* settingsManager) {
     if (m_settingsManager) {
         m_settingsManagerConns.append(connect(m_settingsManager.data(), &SettingsManager::chromecastMaxImageDimChanged,
                                               this, &DisplayEngine::syncChromecastImageConfig));
+        m_settingsManagerConns.append(connect(m_settingsManager.data(), &SettingsManager::webVideoMaxDimChanged,
+                                              this, &DisplayEngine::syncWebVideoConfig));
         m_settingsManagerConns.append(connect(m_settingsManager.data(), &SettingsManager::settingsLoaded,
-                                              this, &DisplayEngine::syncChromecastImageConfig));
+                                              this, [this]() {
+                                                  syncChromecastImageConfig();
+                                                  syncWebVideoConfig();
+                                              }));
         syncChromecastImageConfig();
+        syncWebVideoConfig();
     }
 }
 
@@ -246,6 +256,41 @@ void DisplayEngine::syncChromecastImageConfig() {
         if (item.chromecastOutput) {
             item.chromecastOutput->setMaxMediaDim(maxDim);
         }
+    }
+}
+
+void DisplayEngine::syncWebVideoConfig() {
+    if (!m_settingsManager) return;
+    const int maxDim = m_settingsManager->webVideoMaxDim();
+    StageProtocol::setWebVideoPrewarmMaxDim(maxDim);
+    if (m_webStageServer) {
+        m_webStageServer->setMaxVideoDim(maxDim);
+    }
+    m_cachedLayoutPayloads.clear();
+    if (m_running && m_webStageServer && !m_activeWebScreens.isEmpty()) {
+        updateChromecastOutputs(true);
+    }
+}
+
+void DisplayEngine::refreshForegroundVideoEpoch(bool forceRestart) {
+    const QString normFg =
+        (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < static_cast<int>(m_deck.size()))
+            ? StageProtocol::normalizeRemoteMediaId(m_deck[m_currentSlideIndex].foregroundImage)
+            : QString();
+    const bool isFgVideo = !normFg.isEmpty() && StageProtocol::isVideoFilePath(normFg);
+    if (!m_running || !isFgVideo) {
+        m_activeFgVideoSlideIndex = -1;
+        m_activeFgVideoMedia.clear();
+        m_foregroundMediaStartEpochMs = 0;
+        return;
+    }
+    if (forceRestart ||
+        m_foregroundMediaStartEpochMs <= 0 ||
+        m_currentSlideIndex != m_activeFgVideoSlideIndex ||
+        normFg != m_activeFgVideoMedia) {
+        m_activeFgVideoSlideIndex = m_currentSlideIndex;
+        m_activeFgVideoMedia = normFg;
+        m_foregroundMediaStartEpochMs = QDateTime::currentMSecsSinceEpoch();
     }
 }
 
@@ -440,6 +485,8 @@ void DisplayEngine::setScreenLockedInternal(const QString& screenName, bool lock
             st.frozenSlideText = matchingRoot->property("slideText").toString();
             st.frozenNextSlideText = matchingRoot->property("nextSlideText").toString();
             st.frozenForegroundMedia = matchingRoot->property("foregroundMedia").toString();
+            st.frozenForegroundMediaStartEpochMs =
+                StageProtocol::isVideoFilePath(st.frozenForegroundMedia) ? m_foregroundMediaStartEpochMs : 0;
             st.frozenGlobalBackgroundMedia = matchingRoot->property("globalBackgroundMedia").toString();
             st.frozenSlideIndex = matchingRoot->property("currentSlideIndex").toInt();
             st.frozenClearForeground = matchingRoot->property("clearForeground").toBool();
@@ -465,6 +512,8 @@ void DisplayEngine::setScreenLockedInternal(const QString& screenName, bool lock
             st.frozenSlideText = currentSlideText();
             st.frozenNextSlideText = currentNextSlideText();
             st.frozenForegroundMedia = currentSlide.foregroundImage;
+            st.frozenForegroundMediaStartEpochMs =
+                StageProtocol::isVideoFilePath(st.frozenForegroundMedia) ? m_foregroundMediaStartEpochMs : 0;
             st.frozenGlobalBackgroundMedia = suppressBg ? QString() : m_globalBackgroundMedia;
             st.frozenSlideIndex = m_currentSlideIndex;
             st.frozenClearForeground = st.clearForeground;
@@ -907,6 +956,7 @@ void DisplayEngine::setSlidesContent(const QList<SlideData>& slides)
         : QMap<QString, QString>();
     resetUnlockedScreenClears();
     rebuildMinimapTypes();
+    refreshForegroundVideoEpoch(true);
     updateQmlContext(!hasAssoc);
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -924,6 +974,7 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
             : QMap<QString, QString>();
         resetUnlockedScreenClears();
         rebuildMinimapTypes();
+        refreshForegroundVideoEpoch(false);
         updateQmlContext(!hasAssoc);
         emit slideIndexChanged(m_currentSlideIndex);
         emit currentSlideChanged();
@@ -935,6 +986,7 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
         m_currentSlideIndex = qBound(0, newSlideIndex, static_cast<int>(m_deck.size()) - 1);
         resetUnlockedScreenClears();
         rebuildMinimapTypes();
+        refreshForegroundVideoEpoch(false);
         updateQmlContext();
         emit slideIndexChanged(m_currentSlideIndex);
         emit currentSlideChanged();
@@ -1004,6 +1056,17 @@ void DisplayEngine::updateSlidesContent(const QList<SlideData>& slides, int newS
         m_currentSlideIndex = qBound(0, m_currentSlideIndex, static_cast<int>(m_deck.size()) - 1);
     }
 
+    if (hasOldSlide && m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size()) {
+        const QString oldFg = StageProtocol::normalizeRemoteMediaId(oldSlide.foregroundImage);
+        const QString newFg = StageProtocol::normalizeRemoteMediaId(m_deck[m_currentSlideIndex].foregroundImage);
+        if (!newFg.isEmpty() && oldFg == newFg && m_foregroundMediaStartEpochMs > 0) {
+            m_activeFgVideoSlideIndex = m_currentSlideIndex;
+        } else {
+            refreshForegroundVideoEpoch(false);
+        }
+    } else {
+        refreshForegroundVideoEpoch(false);
+    }
     rebuildMinimapTypes();
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
@@ -1030,6 +1093,7 @@ void DisplayEngine::advanceSlides(int count) {
 
     m_currentSlideIndex = newIndex;
     resetUnlockedScreenClears();
+    refreshForegroundVideoEpoch(false);
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -1047,6 +1111,7 @@ void DisplayEngine::retreatSlides(int count) {
         m_currentSlideIndex -= count;
     }
     resetUnlockedScreenClears();
+    refreshForegroundVideoEpoch(false);
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -1057,6 +1122,7 @@ void DisplayEngine::jumpToSlide(size_t index) {
 
     m_currentSlideIndex = static_cast<int>(index);
     resetUnlockedScreenClears();
+    refreshForegroundVideoEpoch(false);
     updateQmlContext();
     emit slideIndexChanged(m_currentSlideIndex);
     emit currentSlideChanged();
@@ -1133,9 +1199,17 @@ QJsonObject DisplayEngine::buildChromecastStateJsonForScreen(const QString& scre
     const bool effClearBg = it->locked ? it->frozenClearBackground : it->clearBackground;
 
     if (it->locked) {
+        const QString lockedFg = effClearFg ? QString() : StageProtocol::normalizeRemoteMediaId(it->frozenForegroundMedia);
         state[QStringLiteral("slideText")] = effClearFg ? QString() : it->frozenSlideText;
         state[QStringLiteral("nextSlideText")] = effClearFg ? QString() : it->frozenNextSlideText;
-        state[QStringLiteral("foregroundImage")] = effClearFg ? QString() : it->frozenForegroundMedia;
+        state[QStringLiteral("foregroundImage")] = lockedFg;
+        state[QStringLiteral("foregroundMediaRev")] = lockedFg.isEmpty()
+            ? QString()
+            : StageProtocol::computeMediaRevisionToken(lockedFg);
+        state[QStringLiteral("foregroundMediaStartEpochMs")] =
+            (!lockedFg.isEmpty() && StageProtocol::isVideoFilePath(lockedFg))
+                ? it->frozenForegroundMediaStartEpochMs
+                : 0;
         state[QStringLiteral("slideCount")] = effClearFg ? QString() : it->frozenSlideCountText;
         state[QStringLiteral("groupSlideCount")] = effClearFg ? QString() : it->frozenGroupSlideCountText;
         state[QStringLiteral("componentName")] = effClearFg ? QString() : it->frozenComponentName;
@@ -1146,6 +1220,8 @@ QJsonObject DisplayEngine::buildChromecastStateJsonForScreen(const QString& scre
         state[QStringLiteral("slideText")] = QString();
         state[QStringLiteral("nextSlideText")] = QString();
         state[QStringLiteral("foregroundImage")] = QString();
+        state[QStringLiteral("foregroundMediaRev")] = QString();
+        state[QStringLiteral("foregroundMediaStartEpochMs")] = 0;
     }
 
     state[QStringLiteral("clearForeground")] = effClearFg;
@@ -1172,7 +1248,7 @@ void DisplayEngine::pushChromecastState() {
     const QByteArray baseStateUtf8 = StageProtocol::serializeCompactJson(baseStateObj);
     const QString currentForegroundImage =
         (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < static_cast<int>(m_deck.size()))
-            ? m_deck[m_currentSlideIndex].foregroundImage
+            ? StageProtocol::normalizeRemoteMediaId(m_deck[m_currentSlideIndex].foregroundImage)
             : QString();
 
     for (const auto& item : m_screenViews) {
@@ -1254,10 +1330,18 @@ QJsonObject DisplayEngine::buildChromecastStateJson() const {
 
     state[QStringLiteral("componentName")] = currentComponentGroupName();
     state[QStringLiteral("nextComponentName")] = nextComponentGroupName();
-    state[QStringLiteral("foregroundImage")] =
+    const QString normFg =
         (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < m_deck.size())
-            ? m_deck[m_currentSlideIndex].foregroundImage
+            ? StageProtocol::normalizeRemoteMediaId(m_deck[m_currentSlideIndex].foregroundImage)
             : QString();
+    state[QStringLiteral("foregroundImage")] = normFg;
+    state[QStringLiteral("foregroundMediaRev")] = normFg.isEmpty()
+        ? QString()
+        : StageProtocol::computeMediaRevisionToken(normFg);
+    state[QStringLiteral("foregroundMediaStartEpochMs")] =
+        (!normFg.isEmpty() && StageProtocol::isVideoFilePath(normFg))
+            ? m_foregroundMediaStartEpochMs
+            : 0;
 
     // ShowProgress (structured setlist matching ShowViewModel::showProgressText)
     state[QStringLiteral("showProgress")] = buildShowProgressJson();
@@ -1300,6 +1384,7 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
     }
     const QJsonObject baseStateObj = buildChromecastStateJson();
     const QByteArray stateUtf8 = StageProtocol::serializeCompactJson(baseStateObj);
+    const QString normCurFg = StageProtocol::normalizeRemoteMediaId(currentSlide.foregroundImage);
     auto getOrBuildLayout = [&](const QString& layoutName, const QString& screenName) -> const StageProtocol::LayoutPayload& {
         return getCachedLayoutPayload(layoutName, screenName, m_globalBackgroundMedia);
     };
@@ -1319,7 +1404,7 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
         const auto ctrlIt = m_screenControls.constFind(normalizeScreenKey(item.screenName));
         const bool hasClear = ctrlIt != m_screenControls.constEnd() && (ctrlIt->clearForeground || ctrlIt->clearBackground);
         if (!hasClear) {
-            item.chromecastOutput->updateState(stateUtf8, currentSlide.foregroundImage);
+            item.chromecastOutput->updateState(stateUtf8, normCurFg);
         } else {
             const QJsonObject screenObj = buildChromecastStateJsonForScreen(item.screenName, baseStateObj);
             const QString effFg = screenObj.value(QStringLiteral("foregroundImage")).toString();
@@ -1327,8 +1412,8 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
         }
     }
 
-    if (hasAnyChromecast) {
-        // Defer & coalesce cross-deck Cast prefetch scanning off the synchronous keystroke hot path
+    if (hasAnyChromecast || hasAnyWeb) {
+        // Defer & coalesce cross-deck Cast & Web prefetch scanning off the synchronous keystroke hot path
         if (m_chromecastPrefetchTimer) {
             m_chromecastPrefetchTimer->start();
         } else {
@@ -1341,7 +1426,10 @@ void DisplayEngine::updateChromecastOutputs(bool forceLayoutRefresh) {
             if (isScreenLocked(it.key())) continue; // Frozen: keep current layout & slide untouched
             const QString targetLayout = resolveLayoutForChromecastScreen(it.key(), currentSlide);
             const StageProtocol::LayoutPayload& targetPayload = getOrBuildLayout(targetLayout, it.key());
-            const QString targetSig = targetLayout + QLatin1Char('|') + targetPayload.backgroundImage;
+            const QString bgRev = targetPayload.backgroundImage.isEmpty()
+                ? QString()
+                : StageProtocol::computeMediaRevisionToken(targetPayload.backgroundImage);
+            const QString targetSig = targetLayout + QLatin1Char('|') + targetPayload.backgroundImage + QLatin1Char('|') + bgRev;
             if (forceLayoutRefresh || it.value() != targetSig) {
                 m_webStageServer->updateScreenLayout(it.key(), targetPayload);
                 it.value() = targetSig;
@@ -1368,7 +1456,8 @@ void DisplayEngine::refreshChromecastPrefetch() {
             break;
         }
     }
-    if (!hasAnyChromecast) return;
+    const bool hasAnyWeb = m_webStageServer != nullptr && !m_activeWebScreens.isEmpty();
+    if (!hasAnyChromecast && !hasAnyWeb) return;
 
     SlideData currentSlide;
     if (!m_deck.isEmpty() && m_currentSlideIndex >= 0 && m_currentSlideIndex < static_cast<int>(m_deck.size())) {
@@ -1500,6 +1589,92 @@ void DisplayEngine::refreshChromecastPrefetch() {
         }
 
         item.chromecastOutput->setPrefetchMediaItems(prefetchItems);
+    }
+
+    if (hasAnyWeb) {
+        constexpr int kMaxWebPrefetch = 3;
+        const int webMaxDim = m_webStageServer->maxVideoDim();
+        const QString normCurFg = StageProtocol::normalizeRemoteMediaId(currentSlide.foregroundImage);
+
+        for (auto it = m_activeWebScreens.constBegin(); it != m_activeWebScreens.constEnd(); ++it) {
+            const QString& screenName = it.key();
+            if (isScreenLocked(screenName)) continue;
+
+            QSet<QString> seenWebIds;
+            const QString targetLayout = resolveLayoutForChromecastScreen(screenName, currentSlide);
+            const StageProtocol::LayoutPayload& curPayload =
+                getLayoutInfo(targetLayout, screenName, m_globalBackgroundMedia);
+            if (!curPayload.backgroundImage.isEmpty()) {
+                seenWebIds.insert(curPayload.backgroundImage);
+                if (StageProtocol::isVideoFilePath(curPayload.backgroundImage)) {
+                    StageProtocol::prewarmWebVideoCacheAsync(curPayload.backgroundImage, webMaxDim, true);
+                }
+            }
+            if (curPayload.hasSlideImageWidget && !normCurFg.isEmpty()) {
+                seenWebIds.insert(normCurFg);
+                if (StageProtocol::isVideoFilePath(normCurFg)) {
+                    StageProtocol::prewarmWebVideoCacheAsync(normCurFg, webMaxDim, true);
+                }
+            }
+
+            QStringList upcomingIds;
+            for (int idx : lookaheadIndices) {
+                if (upcomingIds.size() >= kMaxWebPrefetch) break;
+                const SlideData& slide = m_deck[idx];
+                const QString normId = StageProtocol::normalizeRemoteMediaId(slide.foregroundImage);
+                if (normId.isEmpty() || seenWebIds.contains(normId)) continue;
+                const QString slideLayout = resolveLayoutForChromecastScreen(screenName, slide);
+                const bool slideShowsImage = (slideLayout == targetLayout)
+                    ? curPayload.hasSlideImageWidget
+                    : getLayoutInfo(slideLayout, screenName, m_globalBackgroundMedia).hasSlideImageWidget;
+                if (!slideShowsImage) continue;
+                seenWebIds.insert(normId);
+                upcomingIds.append(normId);
+            }
+
+            if (activeShow && upcomingIds.size() < kMaxWebPrefetch) {
+                const bool defaultToStage = (screenName.compare(QLatin1String("Audience"), Qt::CaseInsensitive) != 0);
+                for (int dIdx : lookaheadDeckIndices) {
+                    if (upcomingIds.size() >= kMaxWebPrefetch) break;
+                    SlideDeck* otherDeck = activeShow->deckAt(dIdx);
+                    if (!otherDeck) continue;
+
+                    QString deckLayout = activeShow->deckLayoutForScreen(dIdx, screenName);
+                    if (deckLayout.isEmpty()) {
+                        deckLayout = resolveDefaultLayoutFile(screenName, defaultToStage);
+                    }
+                    if (deckLayout.endsWith(QLatin1String(".fohl"), Qt::CaseInsensitive)) {
+                        deckLayout.chop(5);
+                    }
+                    if (deckLayout.isEmpty() || deckLayout.compare(QLatin1String("Disabled"), Qt::CaseInsensitive) == 0) {
+                        continue;
+                    }
+                    const StageProtocol::LayoutPayload& otherPayload =
+                        getLayoutInfo(deckLayout, screenName, otherDeck->globalBackgroundMedia());
+                    if (!otherPayload.backgroundImage.isEmpty() && !seenWebIds.contains(otherPayload.backgroundImage)) {
+                        seenWebIds.insert(otherPayload.backgroundImage);
+                        upcomingIds.append(otherPayload.backgroundImage);
+                    }
+                }
+            }
+
+            QJsonArray itemsArr;
+            for (const QString& mediaId : upcomingIds) {
+                const bool isVid = StageProtocol::isVideoFilePath(mediaId);
+                if (isVid) {
+                    StageProtocol::prewarmWebVideoCacheAsync(mediaId, webMaxDim, true);
+                }
+                QJsonObject entry;
+                entry[QStringLiteral("id")] = mediaId;
+                entry[QStringLiteral("rev")] = StageProtocol::computeMediaRevisionToken(mediaId, webMaxDim);
+                entry[QStringLiteral("isVideo")] = isVid;
+                itemsArr.append(entry);
+            }
+            QJsonObject prefetchMsg;
+            prefetchMsg[QStringLiteral("type")] = QStringLiteral("prefetch");
+            prefetchMsg[QStringLiteral("items")] = itemsArr;
+            m_webStageServer->updateScreenPrefetch(screenName, StageProtocol::serializeCompactJson(prefetchMsg));
+        }
     }
 }
 
@@ -1726,6 +1901,7 @@ void DisplayEngine::start() {
 
         m_running = true;
         m_runGeneration++;
+        refreshForegroundVideoEpoch(true);
         updateCursorWatchTimerState();
         updateCursorVisibility();
         updateQmlContext(true); // Initial display is immediate
@@ -1751,6 +1927,7 @@ void DisplayEngine::stop() {
     }
     const bool wasRunning = m_running;
     m_running = false;
+    refreshForegroundVideoEpoch(false);
     m_hoveredDisplayView.clear();
     updateCursorVisibility();
     

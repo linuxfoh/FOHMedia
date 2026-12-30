@@ -111,6 +111,9 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
             }
         }
         m_webStageServer->setEnabledScreenNames(webScreens);
+        m_webStageServer->setMaxVideoDim(m_settingsManager->webVideoMaxDim());
+        StageProtocol::setWebVideoPrewarmEnabled(!webScreens.isEmpty());
+        StageProtocol::setWebVideoPrewarmMaxDim(m_settingsManager->webVideoMaxDim());
         if (!webScreens.isEmpty()) {
             m_webStageServer->start(m_settingsManager->webDisplayPort());
         } else {
