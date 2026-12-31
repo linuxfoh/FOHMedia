@@ -1393,6 +1393,16 @@ Item {
                     border.width: 1
 
                     readonly property string bgVideoPath: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
+                    readonly property bool bgFillFrame: !AppContext.lyricsModel.currentDeck || AppContext.lyricsModel.currentDeck.globalBackgroundFitMode !== "fit"
+
+                    function setBgFillFrame(fill) {
+                        if (!AppContext.lyricsModel.currentDeck) return
+                        let mode = fill ? "fill" : "fit"
+                        if (AppContext.lyricsModel.currentDeck.globalBackgroundFitMode !== mode) {
+                            AppContext.lyricsModel.currentDeck.globalBackgroundFitMode = mode
+                            AppContext.lyricsModel.saveDeck(false)
+                        }
+                    }
 
                     ColumnLayout {
                         id: layoutsOuterCol
@@ -1437,10 +1447,10 @@ Item {
                                     font.pixelSize: 11
                                     color: "#767886"
                                     text: layoutsCard.bgVideoPath !== ""
-                                          ? layoutsCard.bgVideoPath.split('/').pop()
+                                          ? (layoutsCard.bgVideoPath.split('/').pop() + (layoutsCard.bgFillFrame ? "" : " \u00B7 Fit"))
                                           : "None"
                                     elide: Text.ElideMiddle
-                                    Layout.maximumWidth: 160
+                                    Layout.maximumWidth: 180
                                 }
                             }
 
@@ -1476,12 +1486,13 @@ Item {
                                     font.pixelSize: 12
                                     font.bold: true
                                     color: "#b4b6c2"
-                                    Layout.preferredWidth: 104
+                                    Layout.preferredWidth: 84
                                 }
 
                                 Rectangle {
                                     id: bgVideoChip
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 90
                                     implicitHeight: 32
                                     radius: 6
                                     color: bgChipHover.containsMouse ? "#24242d" : "#18181d"
@@ -1548,6 +1559,101 @@ Item {
                                         text: layoutsCard.bgVideoPath !== ""
                                               ? ("Change Background Video\nCurrent: " + layoutsCard.bgVideoPath)
                                               : "Select Background Video"
+                                    }
+                                }
+
+                                // Fit Centered vs Fill Frame slider switch
+                                Rectangle {
+                                    id: bgFitFillBox
+                                    implicitHeight: 32
+                                    implicitWidth: bgFitFillRow.implicitWidth + 16
+                                    radius: 6
+                                    color: "#18181d"
+                                    border.color: (bgFitLabelMouse.containsMouse || bgFillLabelMouse.containsMouse || bgFitFillSwitch.hovered)
+                                                  ? "#424452"
+                                                  : "#2d2d36"
+                                    border.width: 1
+
+                                    RowLayout {
+                                        id: bgFitFillRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+
+                                        Label {
+                                            text: "Fit"
+                                            font.pixelSize: 11
+                                            font.bold: !layoutsCard.bgFillFrame
+                                            color: !layoutsCard.bgFillFrame ? palette.highlight : "#7e808e"
+
+                                            MouseArea {
+                                                id: bgFitLabelMouse
+                                                anchors.fill: parent
+                                                anchors.margins: -3
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: layoutsCard.setBgFillFrame(false)
+                                            }
+                                        }
+
+                                        Switch {
+                                            id: bgFitFillSwitch
+                                            objectName: "bgFitFillSwitch"
+                                            focusPolicy: Qt.NoFocus
+                                            padding: 0
+                                            implicitWidth: 34
+                                            implicitHeight: 18
+                                            checked: layoutsCard.bgFillFrame
+                                            onToggled: layoutsCard.setBgFillFrame(checked)
+
+                                            indicator: Rectangle {
+                                                implicitWidth: 34
+                                                implicitHeight: 18
+                                                anchors.centerIn: parent
+                                                radius: 9
+                                                color: bgFitFillSwitch.checked ? palette.highlight : "#3a3d4d"
+                                                border.color: bgFitFillSwitch.checked
+                                                              ? Qt.darker(palette.highlight, 1.2)
+                                                              : Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.55)
+                                                border.width: 1
+                                                Behavior on color { ColorAnimation { duration: 120 } }
+
+                                                Rectangle {
+                                                    x: bgFitFillSwitch.checked ? parent.width - width - 2 : 2
+                                                    y: 2
+                                                    width: 14
+                                                    height: 14
+                                                    radius: 7
+                                                    color: "#ffffff"
+
+                                                    Behavior on x {
+                                                        NumberAnimation { duration: 140; easing.type: Easing.OutQuad }
+                                                    }
+                                                }
+                                            }
+
+                                            contentItem: Item {}
+                                        }
+
+                                        Label {
+                                            text: "Fill"
+                                            font.pixelSize: 11
+                                            font.bold: layoutsCard.bgFillFrame
+                                            color: layoutsCard.bgFillFrame ? palette.highlight : "#7e808e"
+
+                                            MouseArea {
+                                                id: bgFillLabelMouse
+                                                anchors.fill: parent
+                                                anchors.margins: -3
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: layoutsCard.setBgFillFrame(true)
+                                            }
+                                        }
+                                    }
+
+                                    FohToolTip {
+                                        visible: bgFitLabelMouse.containsMouse || bgFillLabelMouse.containsMouse || bgFitFillSwitch.hovered
+                                        text: "Fill: Scale background video to fill frame (crops edges)\nFit: Fit entire background video centered inside frame"
                                     }
                                 }
                             }
@@ -2557,6 +2663,7 @@ Item {
                                     nextSlideText: model.nextSlideText || ""
                                     foregroundMedia: model.foregroundMedia || ""
                                     globalBackgroundMedia: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundMedia : ""
+                                    globalBackgroundFitMode: AppContext.lyricsModel.currentDeck ? AppContext.lyricsModel.currentDeck.globalBackgroundFitMode : "fill"
                                     allowImageFallback: false
                                     showBackground: true
                                     playVideos: false

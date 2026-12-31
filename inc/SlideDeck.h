@@ -20,6 +20,7 @@ class SlideDeck : public QObject {
     Q_PROPERTY(QString defaultArrangementName READ defaultArrangementName WRITE setDefaultArrangement NOTIFY defaultArrangementChanged)
     Q_PROPERTY(QString activeArrangementName READ activeArrangementName WRITE setActiveArrangement NOTIFY activeArrangementChanged)
     Q_PROPERTY(QString globalBackgroundMedia READ globalBackgroundMedia WRITE setGlobalBackgroundMedia NOTIFY globalBackgroundMediaChanged)
+    Q_PROPERTY(QString globalBackgroundFitMode READ globalBackgroundFitMode WRITE setGlobalBackgroundFitMode NOTIFY globalBackgroundFitModeChanged)
     Q_PROPERTY(QStringList arrangementNames READ arrangementNames NOTIFY arrangementsChanged)
     Q_PROPERTY(QStringList componentNames READ componentNames NOTIFY componentsChanged)
 
@@ -64,6 +65,9 @@ public:
     QString globalBackgroundMedia() const { return m_globalBackgroundMedia; }
     void setGlobalBackgroundMedia(const QString& mediaPath);
 
+    QString globalBackgroundFitMode() const { return m_globalBackgroundFitMode; }
+    void setGlobalBackgroundFitMode(const QString& mode);
+
     QStringList componentNames() const;
     void setComponentOrder(const QStringList& order) { m_componentOrder = order; }
     const QStringList& componentOrder() const { return m_componentOrder; }
@@ -88,6 +92,7 @@ signals:
     void defaultArrangementChanged(const QString& name);
     void activeArrangementChanged(const QString& name);
     void globalBackgroundMediaChanged(const QString& mediaPath);
+    void globalBackgroundFitModeChanged(const QString& mode);
     void componentsChanged();
 
 
@@ -102,6 +107,7 @@ private:
     QString m_activeArrangementName;
     QString m_defaultArrangementName;
     QString m_globalBackgroundMedia;
+    QString m_globalBackgroundFitMode = QStringLiteral("fill");
 
 
     QString m_sourceFile;

@@ -32,6 +32,7 @@ public:
     bool hasLayout() const { return m_lastLayout.isValid(); }
     QString currentLayoutName() const { return m_lastLayout.layoutName; }
     QString currentBackgroundImage() const { return m_lastLayout.backgroundImage; }
+    QString currentBackgroundFitMode() const { return m_lastLayout.backgroundFitMode; }
     bool hasSlideImageWidget() const { return m_lastLayout.hasSlideImageWidget; }
     bool isRunning() const { return m_running; }
     int clientCount() const { return static_cast<int>(m_clients.size()); }

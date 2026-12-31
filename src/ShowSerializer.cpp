@@ -336,6 +336,9 @@ SlideDeck* ShowSerializer::loadFohdFile(const QString& filePath, QObject* parent
     if (rootObj.contains(QStringLiteral("global_background_media"))) {
         deck->setGlobalBackgroundMedia(rootObj[QStringLiteral("global_background_media")].toString());
     }
+    if (rootObj.contains(QStringLiteral("global_background_fit_mode"))) {
+        deck->setGlobalBackgroundFitMode(rootObj[QStringLiteral("global_background_fit_mode")].toString());
+    }
 
     // Set both default and active to the loaded default
     deck->setDefaultArrangement(defaultArrName);
@@ -498,6 +501,7 @@ void ShowSerializer::saveDeckToFile(SlideDeck* deck) {
     rootObj["arrangements"] = arrangementsObj;
     rootObj["default_arrangement"] = deck->defaultArrangementName();
     rootObj["global_background_media"] = deck->globalBackgroundMedia();
+    rootObj["global_background_fit_mode"] = deck->globalBackgroundFitMode();
 
     // ── Write to disk ──
     QFile file(fullPath);

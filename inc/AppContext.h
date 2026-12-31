@@ -97,6 +97,7 @@ private:
     WebStageServer* m_webStageServer = nullptr;
     ControlServer* m_controlServer = nullptr;
     QMetaObject::Connection m_activeDeckBgConn;
+    QMetaObject::Connection m_activeDeckBgFitConn;
     mutable QString m_cachedFixedFontFamily;
     mutable bool m_fixedFontCached = false;
     mutable QStringList m_cachedMonospaceFontFamilies;

@@ -12,6 +12,7 @@ Rectangle {
     property string nextSlideText: ""
     property bool showBackground: false
     property string globalBackgroundMedia: ""
+    property string globalBackgroundFitMode: "fill"
     property string foregroundMedia: ""
     property bool allowImageFallback: false
     property bool playVideos: false
@@ -71,9 +72,10 @@ Rectangle {
     }
 
     readonly property bool isForegroundVideo: root.foregroundMedia !== "" && root.isVideoPath(root.foregroundMedia)
+    readonly property bool usingDeckBackgroundMedia: !(layoutProps && layoutProps.allowDeckBackground === false) && root.globalBackgroundMedia !== ""
+    readonly property bool fitDeckBackgroundMedia: root.usingDeckBackgroundMedia && root.globalBackgroundFitMode === "fit"
     readonly property string effectiveBackgroundPath: {
-        let allowDeckBg = !(layoutProps && layoutProps.allowDeckBackground === false);
-        if (allowDeckBg && root.globalBackgroundMedia !== "") {
+        if (root.usingDeckBackgroundMedia) {
             return root.globalBackgroundMedia;
         }
         return (layoutProps && layoutProps.backgroundUrl) ? layoutProps.backgroundUrl : "";
@@ -227,14 +229,16 @@ Rectangle {
                     if (root.playVideos) return ""; // Live background video handled by LiveOutputWindow video layer
                     void root.videoThumbRev;
                     var bgThumb = AppContext.videoMediaModel ? AppContext.videoMediaModel.thumbnailPathForFile(rawPath) : "";
-                    return bgThumb !== "" ? AppContext.getImageProviderUrl(bgThumb, true).toString() : "";
+                    return bgThumb !== "" ? AppContext.getImageProviderUrl(bgThumb, !root.fitDeckBackgroundMedia).toString() : "";
                 }
                 if (rawPath.startsWith("qrc:/")) {
                     return rawPath;
                 }
-                return AppContext.getImageProviderUrl(rawPath, true).toString();
+                return AppContext.getImageProviderUrl(rawPath, !root.fitDeckBackgroundMedia).toString();
             }
-            fillMode: Image.PreserveAspectCrop
+            fillMode: root.fitDeckBackgroundMedia ? Image.PreserveAspectFit : Image.PreserveAspectCrop
+            horizontalAlignment: Image.AlignHCenter
+            verticalAlignment: Image.AlignVCenter
             sourceSize: Qt.size(
                 root.quantizeDecodeW(root.width * root.dpr, 3840),
                 root.quantizeDecodeH(root.height * root.dpr, 2160)

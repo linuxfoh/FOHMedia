@@ -24,6 +24,8 @@ void SlideDeck::copyFrom(SlideDeck* other) {
     m_componentOrder = other->componentOrder();
     m_metadata = other->metadata();
     m_defaultArrangementName = other->defaultArrangementName();
+    m_globalBackgroundMedia = other->globalBackgroundMedia();
+    m_globalBackgroundFitMode = other->globalBackgroundFitMode();
     m_sourceFile = other->sourceFile();
     
     qDeleteAll(m_arrangements);
@@ -331,5 +333,15 @@ void SlideDeck::setGlobalBackgroundMedia(const QString& mediaPath) {
     if (m_globalBackgroundMedia != mediaPath) {
         m_globalBackgroundMedia = mediaPath;
         emit globalBackgroundMediaChanged(m_globalBackgroundMedia);
+    }
+}
+
+void SlideDeck::setGlobalBackgroundFitMode(const QString& mode) {
+    const QString normalized = (mode.trimmed().compare(QLatin1String("fit"), Qt::CaseInsensitive) == 0)
+        ? QStringLiteral("fit")
+        : QStringLiteral("fill");
+    if (m_globalBackgroundFitMode != normalized) {
+        m_globalBackgroundFitMode = normalized;
+        emit globalBackgroundFitModeChanged(m_globalBackgroundFitMode);
     }
 }

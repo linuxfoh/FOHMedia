@@ -78,6 +78,9 @@ void ControlServer::setDisplayEngine(DisplayEngine* engine) {
     connect(m_displayEngine, &DisplayEngine::globalBackgroundMediaChanged, this, [this]() {
         scheduleBroadcast(DirtyShow);
     });
+    connect(m_displayEngine, &DisplayEngine::globalBackgroundFitModeChanged, this, [this]() {
+        scheduleBroadcast(DirtyShow);
+    });
     connect(m_displayEngine, &DisplayEngine::screenControlsRevisionChanged, this, [this]() {
         scheduleBroadcast(DirtyDisplays);
     });
@@ -1002,6 +1005,7 @@ QJsonObject ControlServer::buildShowStateJson() const {
     obj[QStringLiteral("isLastDeck")] = (deckCount == 0 || activeIdx >= deckCount - 1);
     obj[QStringLiteral("activeArrangement")] = activeDeck ? activeDeck->activeArrangementName() : QString();
     obj[QStringLiteral("globalBackgroundMedia")] = m_displayEngine ? m_displayEngine->globalBackgroundMedia() : QString();
+    obj[QStringLiteral("globalBackgroundFitMode")] = m_displayEngine ? m_displayEngine->globalBackgroundFitMode() : QStringLiteral("fill");
 
     QJsonArray decksArr;
     if (m_showModel) {

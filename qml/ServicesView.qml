@@ -2045,7 +2045,7 @@ SplitView {
                             iconName: "monitor"
                             acceptText: "Done"
                             rejectText: ""
-                            width: 480
+                            width: 520
 
                             readonly property var unmappedScreens: {
                                 if (!displayLayoutsDialog.visible) return []
@@ -2058,6 +2058,18 @@ SplitView {
                                 (displayLayoutsDialog.visible && AppContext.slideDeckModel.deck && AppContext.slideDeckModel.deck.globalBackgroundMedia)
                                 ? AppContext.slideDeckModel.deck.globalBackgroundMedia
                                 : ""
+                            readonly property bool bgFillFrame:
+                                !(displayLayoutsDialog.visible && AppContext.slideDeckModel.deck) ||
+                                AppContext.slideDeckModel.deck.globalBackgroundFitMode !== "fit"
+
+                            function setBgFillFrame(fill) {
+                                if (!AppContext.slideDeckModel.deck) return
+                                let mode = fill ? "fill" : "fit"
+                                if (AppContext.slideDeckModel.deck.globalBackgroundFitMode !== mode) {
+                                    AppContext.slideDeckModel.deck.globalBackgroundFitMode = mode
+                                    AppContext.showModel.saveActiveDeck()
+                                }
+                            }
 
                             onOpened: {
                                 AppContext.showModel.notifyAvailableLayoutsChanged()
@@ -2379,6 +2391,101 @@ SplitView {
                                             text: displayLayoutsDialog.bgVideoPath !== ""
                                                   ? ("Change Background Video\nCurrent: " + displayLayoutsDialog.bgVideoPath)
                                                   : "Select Background Video"
+                                        }
+                                    }
+
+                                    // Fit Centered vs Fill Frame slider switch
+                                    Rectangle {
+                                        id: svcBgFitFillBox
+                                        implicitHeight: 32
+                                        implicitWidth: svcBgFitFillRow.implicitWidth + 16
+                                        radius: 6
+                                        color: "#18181d"
+                                        border.color: (svcBgFitLabelMouse.containsMouse || svcBgFillLabelMouse.containsMouse || svcBgFitFillSwitch.hovered)
+                                                      ? "#424452"
+                                                      : "#2d2d36"
+                                        border.width: 1
+
+                                        RowLayout {
+                                            id: svcBgFitFillRow
+                                            anchors.centerIn: parent
+                                            spacing: 6
+
+                                            Label {
+                                                text: "Fit"
+                                                font.pixelSize: 11
+                                                font.bold: !displayLayoutsDialog.bgFillFrame
+                                                color: !displayLayoutsDialog.bgFillFrame ? palette.highlight : "#7e808e"
+
+                                                MouseArea {
+                                                    id: svcBgFitLabelMouse
+                                                    anchors.fill: parent
+                                                    anchors.margins: -3
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: displayLayoutsDialog.setBgFillFrame(false)
+                                                }
+                                            }
+
+                                            Switch {
+                                                id: svcBgFitFillSwitch
+                                                objectName: "svcBgFitFillSwitch"
+                                                focusPolicy: Qt.NoFocus
+                                                padding: 0
+                                                implicitWidth: 34
+                                                implicitHeight: 18
+                                                checked: displayLayoutsDialog.bgFillFrame
+                                                onToggled: displayLayoutsDialog.setBgFillFrame(checked)
+
+                                                indicator: Rectangle {
+                                                    implicitWidth: 34
+                                                    implicitHeight: 18
+                                                    anchors.centerIn: parent
+                                                    radius: 9
+                                                    color: svcBgFitFillSwitch.checked ? palette.highlight : "#3a3d4d"
+                                                    border.color: svcBgFitFillSwitch.checked
+                                                                  ? Qt.darker(palette.highlight, 1.2)
+                                                                  : Qt.rgba(palette.highlight.r, palette.highlight.g, palette.highlight.b, 0.55)
+                                                    border.width: 1
+                                                    Behavior on color { ColorAnimation { duration: 120 } }
+
+                                                    Rectangle {
+                                                        x: svcBgFitFillSwitch.checked ? parent.width - width - 2 : 2
+                                                        y: 2
+                                                        width: 14
+                                                        height: 14
+                                                        radius: 7
+                                                        color: "#ffffff"
+
+                                                        Behavior on x {
+                                                            NumberAnimation { duration: 140; easing.type: Easing.OutQuad }
+                                                        }
+                                                    }
+                                                }
+
+                                                contentItem: Item {}
+                                            }
+
+                                            Label {
+                                                text: "Fill"
+                                                font.pixelSize: 11
+                                                font.bold: displayLayoutsDialog.bgFillFrame
+                                                color: displayLayoutsDialog.bgFillFrame ? palette.highlight : "#7e808e"
+
+                                                MouseArea {
+                                                    id: svcBgFillLabelMouse
+                                                    anchors.fill: parent
+                                                    anchors.margins: -3
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: displayLayoutsDialog.setBgFillFrame(true)
+                                                }
+                                            }
+                                        }
+
+                                        FohToolTip {
+                                            visible: svcBgFitLabelMouse.containsMouse || svcBgFillLabelMouse.containsMouse || svcBgFitFillSwitch.hovered
+                                            text: "Fill: Scale background video to fill frame (crops edges)\nFit: Fit entire background video centered inside frame"
                                         }
                                     }
                                 }
@@ -3755,6 +3862,7 @@ SplitView {
                             nextSlideText: (sharedLayoutProps && sharedLayoutProps.hasNextText === true) ? (model.nextSlideText || "") : ""
                             showBackground: showBackgroundsSwitch.checked
                             globalBackgroundMedia: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundMedia : ""
+                            globalBackgroundFitMode: AppContext.slideDeckModel.deck ? AppContext.slideDeckModel.deck.globalBackgroundFitMode : "fill"
                             foregroundMedia: model.foregroundMedia ? model.foregroundMedia : ""
                             allowImageFallback: true
                             renderTimers: false
@@ -3981,6 +4089,9 @@ SplitView {
                 function onDeckChanged() {
                     monitorsLayout.refreshPreviewData(false)
                 }
+                function onGlobalBackgroundFitModeChanged() {
+                    monitorsLayout.refreshPreviewData(false)
+                }
             }
 
             Connections {
@@ -4137,6 +4248,7 @@ SplitView {
                             void ctrlRev
                             void monitorsLayout.previewRevision
                             void (AppContext.displayEngine ? AppContext.displayEngine.globalBackgroundMedia : "")
+                            void (AppContext.displayEngine ? AppContext.displayEngine.globalBackgroundFitMode : "fill")
                             if (AppContext.displayEngine) {
                                 return AppContext.displayEngine.screenEffectivePreviewState(monitorPreviewLoader.screenName)
                             }
@@ -4146,6 +4258,7 @@ SplitView {
                                 nextSlideText: "",
                                 foregroundMedia: "",
                                 globalBackgroundMedia: "",
+                                globalBackgroundFitMode: "fill",
                                 clearForeground: false,
                                 clearBackground: false,
                                 locked: false,
@@ -4266,6 +4379,7 @@ SplitView {
                                             nextSlideText: effState.nextSlideText || ""
                                             showBackground: true
                                             globalBackgroundMedia: effState.globalBackgroundMedia || ""
+                                            globalBackgroundFitMode: effState.globalBackgroundFitMode || "fill"
                                             foregroundMedia: effState.foregroundMedia || ""
                                             clearForeground: fgCleared
                                             clearBackground: bgCleared

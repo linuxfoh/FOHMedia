@@ -993,6 +993,8 @@
       this._pinnedBgViewportRect = null;
       this._displayedBgVideoWidth = 1920;
       this._displayedBgVideoHeight = 1080;
+      this._displayedBgFitMode = "fill";
+      this._targetBgFitMode = "fill";
       this._pendingLayoutMsg = null;
       this._pendingSceneTimer = null;
 
@@ -1324,15 +1326,18 @@
       const box = pin || cur;
 
       // Keep background `<video>` layout bounds permanently fixed at `(vw, vh)` with `object-fit: fill`
-      // and apply `cover` scaling/centering via `transform: translate3d(...) scale(...)`.
+      // and apply `fill` (`cover`) or `fit` (`contain` centered) scaling via `transform: translate3d(...) scale(...)`.
       // Because `<video>`'s CSS width/height NEVER changes across layout resizes (e.g. 1920x1080 <-> 1920x640),
       // Chromium's `VideoFrameSubmitter` never allocates a new `viz::LocalSurfaceId`, eliminating the 1-2 frame
       // `SurfaceAggregator` top-left corner letterbox flash on Android TV / Google TV.
       const vidW = (this._displayedBgVideoWidth > 1) ? this._displayedBgVideoWidth : 1920;
       const vidH = (this._displayedBgVideoHeight > 1) ? this._displayedBgVideoHeight : 1080;
-      const coverScale = Math.max(Math.max(1, box.width) / vidW, Math.max(1, box.height) / vidH);
-      const physDestW = Math.max(1, Math.round(vidW * coverScale * dpr));
-      const physDestH = Math.max(1, Math.round(vidH * coverScale * dpr));
+      const bgFitMode = (this._displayedBgFitMode === "fit") ? "fit" : "fill";
+      const bgScale = (bgFitMode === "fit")
+        ? Math.min(Math.max(1, box.width) / vidW, Math.max(1, box.height) / vidH)
+        : Math.max(Math.max(1, box.width) / vidW, Math.max(1, box.height) / vidH);
+      const physDestW = Math.max(1, Math.round(vidW * bgScale * dpr));
+      const physDestH = Math.max(1, Math.round(vidH * bgScale * dpr));
       const physBoxLeft = Math.round(box.left * dpr);
       const physBoxTop = Math.round(box.top * dpr);
       const physBoxW = Math.round(box.width * dpr);
@@ -1358,6 +1363,8 @@
       }
 
       if (this.bgImageEl) {
+        this.bgImageEl.style.objectFit = (bgFitMode === "fit") ? "contain" : "cover";
+        this.bgImageEl.style.objectPosition = "center center";
         if (pin) {
           this.bgImageEl.style.left = `${pin.left - cur.left}px`;
           this.bgImageEl.style.top = `${pin.top - cur.top}px`;
@@ -1374,6 +1381,7 @@
 
     _unpinBgGeometry() {
       this._pinnedBgViewportRect = null;
+      this._displayedBgFitMode = (this._targetBgFitMode === "fit") ? "fit" : "fill";
       this._syncPinnedBgElementStyles();
     }
 
@@ -2691,6 +2699,8 @@
 
     _clearBackgroundElements() {
       this._cancelPendingSceneCommit();
+      this._targetBgFitMode = "fill";
+      this._displayedBgFitMode = "fill";
       this._unpinBgGeometry();
       this._bgImgGen = (this._bgImgGen || 0) + 1;
       this._bgMediaGen = (this._bgMediaGen || 0) + 1;
@@ -3340,6 +3350,10 @@
           this.targetBgSrc = media.url;
           this.targetBgMediaId = bgMediaId;
           const activeVid = this.bgVideoEls[this.activeBgVideoIdx];
+          if (activeVid.videoWidth > 1 && activeVid.videoHeight > 1) {
+            this._displayedBgVideoWidth = activeVid.videoWidth;
+            this._displayedBgVideoHeight = activeVid.videoHeight;
+          }
           activeVid.loop = shouldLoop;
           const wasHidden = (activeVid.style.display === "none");
           this._yieldKeepAwakeVideoNow();
@@ -3481,7 +3495,8 @@
           if (!retriedSingleDecoder && this.activeBgVideoIdx >= 0 && this.activeBgVideoIdx !== nextIdx) {
             retriedSingleDecoder = true;
             const outgoingVid = this.bgVideoEls[this.activeBgVideoIdx];
-            if (this._snapshotVideoToCanvas(outgoingVid, this.bgFreezeCanvasEl, "cover")) {
+            const freezeObjFit = (this._displayedBgFitMode === "fit") ? "contain" : "cover";
+            if (this._snapshotVideoToCanvas(outgoingVid, this.bgFreezeCanvasEl, freezeObjFit)) {
               this.bgFreezeCanvasEl.style.display = "block";
             }
             this._resetVideoElement(outgoingVid);
@@ -4110,6 +4125,8 @@
         this._rememberMediaRev(canvas.backgroundImage, canvas.backgroundMediaRev);
       }
       const nextBgId = (layoutMsg && !layoutMsg.disabled) ? (canvas.backgroundImage || "") : "";
+      const nextBgFitMode = (layoutMsg && !layoutMsg.disabled && canvas.backgroundFitMode === "fit") ? "fit" : "fill";
+      this._targetBgFitMode = nextBgFitMode;
       const clearBg = Boolean(this.state && this.state.clearBackground);
       const hasVisibleOutgoingBg =
         Boolean(this.displayedBgMediaId) &&
@@ -4168,6 +4185,11 @@
       const canvas = layoutMsg.canvas || {};
       if (canvas.backgroundImage && canvas.backgroundMediaRev) {
         this._rememberMediaRev(canvas.backgroundImage, canvas.backgroundMediaRev);
+      }
+      const nextBgFitMode = (!layoutMsg.disabled && canvas.backgroundFitMode === "fit") ? "fit" : "fill";
+      this._targetBgFitMode = nextBgFitMode;
+      if (!this._pinnedBgViewportRect) {
+        this._displayedBgFitMode = nextBgFitMode;
       }
       this.canvasWidth = canvas.width > 0 ? canvas.width : 1920;
       this.canvasHeight = canvas.height > 0 ? canvas.height : 1080;

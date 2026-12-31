@@ -6014,8 +6014,8 @@ private slots:
             QFile htmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/index.html");
             QVERIFY(htmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString htmlContent = QString::fromUtf8(htmlFile.readAll());
-            QVERIFY(htmlContent.contains("styles.css?v=11"));
-            QVERIFY(htmlContent.contains("receiver.js?v=11"));
+            QVERIFY(htmlContent.contains("styles.css?v=12"));
+            QVERIFY(htmlContent.contains("receiver.js?v=12"));
             QVERIFY(rxContent.contains("_syncTimerLoopState"));
             QVERIFY(rxContent.contains("clockFormattersByTz"));
             QVERIFY(rxContent.contains("_armVideoFirstFrame"));
@@ -8776,6 +8776,195 @@ private slots:
         QFile::remove(layoutPath);
         QFile::remove(videoAbs);
         Library::invalidateLayoutCache(QStringLiteral("CustomVideoBgPreview.fohl"));
+    }
+
+    void testDeckBackgroundVideoFitModeFillVsFitCentered() {
+        // 1. SlideDeck property defaults, normalization, signal emission, and copyFrom()
+        SlideDeck deck(QStringLiteral("Fit Mode Test Deck"));
+        QCOMPARE(deck.globalBackgroundFitMode(), QStringLiteral("fill"));
+
+        QSignalSpy fitSpy(&deck, &SlideDeck::globalBackgroundFitModeChanged);
+        deck.setGlobalBackgroundMedia(QStringLiteral("videos/MotionLoop.mp4"));
+        deck.setGlobalBackgroundFitMode(QStringLiteral("FIT"));
+        QCOMPARE(deck.globalBackgroundFitMode(), QStringLiteral("fit"));
+        QCOMPARE(fitSpy.count(), 1);
+
+        // Idempotent write should not re-emit
+        deck.setGlobalBackgroundFitMode(QStringLiteral("fit"));
+        QCOMPARE(fitSpy.count(), 1);
+
+        // Unknown values normalize safely to "fill"
+        deck.setGlobalBackgroundFitMode(QStringLiteral("unknown_mode"));
+        QCOMPARE(deck.globalBackgroundFitMode(), QStringLiteral("fill"));
+        QCOMPARE(fitSpy.count(), 2);
+
+        deck.setGlobalBackgroundFitMode(QStringLiteral("fit"));
+        SlideDeck copied(QStringLiteral("Copied Deck"));
+        copied.copyFrom(&deck);
+        QCOMPARE(copied.globalBackgroundMedia(), QStringLiteral("videos/MotionLoop.mp4"));
+        QCOMPARE(copied.globalBackgroundFitMode(), QStringLiteral("fit"));
+
+        // 2. ShowSerializer .fohd round-trip + legacy .fohd backward-compatibility default ("fill")
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString fohdPath = tempDir.filePath(QStringLiteral("FitModeSong.fohd"));
+        deck.setSourceFile(fohdPath);
+        deck.addComponent(QStringLiteral("Verse 1"), {QStringList{QStringLiteral("Line 1")}});
+        ShowSerializer::saveDeckToFile(&deck);
+
+        std::unique_ptr<SlideDeck> loaded(ShowSerializer::loadFohdFile(fohdPath));
+        QVERIFY(loaded != nullptr);
+        QCOMPARE(loaded->globalBackgroundMedia(), QStringLiteral("videos/MotionLoop.mp4"));
+        QCOMPARE(loaded->globalBackgroundFitMode(), QStringLiteral("fit"));
+
+        // Legacy .fohd missing "global_background_fit_mode" must default to "fill"
+        const QString legacyPath = tempDir.filePath(QStringLiteral("LegacySong.fohd"));
+        {
+            QFile f(legacyPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write(R"({"title":"Legacy","global_background_media":"videos/OldLoop.mp4","components":{},"arrangements":{}})");
+        }
+        std::unique_ptr<SlideDeck> legacyDeck(ShowSerializer::loadFohdFile(legacyPath));
+        QVERIFY(legacyDeck != nullptr);
+        QCOMPARE(legacyDeck->globalBackgroundMedia(), QStringLiteral("videos/OldLoop.mp4"));
+        QCOMPARE(legacyDeck->globalBackgroundFitMode(), QStringLiteral("fill"));
+
+        // 3. StageProtocol::buildLayoutPayload propagation for Web Views & Chromecast
+        SlideLayout bannerLayout;
+        bannerLayout.name = QStringLiteral("Banner1920x640");
+        bannerLayout.width = 1920;
+        bannerLayout.height = 640;
+        bannerLayout.allowDeckBackground = true;
+        bannerLayout.backgroundImage = QStringLiteral("videos/FixedLayoutBg.mp4");
+
+        const auto fitPayload = StageProtocol::buildLayoutPayload(
+            bannerLayout, QStringLiteral("Audience"), false,
+            QStringLiteral("videos/DeckLoop.mp4"), QStringLiteral("fit"));
+        QCOMPARE(fitPayload.backgroundFitMode, QStringLiteral("fit"));
+        const QJsonObject fitJson = QJsonDocument::fromJson(fitPayload.compactJsonUtf8).object();
+        QCOMPARE(fitJson.value(QStringLiteral("canvas")).toObject().value(QStringLiteral("backgroundFitMode")).toString(),
+                 QStringLiteral("fit"));
+
+        const auto fillPayload = StageProtocol::buildLayoutPayload(
+            bannerLayout, QStringLiteral("Audience"), false,
+            QStringLiteral("videos/DeckLoop.mp4"), QStringLiteral("fill"));
+        QCOMPARE(fillPayload.backgroundFitMode, QStringLiteral("fill"));
+        const QJsonObject fillJson = QJsonDocument::fromJson(fillPayload.compactJsonUtf8).object();
+        QCOMPARE(fillJson.value(QStringLiteral("canvas")).toObject().value(QStringLiteral("backgroundFitMode")).toString(),
+                 QStringLiteral("fill"));
+
+        // When no deck override is active (using layout's fixed backgroundImage), fit mode stays "fill"
+        const auto layoutFixedPayload = StageProtocol::buildLayoutPayload(
+            bannerLayout, QStringLiteral("Audience"), false,
+            QString(), QStringLiteral("fit"));
+        QCOMPARE(layoutFixedPayload.backgroundFitMode, QStringLiteral("fill"));
+
+        // When allowDeckBackground is false, deck fit mode must also stay "fill"
+        bannerLayout.allowDeckBackground = false;
+        const auto disallowedPayload = StageProtocol::buildLayoutPayload(
+            bannerLayout, QStringLiteral("Audience"), false,
+            QStringLiteral("videos/DeckLoop.mp4"), QStringLiteral("fit"));
+        QCOMPARE(disallowedPayload.backgroundFitMode, QStringLiteral("fill"));
+
+        // 4. DisplayEngine screen lock state + QML SlidePreview & LiveOutputWindow VideoOutput fillMode binding
+        const QString bannerLayoutPath = QDir(Library::layoutsDir()).filePath(QStringLiteral("Banner1920x640Test.fohl"));
+        bannerLayout.name = QStringLiteral("Banner1920x640Test");
+        bannerLayout.allowDeckBackground = true;
+        bannerLayout.backgroundImage.clear();
+        ShowSerializer::saveLayoutToFile(bannerLayout, bannerLayoutPath);
+        Library::invalidateLayoutCache(QStringLiteral("Banner1920x640Test.fohl"));
+
+        const QString loopRel = QStringLiteral("videos/FitFillUnitTestLoop.mp4");
+        const QString loopAbs = QDir(Library::mediaDir()).filePath(loopRel);
+        QDir().mkpath(QFileInfo(loopAbs).absolutePath());
+        {
+            QFile vf(loopAbs);
+            QVERIFY(vf.open(QIODevice::WriteOnly));
+            vf.write("stub");
+        }
+
+        QQmlEngine qmlEngine;
+        qmlEngine.addImageProvider(QStringLiteral("media"), new MediaImageProvider());
+        AppContext appCtx(&qmlEngine);
+        qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
+        qmlRegisterType(QUrl(QStringLiteral("qrc:/fohmedia/qml/SlidePreview.qml")), "fohmedia", 0, 5, "SlidePreview");
+        qmlRegisterType(QUrl(QStringLiteral("qrc:/fohmedia/qml/TextDropShadow.qml")), "fohmedia", 0, 5, "TextDropShadow");
+
+        DisplayEngine* engine = appCtx.displayEngine();
+        QVERIFY(engine != nullptr);
+        engine->setGlobalBackgroundMedia(loopRel);
+        engine->setGlobalBackgroundFitMode(QStringLiteral("fit"));
+        QCOMPARE(engine->globalBackgroundFitMode(), QStringLiteral("fit"));
+        QCOMPARE(engine->screenEffectivePreviewState(QStringLiteral("Audience")).value(QStringLiteral("globalBackgroundFitMode")).toString(),
+                 QStringLiteral("fit"));
+
+        // Freeze Audience screen while in "fit" mode, then flip live engine to "fill"
+        engine->setScreenLocked(QStringLiteral("Audience"), true);
+        engine->setGlobalBackgroundFitMode(QStringLiteral("fill"));
+        QCOMPARE(engine->screenEffectivePreviewState(QStringLiteral("Audience")).value(QStringLiteral("globalBackgroundFitMode")).toString(),
+                 QStringLiteral("fit"));
+        engine->setScreenLocked(QStringLiteral("Audience"), false);
+        QCOMPARE(engine->screenEffectivePreviewState(QStringLiteral("Audience")).value(QStringLiteral("globalBackgroundFitMode")).toString(),
+                 QStringLiteral("fill"));
+
+        // Verify SlidePreview fitDeckBackgroundMedia & LiveOutputWindow VideoOutput fillMode
+        {
+            QQmlComponent prevComp(&qmlEngine, QUrl(QStringLiteral("qrc:/fohmedia/qml/SlidePreview.qml")));
+            QVERIFY2(prevComp.status() == QQmlComponent::Ready, qPrintable(prevComp.errorString()));
+            std::unique_ptr<QObject> prevObj(prevComp.create(qmlEngine.rootContext()));
+            QVERIFY(prevObj != nullptr);
+            prevObj->setProperty("layoutName", QStringLiteral("Banner1920x640Test"));
+            prevObj->setProperty("globalBackgroundMedia", loopRel);
+            prevObj->setProperty("globalBackgroundFitMode", QStringLiteral("fill"));
+            QCOMPARE(prevObj->property("fitDeckBackgroundMedia").toBool(), false);
+            prevObj->setProperty("globalBackgroundFitMode", QStringLiteral("fit"));
+            QCOMPARE(prevObj->property("fitDeckBackgroundMedia").toBool(), true);
+        }
+
+        {
+            QQmlComponent liveComp(&qmlEngine, QUrl(QStringLiteral("qrc:/fohmedia/qml/LiveOutputWindow.qml")));
+            QVERIFY2(liveComp.status() == QQmlComponent::Ready, qPrintable(liveComp.errorString()));
+            std::unique_ptr<QObject> liveObj(liveComp.create(qmlEngine.rootContext()));
+            QVERIFY(liveObj != nullptr);
+            liveObj->setProperty("layoutName", QStringLiteral("Banner1920x640Test"));
+            liveObj->setProperty("globalBackgroundMedia", loopRel);
+            liveObj->setProperty("globalBackgroundFitMode", QStringLiteral("fill"));
+            QCoreApplication::processEvents();
+
+            QCOMPARE(liveObj->property("effectiveBackgroundFitMode").toString(), QStringLiteral("fill"));
+            auto videoOutputs = liveObj->findChildren<QObject*>(QStringLiteral("backgroundVideoOutput"));
+            QVERIFY(!videoOutputs.isEmpty());
+            const int fillEnumVal = videoOutputs.first()->property("fillMode").toInt();
+
+            liveObj->setProperty("globalBackgroundFitMode", QStringLiteral("fit"));
+            QTRY_COMPARE(liveObj->property("effectiveBackgroundFitMode").toString(), QStringLiteral("fit"));
+            QTRY_VERIFY(videoOutputs.first()->property("fillMode").toInt() != fillEnumVal);
+        }
+
+        // 5. Verify UI slider switches & receiver Fit/Fill math exist in QML and JS sources
+        {
+            QFile lyricsQml(QString(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/qml/LyricsEditorView.qml"));
+            QVERIFY(lyricsQml.open(QIODevice::ReadOnly));
+            const QByteArray lyricsBytes = lyricsQml.readAll();
+            QVERIFY(lyricsBytes.contains("bgFitFillSwitch"));
+            QVERIFY(lyricsBytes.contains("globalBackgroundFitMode"));
+
+            QFile servicesQml(QString(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/qml/ServicesView.qml"));
+            QVERIFY(servicesQml.open(QIODevice::ReadOnly));
+            const QByteArray servicesBytes = servicesQml.readAll();
+            QVERIFY(servicesBytes.contains("svcBgFitFillSwitch"));
+            QVERIFY(servicesBytes.contains("globalBackgroundFitMode"));
+
+            QFile rxJs(QString(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/chromecast-receiver/receiver.js"));
+            QVERIFY(rxJs.open(QIODevice::ReadOnly));
+            const QByteArray rxBytes = rxJs.readAll();
+            QVERIFY(rxBytes.contains("_displayedBgFitMode"));
+            QVERIFY(rxBytes.contains("backgroundFitMode"));
+        }
+
+        QFile::remove(bannerLayoutPath);
+        QFile::remove(loopAbs);
+        Library::invalidateLayoutCache(QStringLiteral("Banner1920x640Test.fohl"));
     }
 };
 

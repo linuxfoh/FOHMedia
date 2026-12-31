@@ -125,7 +125,8 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
                               const QString& layoutName,
                               bool disabled,
                               QList<FontSpec>& outFonts,
-                              const QString& backgroundOverride) {
+                              const QString& backgroundOverride,
+                              const QString& backgroundFitMode) {
     outFonts.clear();
     auto trackFont = [&](const QString& family, bool bold, bool italic) {
         const QString trimmed = family.trimmed();
@@ -136,10 +137,16 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
         }
     };
 
+    const bool useDeckBg = !disabled && layout.allowDeckBackground && !backgroundOverride.isEmpty();
     const QString rawEffectiveBg = disabled
         ? QString()
-        : (!backgroundOverride.isEmpty() ? backgroundOverride : layout.backgroundImage);
+        : (useDeckBg ? backgroundOverride : layout.backgroundImage);
     const QString effectiveBg = normalizeRemoteMediaId(rawEffectiveBg);
+    const QString effectiveBgFit =
+        (useDeckBg &&
+         backgroundFitMode.trimmed().compare(QLatin1String("fit"), Qt::CaseInsensitive) == 0)
+            ? QStringLiteral("fit")
+            : QStringLiteral("fill");
 
     QJsonObject msg;
     msg[QStringLiteral("type")] = QStringLiteral("layout");
@@ -153,6 +160,7 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
         ? QStringLiteral("rgba(0, 0, 0, 1)")
         : toCssColor(layout.backgroundColor);
     canvas[QStringLiteral("backgroundImage")] = effectiveBg;
+    canvas[QStringLiteral("backgroundFitMode")] = effectiveBgFit;
     canvas[QStringLiteral("backgroundMediaRev")] = effectiveBg.isEmpty()
         ? QString()
         : computeMediaRevisionToken(effectiveBg);
@@ -304,14 +312,21 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
 LayoutPayload buildLayoutPayload(const SlideLayout& layout,
                                  const QString& layoutName,
                                  bool disabled,
-                                 const QString& backgroundOverride) {
+                                 const QString& backgroundOverride,
+                                 const QString& backgroundFitMode) {
     LayoutPayload payload;
     payload.layoutName = layoutName;
     payload.hasSlideImageWidget = !disabled && layout.hasSlideImage;
+    const bool useDeckBg = !disabled && layout.allowDeckBackground && !backgroundOverride.isEmpty();
     payload.backgroundImage = disabled
         ? QString()
-        : normalizeRemoteMediaId(!backgroundOverride.isEmpty() ? backgroundOverride : layout.backgroundImage);
-    const QJsonObject obj = buildLayoutObject(layout, layoutName, disabled, payload.requiredFonts, backgroundOverride);
+        : normalizeRemoteMediaId(useDeckBg ? backgroundOverride : layout.backgroundImage);
+    payload.backgroundFitMode =
+        (useDeckBg &&
+         backgroundFitMode.trimmed().compare(QLatin1String("fit"), Qt::CaseInsensitive) == 0)
+            ? QStringLiteral("fit")
+            : QStringLiteral("fill");
+    const QJsonObject obj = buildLayoutObject(layout, layoutName, disabled, payload.requiredFonts, backgroundOverride, backgroundFitMode);
     payload.compactJsonUtf8 = serializeCompactJson(obj);
     return payload;
 }

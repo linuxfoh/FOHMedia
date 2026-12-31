@@ -61,6 +61,7 @@ class DisplayEngine : public QObject {
     Q_PROPERTY(QString transitionType READ transitionType WRITE setTransitionType NOTIFY transitionTypeChanged)
     Q_PROPERTY(int transitionDurationMs READ transitionDurationMs WRITE setTransitionDurationMs NOTIFY transitionDurationMsChanged)
     Q_PROPERTY(QString globalBackgroundMedia READ globalBackgroundMedia WRITE setGlobalBackgroundMedia NOTIFY globalBackgroundMediaChanged)
+    Q_PROPERTY(QString globalBackgroundFitMode READ globalBackgroundFitMode WRITE setGlobalBackgroundFitMode NOTIFY globalBackgroundFitModeChanged)
     Q_PROPERTY(int screenControlsRevision READ screenControlsRevision NOTIFY screenControlsRevisionChanged)
 
 public:
@@ -78,6 +79,7 @@ public:
         QString frozenForegroundMedia;
         qint64 frozenForegroundMediaStartEpochMs = 0;
         QString frozenGlobalBackgroundMedia;
+        QString frozenGlobalBackgroundFitMode = QStringLiteral("fill");
         int frozenSlideIndex = -1;
         bool frozenClearForeground = false;
         bool frozenClearBackground = false;
@@ -130,6 +132,9 @@ public:
 
     QString globalBackgroundMedia() const { return m_globalBackgroundMedia; }
     void setGlobalBackgroundMedia(const QString& media, bool updateContext = true);
+
+    QString globalBackgroundFitMode() const { return m_globalBackgroundFitMode; }
+    void setGlobalBackgroundFitMode(const QString& mode, bool updateContext = true);
 
     int screenControlsRevision() const { return m_screenControlsRevision; }
     Q_INVOKABLE bool isScreenForegroundCleared(const QString& screenName) const;
@@ -215,6 +220,7 @@ signals:
     void transitionTypeChanged();
     void transitionDurationMsChanged();
     void globalBackgroundMediaChanged();
+    void globalBackgroundFitModeChanged();
     void audienceDelayMsChanged();
     void hidePointerChanged();
     void screenControlsRevisionChanged();
@@ -268,7 +274,8 @@ private:
     void refreshChromecastPrefetch();
     const StageProtocol::LayoutPayload& getCachedLayoutPayload(const QString& layoutName,
                                                                const QString& screenName,
-                                                               const QString& deckBgMedia) const;
+                                                               const QString& deckBgMedia,
+                                                               const QString& deckBgFitMode = QStringLiteral("fill")) const;
     QJsonObject buildChromecastStateJson() const;
     QString resolveLayoutForChromecastScreen(const QString& screenName, const SlideData& currentSlide) const;
     SlideLayout loadSlideLayout(const QString& layoutName) const;
@@ -295,6 +302,7 @@ private:
     QString m_transitionType = "Cut";
     int m_transitionDurationMs = 0;
     QString m_globalBackgroundMedia;
+    QString m_globalBackgroundFitMode = QStringLiteral("fill");
     int m_audienceDelayMs = 273;
     bool m_hidePointer = true;
     uint64_t m_runGeneration = 0;

@@ -67,6 +67,7 @@ Rectangle {
     property string nextSlideText: ""
     property bool isStage: false
     property string globalBackgroundMedia: ""
+    property string globalBackgroundFitMode: "fill"
     property string foregroundMedia: ""
     property string transitionType: "Cut"
     property int transitionDurationMs: 0
@@ -536,9 +537,11 @@ Rectangle {
     }
 
     readonly property bool allowDeckBackground: !(root.layoutProps && root.layoutProps.allowDeckBackground === false)
+    readonly property bool usingDeckBackgroundVideo: !root.isBlankOutput && !root.isTransparentLayout && !root.isStage && root.allowDeckBackground && root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia)
+    readonly property string effectiveBackgroundFitMode: (root.usingDeckBackgroundVideo && root.globalBackgroundFitMode === "fit") ? "fit" : "fill"
     readonly property string effectiveBackgroundVideo: {
         if (root.isBlankOutput || root.isTransparentLayout) return ""
-        if (!root.isStage && root.allowDeckBackground && root.globalBackgroundMedia !== "" && isVideo(root.globalBackgroundMedia)) {
+        if (root.usingDeckBackgroundVideo) {
             return root.globalBackgroundMedia
         }
         if (root.layoutProps && root.layoutProps.backgroundUrl && isVideo(root.layoutProps.backgroundUrl)) {
@@ -585,6 +588,7 @@ Rectangle {
                     property url videoUrl: ""
                     property int canvasW: 1920
                     property int canvasH: 1080
+                    property string fitMode: "fill"
                     property bool isActiveSlot: false
                     property bool frameReady: false
                     signal firstFrameDecoded()
@@ -666,8 +670,9 @@ Rectangle {
 
                         VideoOutput {
                             id: backgroundVideo
+                            objectName: "backgroundVideoOutput"
                             anchors.fill: parent
-                            fillMode: VideoOutput.PreserveAspectCrop
+                            fillMode: slotRoot.fitMode === "fit" ? VideoOutput.PreserveAspectFit : VideoOutput.PreserveAspectCrop
                             endOfStreamPolicy: VideoOutput.KeepLastFrame
                         }
                     }
@@ -706,6 +711,7 @@ Rectangle {
                     let nextStr = nextUrl.toString();
                     let w = currentLayoutW();
                     let h = currentLayoutH();
+                    let fm = root.effectiveBackgroundFitMode;
 
                     if (nextStr === "") {
                         bgSwapFallbackTimer.stop();
@@ -720,12 +726,13 @@ Rectangle {
                     }
 
                     if (bgVideoHost.activeUrlStr === "") {
-                        // Cold start: load directly onto active slot with current layout canvas dimensions
+                        // Cold start: load directly onto active slot with current layout canvas dimensions & fit mode
                         bgSwapFallbackTimer.stop();
                         bgVideoHost.swapPending = false;
                         let act = bgVideoHost.activeSlot;
                         act.canvasW = w;
                         act.canvasH = h;
+                        act.fitMode = fm;
                         act.frameReady = false;
                         act.videoUrl = nextUrl;
                         bgVideoHost.activeUrlStr = nextStr;
@@ -745,20 +752,23 @@ Rectangle {
                         bgVideoHost.targetUrlStr = nextStr;
                         bgVideoHost.activeSlot.canvasW = w;
                         bgVideoHost.activeSlot.canvasH = h;
+                        bgVideoHost.activeSlot.fitMode = fm;
                         return;
                     }
 
                     if (bgVideoHost.swapPending && nextStr === bgVideoHost.targetUrlStr) {
                         bgVideoHost.standbySlot.canvasW = w;
                         bgVideoHost.standbySlot.canvasH = h;
+                        bgVideoHost.standbySlot.fitMode = fm;
                         return;
                     }
 
-                    // Cross-video switch: keep activeSlot playing at its latched (canvasW, canvasH)
-                    // while standbySlot decodes Frame 0 of the incoming video at the incoming (w, h)!
+                    // Cross-video switch: keep activeSlot playing at its latched (canvasW, canvasH, fitMode)
+                    // while standbySlot decodes Frame 0 of the incoming video at the incoming (w, h, fm)!
                     let stby = bgVideoHost.standbySlot;
                     stby.canvasW = w;
                     stby.canvasH = h;
+                    stby.fitMode = fm;
                     stby.frameReady = false;
                     bgVideoHost.targetUrlStr = nextStr;
                     bgVideoHost.swapPending = true;
@@ -775,9 +785,11 @@ Rectangle {
                     if (!bgVideoHost.swapPending && nextUrl !== "" && nextUrl === bgVideoHost.activeUrlStr) {
                         bgVideoHost.activeSlot.canvasW = currentLayoutW();
                         bgVideoHost.activeSlot.canvasH = currentLayoutH();
+                        bgVideoHost.activeSlot.fitMode = root.effectiveBackgroundFitMode;
                     } else if (bgVideoHost.swapPending) {
                         bgVideoHost.standbySlot.canvasW = currentLayoutW();
                         bgVideoHost.standbySlot.canvasH = currentLayoutH();
+                        bgVideoHost.standbySlot.fitMode = root.effectiveBackgroundFitMode;
                     }
                 }
 
@@ -798,6 +810,7 @@ Rectangle {
                 Connections {
                     target: root
                     function onEffectiveBackgroundVideoChanged() { bgVideoHost.scheduleSyncTargetVideo() }
+                    function onEffectiveBackgroundFitModeChanged() { bgVideoHost.scheduleSyncTargetVideo() }
                     function onLayoutPropsChanged() { bgVideoHost.scheduleSyncTargetVideo() }
                 }
 
@@ -841,6 +854,7 @@ Rectangle {
         slideText: ""
         nextSlideText: ""
         globalBackgroundMedia: (root.isStage || !root.allowDeckBackground) ? "" : root.globalBackgroundMedia
+        globalBackgroundFitMode: root.globalBackgroundFitMode
         showBackground: !root.isTransparentLayout && !root.hasGlobalVideo
 
         renderBackground: !root.isTransparentLayout && !root.hasGlobalVideo

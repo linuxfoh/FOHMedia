@@ -31,6 +31,7 @@ struct LayoutPayload {
     QList<FontSpec> requiredFonts;
     bool hasSlideImageWidget = false;
     QString backgroundImage;
+    QString backgroundFitMode = QStringLiteral("fill");
 
     bool isValid() const { return !compactJsonUtf8.isEmpty(); }
 };
@@ -102,13 +103,15 @@ QJsonObject buildLayoutObject(const SlideLayout& layout,
                               const QString& layoutName,
                               bool disabled,
                               QList<FontSpec>& outFonts,
-                              const QString& backgroundOverride = QString());
+                              const QString& backgroundOverride = QString(),
+                              const QString& backgroundFitMode = QStringLiteral("fill"));
 
 /// Build a pre-serialized LayoutPayload once for fan-out across Chromecasts + Web viewers.
 LayoutPayload buildLayoutPayload(const SlideLayout& layout,
                                  const QString& layoutName,
                                  bool disabled = false,
-                                 const QString& backgroundOverride = QString());
+                                 const QString& backgroundOverride = QString(),
+                                 const QString& backgroundFitMode = QStringLiteral("fill"));
 
 /// Pre-serialize all `font_chunk` UTF-8 JSON payloads for a resolved font once.
 QList<QByteArray> buildFontChunkPayloads(const ResolvedFont& resolved);

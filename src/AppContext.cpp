@@ -173,14 +173,24 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
             QObject::disconnect(m_activeDeckBgConn);
             m_activeDeckBgConn = QMetaObject::Connection();
         }
+        if (m_activeDeckBgFitConn) {
+            QObject::disconnect(m_activeDeckBgFitConn);
+            m_activeDeckBgFitConn = QMetaObject::Connection();
+        }
         if (deck) {
             m_activeDeckBgConn = QObject::connect(deck, &SlideDeck::globalBackgroundMediaChanged, m_displayEngine, [this]() {
                 if (m_showModel->activeDeck()) {
                     m_displayEngine->setGlobalBackgroundMedia(m_showModel->activeDeck()->globalBackgroundMedia());
                 }
             });
+            m_activeDeckBgFitConn = QObject::connect(deck, &SlideDeck::globalBackgroundFitModeChanged, m_displayEngine, [this]() {
+                if (m_showModel->activeDeck()) {
+                    m_displayEngine->setGlobalBackgroundFitMode(m_showModel->activeDeck()->globalBackgroundFitMode());
+                }
+            });
         }
         const bool sameDeck = (m_slideDeckModel->deck() == deck);
+        m_displayEngine->setGlobalBackgroundFitMode(deck ? deck->globalBackgroundFitMode() : QStringLiteral("fill"), false);
         m_displayEngine->setGlobalBackgroundMedia(deck ? deck->globalBackgroundMedia() : QString(), false);
         m_slideDeckModel->setDisplayLayouts(m_showModel->activeDeckDisplayLayouts(), false);
         m_slideDeckModel->setSlideCardLayout(m_showModel->activeSlideCardLayout(), false);
@@ -199,8 +209,10 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
 
     QObject::connect(m_slideDeckModel, &SlideDeckViewModel::slidesRebuilt, [this]() {
         if (m_showModel->activeDeck()) {
+            m_displayEngine->setGlobalBackgroundFitMode(m_showModel->activeDeck()->globalBackgroundFitMode(), false);
             m_displayEngine->setGlobalBackgroundMedia(m_showModel->activeDeck()->globalBackgroundMedia(), false);
         } else {
+            m_displayEngine->setGlobalBackgroundFitMode(QStringLiteral("fill"), false);
             m_displayEngine->setGlobalBackgroundMedia("", false);
         }
         if (m_slideDeckModel->isDeckSwitching()) {
@@ -243,6 +255,7 @@ AppContext::AppContext(QQmlEngine* engine, QObject* parent) : QObject(parent) {
     // Push initial slides
     m_displayEngine->setSlidesContent(m_slideDeckModel->toSlideDataList());
     if (m_showModel->activeDeck()) {
+        m_displayEngine->setGlobalBackgroundFitMode(m_showModel->activeDeck()->globalBackgroundFitMode(), false);
         m_displayEngine->setGlobalBackgroundMedia(m_showModel->activeDeck()->globalBackgroundMedia());
     }
 

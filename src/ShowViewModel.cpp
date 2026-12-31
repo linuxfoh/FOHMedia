@@ -61,6 +61,7 @@ void ShowViewModel::connectShow(Show* show) {
     for (int i = 0; i < show->deckCount(); ++i) {
         if (auto* deck = show->deckAt(i)) {
             connect(deck, &SlideDeck::activeArrangementChanged, this, &ShowViewModel::autoSaveShow);
+            connect(deck, &SlideDeck::globalBackgroundFitModeChanged, this, &ShowViewModel::autoSaveShow);
             connect(deck, &SlideDeck::globalBackgroundMediaChanged, this, [this, show, deck](const QString&) {
                 int deckIdx = static_cast<int>(show->decks().indexOf(deck));
                 if (deckIdx >= 0) {
@@ -528,6 +529,7 @@ void ShowViewModel::onDeckAdded(int index) {
     
     if (auto* deck = senderShow->deckAt(index)) {
         connect(deck, &SlideDeck::activeArrangementChanged, this, &ShowViewModel::autoSaveShow);
+        connect(deck, &SlideDeck::globalBackgroundFitModeChanged, this, &ShowViewModel::autoSaveShow);
         connect(deck, &SlideDeck::globalBackgroundMediaChanged, this, [this, senderShow, deck](const QString&) {
             int deckIdx = static_cast<int>(senderShow->decks().indexOf(deck));
             if (deckIdx >= 0) {
@@ -638,6 +640,11 @@ void ShowViewModel::onDeckReplaced(int index) {
     
     if (auto* deck = senderShow->deckAt(index)) {
         connect(deck, &SlideDeck::activeArrangementChanged, this, &ShowViewModel::autoSaveShow);
+        connect(deck, &SlideDeck::globalBackgroundFitModeChanged, this, [this]() {
+            if (!m_isReloadingDeck) {
+                autoSaveShow();
+            }
+        });
         connect(deck, &SlideDeck::globalBackgroundMediaChanged, this, [this, senderShow, deck](const QString&) {
             int deckIdx = static_cast<int>(senderShow->decks().indexOf(deck));
             if (deckIdx >= 0) {
