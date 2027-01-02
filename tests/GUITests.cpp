@@ -874,13 +874,14 @@ private slots:
         QCOMPARE(engine.currentSlideText(), QString("Deck 1 Verse"));
         QCOMPARE(observedTextsOnRetreat, QStringList{QStringLiteral("Deck 1 Verse")});
 
-        // Verify LiveOutputWindow.qml uses dual per-slot geometry-latched BgVideoSlots, KeepLastFrame, and opaque root color
+        // Verify LiveOutputWindow.qml uses dual per-slot geometry-latched BgSlots, KeepLastFrame, and opaque root color
         QFile qmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/LiveOutputWindow.qml");
         QVERIFY(qmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
         QString qmlContent = QString::fromUtf8(qmlFile.readAll());
         QVERIFY(qmlContent.contains("endOfStreamPolicy: VideoOutput.KeepLastFrame"));
         QVERIFY(qmlContent.contains("if (root.isTransparentLayout) return \"transparent\""));
-        QVERIFY(qmlContent.contains("component BgVideoSlot : Item"));
+        QVERIFY(qmlContent.contains("component BgSlot : Item"));
+        QVERIFY(qmlContent.contains("id: backgroundLayer"));
         QVERIFY(qmlContent.contains("id: bgSlotA"));
         QVERIFY(qmlContent.contains("id: bgSlotB"));
     }
@@ -4552,7 +4553,8 @@ private slots:
             const QString liveSrc = QString::fromUtf8(liveFile.readAll());
             QVERIFY(liveSrc.contains(QStringLiteral("id: bgOpacityAnim")));
             QVERIFY(liveSrc.contains(QStringLiteral("backgroundPlayer.pause()")));
-            QVERIFY(liveSrc.contains(QStringLiteral("active: root.hasGlobalVideo")));
+            QVERIFY(liveSrc.contains(QStringLiteral("active: slotRoot.isVideo && slotRoot.mediaPath !== \"\"")));
+            QVERIFY(rootItem->findChildren<QObject*>(QStringLiteral("backgroundVideoOutput")).isEmpty());
         }
 
         // ── 2. F4 & F9: Locked display custom-element isolation across timer pushes + batched setAllScreensClear ──
@@ -5530,7 +5532,7 @@ private slots:
             QCOMPARE(cardRoleSpy.count(), 1);
             QCOMPARE(cardRoleSpy.at(0).at(2).value<QList<int>>(), QList<int>({SlideDeckViewModel::CardLayoutRole}));
 
-            // 6c. LiveOutputWindow.qml culls all 4 SlidePreview layers (0 GPU overdraw) when blank/no-show or Disabled
+            // 6c. LiveOutputWindow.qml culls all 3 stage layers (Background, Foreground, Timers -> 0 GPU overdraw) when blank/no-show or Disabled
             qmlRegisterSingletonInstance("fohmedia", 0, 5, "AppContext", &appCtx);
             qmlRegisterType(QUrl::fromLocalFile(QString(QT_TESTCASE_SOURCEDIR) + "/qml/SlidePreview.qml"),
                             "fohmedia", 0, 5, "SlidePreview");
@@ -5544,35 +5546,39 @@ private slots:
             liveRoot->setWidth(1920);
             liveRoot->setHeight(1080);
 
-            QQuickItem* stationaryBg = liveRoot->findChild<QQuickItem*>(QStringLiteral("stationarySlide"));
+            QQuickItem* bgLayer = liveRoot->findChild<QQuickItem*>(QStringLiteral("backgroundLayer"));
+            QQuickItem* bgSlotA = liveRoot->findChild<QQuickItem*>(QStringLiteral("bgSlotA"));
+            QQuickItem* bgSlotB = liveRoot->findChild<QQuickItem*>(QStringLiteral("bgSlotB"));
             QQuickItem* stationaryTmr = liveRoot->findChild<QQuickItem*>(QStringLiteral("stationaryTimers"));
             QQuickItem* layerA = liveRoot->findChild<QQuickItem*>(QStringLiteral("slideLayerA"));
             QQuickItem* layerB = liveRoot->findChild<QQuickItem*>(QStringLiteral("slideLayerB"));
-            QVERIFY(stationaryBg && stationaryTmr && layerA && layerB);
+            QVERIFY(bgLayer && bgSlotA && bgSlotB && stationaryTmr && layerA && layerB);
 
-            // Initial no-show state (layoutName == ""): root is solid #000000 and all 4 SlidePreview subtrees are culled!
+            // Initial no-show state (layoutName == ""): root is solid #000000 and all 3 stage layers are culled!
             QMetaObject::invokeMethod(liveRoot.get(), "checkTransition", Qt::DirectConnection);
             QCOMPARE(liveRoot->property("color").value<QColor>(), QColor(QStringLiteral("#000000")));
-            QVERIFY(!stationaryBg->isVisible());
+            QVERIFY(!bgLayer->isVisible());
             QVERIFY(!stationaryTmr->isVisible());
             QVERIFY(!layerA->isVisible());
             QVERIFY(!layerB->isVisible());
 
-            // Transition to active layout ("Default", 0 timers) -> stationaryBg + layerA active, stationaryTimers still culled!
+            // Transition to active layout ("Default", 0 timers) -> bgLayer (bgSlotA only!) + layerA active, bgSlotB & stationaryTimers culled!
             liveRoot->setProperty("layoutName", QStringLiteral("Default"));
             liveRoot->setProperty("slideText", QStringLiteral("Hello GPU"));
             liveRoot->setProperty("currentSlideIndex", 0);
             QMetaObject::invokeMethod(liveRoot.get(), "checkTransition", Qt::DirectConnection);
-            QVERIFY(stationaryBg->isVisible());
+            QVERIFY(bgLayer->isVisible());
+            QVERIFY(bgSlotA->isVisible());
+            QVERIFY(!bgSlotB->isVisible());
             QVERIFY(layerA->isVisible());
             QVERIFY(!layerB->isVisible());
             QVERIFY(!stationaryTmr->isVisible());
 
-            // Unload show (layoutName -> "") -> immediately culls all 4 layers again and resets inactive layout bindings
+            // Unload show (layoutName -> "") -> immediately culls all 3 layers again and resets inactive layout bindings
             liveRoot->setProperty("layoutName", QString());
             liveRoot->setProperty("slideText", QString());
             QMetaObject::invokeMethod(liveRoot.get(), "checkTransition", Qt::DirectConnection);
-            QVERIFY(!stationaryBg->isVisible());
+            QVERIFY(!bgLayer->isVisible());
             QVERIFY(!stationaryTmr->isVisible());
             QVERIFY(!layerA->isVisible());
             QVERIFY(!layerB->isVisible());
@@ -6009,13 +6015,19 @@ private slots:
             QVERIFY(cssFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString cssContent = QString::fromUtf8(cssFile.readAll());
             QVERIFY(cssContent.contains(".stage-underlay-lock"));
+            QVERIFY(cssContent.contains(".stage-bg-layer"));
+            QVERIFY(cssContent.contains(".stage-bg-slot"));
             QVERIFY(cssContent.contains(".stage-widgets-layer"));
+            QVERIFY(cssContent.contains(".stage-timers-layer"));
 
             QFile htmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/index.html");
             QVERIFY(htmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString htmlContent = QString::fromUtf8(htmlFile.readAll());
-            QVERIFY(htmlContent.contains("styles.css?v=12"));
-            QVERIFY(htmlContent.contains("receiver.js?v=12"));
+            QVERIFY(htmlContent.contains("styles.css?v=13"));
+            QVERIFY(htmlContent.contains("receiver.js?v=13"));
+            QVERIFY(rxContent.contains("stage-bg-layer"));
+            QVERIFY(rxContent.contains("stage-bg-slot"));
+            QVERIFY(rxContent.contains("stage-timers-layer"));
             QVERIFY(rxContent.contains("_syncTimerLoopState"));
             QVERIFY(rxContent.contains("clockFormattersByTz"));
             QVERIFY(rxContent.contains("_armVideoFirstFrame"));
@@ -8933,12 +8945,38 @@ private slots:
 
             QCOMPARE(liveObj->property("effectiveBackgroundFitMode").toString(), QStringLiteral("fill"));
             auto videoOutputs = liveObj->findChildren<QObject*>(QStringLiteral("backgroundVideoOutput"));
-            QVERIFY(!videoOutputs.isEmpty());
+            QCOMPARE(videoOutputs.size(), 1); // Strictly 1 active BgSlot MediaPlayer/VideoOutput at rest
             const int fillEnumVal = videoOutputs.first()->property("fillMode").toInt();
 
             liveObj->setProperty("globalBackgroundFitMode", QStringLiteral("fit"));
             QTRY_COMPARE(liveObj->property("effectiveBackgroundFitMode").toString(), QStringLiteral("fit"));
             QTRY_VERIFY(videoOutputs.first()->property("fillMode").toInt() != fillEnumVal);
+
+            // Switch to static image background -> single winning background, 0 MediaPlayer/VideoOutput instances at rest
+            const QString imgRel = QStringLiteral("images/FitFillUnitTestBg.png");
+            const QString imgAbs = QDir(Library::mediaDir()).filePath(imgRel);
+            QDir().mkpath(QFileInfo(imgAbs).absolutePath());
+            {
+                QImage testImg(64, 36, QImage::Format_RGBA8888);
+                testImg.fill(QColor(30, 60, 120));
+                QVERIFY(testImg.save(imgAbs));
+            }
+            liveObj->setProperty("globalBackgroundMedia", imgRel);
+            QTRY_COMPARE(liveObj->property("effectiveBackgroundMedia").toString(), imgRel);
+            QCOMPARE(liveObj->property("effectiveBackgroundIsVideo").toBool(), false);
+            QTRY_VERIFY(liveObj->findChildren<QObject*>(QStringLiteral("backgroundVideoOutput")).isEmpty());
+
+            QQuickItem* slotA = liveObj->findChild<QQuickItem*>(QStringLiteral("bgSlotA"));
+            QQuickItem* slotB = liveObj->findChild<QQuickItem*>(QStringLiteral("bgSlotB"));
+            QVERIFY(slotA && slotB);
+            QTRY_VERIFY(slotA->isVisible() != slotB->isVisible()); // Strictly 1 BgSlot active at rest
+
+            // Stage display ignores deck background override
+            liveObj->setProperty("isStage", true);
+            QCOMPARE(liveObj->property("effectiveBackgroundMedia").toString(), QString());
+            liveObj->setProperty("isStage", false);
+            QCOMPARE(liveObj->property("effectiveBackgroundMedia").toString(), imgRel);
+            QFile::remove(imgAbs);
         }
 
         // 5. Verify UI slider switches & receiver Fit/Fill math exist in QML and JS sources

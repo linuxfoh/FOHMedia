@@ -54,7 +54,10 @@ html, body {
   backface-visibility: hidden;
 }
 
-.stage-widgets-layer {
+.stage-bg-layer,
+.stage-bg-slot,
+.stage-widgets-layer,
+.stage-timers-layer {
   position: absolute;
   left: 0;
   top: 0;

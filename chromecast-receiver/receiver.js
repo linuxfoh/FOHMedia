@@ -1010,6 +1010,10 @@
       this.mediaRevs = new Map();
       this.prefetchedImages = new Map();
       this.prefetchedVideoUrls = new Set();
+      this.bgLayerEl = null;
+      this.bgSlots = [];
+      this.activeBgSlotIdx = -1;
+      this.standbyBgSlotIdx = -1;
       this.bgImageEl = null;
       this.bgVideoEl = null;
       this.bgVideoEls = [];
@@ -1024,6 +1028,7 @@
       this.targetBgMediaId = "";
       this._bgMediaGen = 0;
       this.widgetsLayerEl = null;
+      this.timersLayerEl = null;
       this.underlayLockEls = [];
       this.activeBgMediaId = "";
       this._bgImgGen = 0;
@@ -1317,12 +1322,14 @@
       this._syncPinnedBgElementStyles();
     }
 
-    _syncPinnedBgElementStyles() {
+    _syncBgSlotElementStyles(slot) {
+      if (!slot) return;
       const dpr = (window.devicePixelRatio && window.devicePixelRatio > 0) ? window.devicePixelRatio : 1;
       const vw = window.innerWidth || 1920;
       const vh = window.innerHeight || 1080;
-      const pin = this._pinnedBgViewportRect;
       const cur = this._appliedCanvasRect || { left: 0, top: 0, width: vw, height: vh };
+      const isOutgoingActive = (slot.idx === this.activeBgSlotIdx);
+      const pin = slot.pinnedRect || (isOutgoingActive ? this._pinnedBgViewportRect : null);
       const box = pin || cur;
 
       // Keep background `<video>` layout bounds permanently fixed at `(vw, vh)` with `object-fit: fill`
@@ -1330,9 +1337,13 @@
       // Because `<video>`'s CSS width/height NEVER changes across layout resizes (e.g. 1920x1080 <-> 1920x640),
       // Chromium's `VideoFrameSubmitter` never allocates a new `viz::LocalSurfaceId`, eliminating the 1-2 frame
       // `SurfaceAggregator` top-left corner letterbox flash on Android TV / Google TV.
-      const vidW = (this._displayedBgVideoWidth > 1) ? this._displayedBgVideoWidth : 1920;
-      const vidH = (this._displayedBgVideoHeight > 1) ? this._displayedBgVideoHeight : 1080;
-      const bgFitMode = (this._displayedBgFitMode === "fit") ? "fit" : "fill";
+      const vidW = (slot.videoWidth > 1)
+        ? slot.videoWidth
+        : ((this._displayedBgVideoWidth > 1) ? this._displayedBgVideoWidth : 1920);
+      const vidH = (slot.videoHeight > 1)
+        ? slot.videoHeight
+        : ((this._displayedBgVideoHeight > 1) ? this._displayedBgVideoHeight : 1080);
+      const bgFitMode = (slot.fitMode === "fit") ? "fit" : "fill";
       const bgScale = (bgFitMode === "fit")
         ? Math.min(Math.max(1, box.width) / vidW, Math.max(1, box.height) / vidH)
         : Math.max(Math.max(1, box.width) / vidW, Math.max(1, box.height) / vidH);
@@ -1351,8 +1362,8 @@
       const sy = (physDestH / dpr) / Math.max(1, vh);
       const transformStr = `translate3d(${localX}px, ${localY}px, 0) scale(${sx}, ${sy})`;
 
-      for (const vid of (this.bgVideoEls || [])) {
-        if (!vid) continue;
+      const vid = slot.videoEl;
+      if (vid) {
         vid.style.left = "0px";
         vid.style.top = "0px";
         vid.style.width = `${vw}px`;
@@ -1362,26 +1373,40 @@
         vid.style.transform = transformStr;
       }
 
-      if (this.bgImageEl) {
-        this.bgImageEl.style.objectFit = (bgFitMode === "fit") ? "contain" : "cover";
-        this.bgImageEl.style.objectPosition = "center center";
+      const img = slot.imgEl;
+      if (img) {
+        img.style.objectFit = (bgFitMode === "fit") ? "contain" : "cover";
+        img.style.objectPosition = "center center";
         if (pin) {
-          this.bgImageEl.style.left = `${pin.left - cur.left}px`;
-          this.bgImageEl.style.top = `${pin.top - cur.top}px`;
-          this.bgImageEl.style.width = `${pin.width}px`;
-          this.bgImageEl.style.height = `${pin.height}px`;
+          img.style.left = `${pin.left - cur.left}px`;
+          img.style.top = `${pin.top - cur.top}px`;
+          img.style.width = `${pin.width}px`;
+          img.style.height = `${pin.height}px`;
         } else {
-          this.bgImageEl.style.left = "0";
-          this.bgImageEl.style.top = "0";
-          this.bgImageEl.style.width = "100%";
-          this.bgImageEl.style.height = "100%";
+          img.style.left = "0";
+          img.style.top = "0";
+          img.style.width = "100%";
+          img.style.height = "100%";
         }
+      }
+    }
+
+    _syncPinnedBgElementStyles() {
+      if (!Array.isArray(this.bgSlots) || this.bgSlots.length === 0) return;
+      for (const slot of this.bgSlots) {
+        this._syncBgSlotElementStyles(slot);
       }
     }
 
     _unpinBgGeometry() {
       this._pinnedBgViewportRect = null;
       this._displayedBgFitMode = (this._targetBgFitMode === "fit") ? "fit" : "fill";
+      for (const slot of (this.bgSlots || [])) {
+        slot.pinnedRect = null;
+      }
+      if (this.activeBgSlotIdx >= 0 && this.bgSlots[this.activeBgSlotIdx]) {
+        this.bgSlots[this.activeBgSlotIdx].fitMode = this._displayedBgFitMode;
+      }
       this._syncPinnedBgElementStyles();
     }
 
@@ -1412,6 +1437,9 @@
             this.displayedBgMediaId !== nextBgId &&
             !this._pinnedBgViewportRect) {
           this._pinnedBgViewportRect = { ...this._appliedCanvasRect };
+          if (this.activeBgSlotIdx >= 0 && this.bgSlots[this.activeBgSlotIdx]) {
+            this.bgSlots[this.activeBgSlotIdx].pinnedRect = { ...this._appliedCanvasRect };
+          }
         }
         this._applyLayout(pendingLayout, /*skipBgMedia=*/true);
         if (this.state) {
@@ -2140,7 +2168,7 @@
 
       if (hasOtherLayerVisible) {
         // Hold outgoing non-MSE layer visible until MSE decodes Frame 0, then hand off cleanly
-        setMseZ("1");
+        setMseZ(zIndexStr === "0" ? "0" : "1");
         vid.style.opacity = "0.004";
         vid.style.display = "block";
         this._armVideoFirstFrame(
@@ -2617,29 +2645,66 @@
 
     _ensureCanvasLayers() {
       if (!this.canvasEl) return;
-      if (this.bgVideoEls.length === 2 && this.bgImageEl && this.widgetsLayerEl &&
-          this.bgVideoEls[0].parentNode === this.canvasEl &&
-          this.widgetsLayerEl.parentNode === this.canvasEl) {
+      if (this.bgSlots.length === 2 && this.bgLayerEl && this.widgetsLayerEl && this.timersLayerEl &&
+          this.bgLayerEl.parentNode === this.canvasEl &&
+          this.widgetsLayerEl.parentNode === this.canvasEl &&
+          this.timersLayerEl.parentNode === this.canvasEl) {
         return;
       }
 
       this.canvasEl.textContent = "";
 
-      // Dual ping-pong background <video> elements so switching background images/videos
-      // holds the outgoing 4K frame until the incoming MediaCodec decodes Frame 0 (zero black gap).
-      const bgVideoA = this._createStageVideoElement("layout-bg-video", "fill");
-      const bgVideoB = this._createStageVideoElement("layout-bg-video", "fill");
-      for (const bv of [bgVideoA, bgVideoB]) {
+      // ── Layer 1: Unified Background Layer (bgSlotA / bgSlotB, 100% × 100% stage) ──
+      // Strictly 1 active BgSlot at rest; standby BgSlot pre-decodes Frame 0 of incoming
+      // image or video before atomic swap (zero black gap, zero outgoing aspect jump).
+      const bgLayer = document.createElement("div");
+      bgLayer.className = "stage-bg-layer";
+
+      const createBgSlot = (idx, label) => {
+        const slotEl = document.createElement("div");
+        slotEl.className = "stage-bg-slot";
+        slotEl.dataset.slot = label;
+        slotEl.style.display = "none";
+
+        const bv = this._createStageVideoElement("layout-bg-video", "fill");
+        const bi = document.createElement("img");
+        bi.className = "layout-bg-image";
+        bi.decoding = "async";
+        bi.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;display:none;";
+        bi.onerror = () => { bi.style.display = "none"; };
+
+        const slot = {
+          idx,
+          el: slotEl,
+          videoEl: bv,
+          imgEl: bi,
+          fitMode: "fill",
+          videoWidth: 1920,
+          videoHeight: 1080,
+          pinnedRect: null
+        };
+
         const onNaturalResize = () => {
-          if (this.activeBgMode === "video" && this.bgVideoEl === bv && bv.videoWidth > 1 && bv.videoHeight > 1) {
-            this._displayedBgVideoWidth = bv.videoWidth;
-            this._displayedBgVideoHeight = bv.videoHeight;
-            this._syncPinnedBgElementStyles();
+          if (bv.videoWidth > 1 && bv.videoHeight > 1) {
+            slot.videoWidth = bv.videoWidth;
+            slot.videoHeight = bv.videoHeight;
+            if (this.activeBgSlotIdx === idx && (this.activeBgMode === "video" || this.activeBgMode === "mse")) {
+              this._displayedBgVideoWidth = bv.videoWidth;
+              this._displayedBgVideoHeight = bv.videoHeight;
+            }
+            this._syncBgSlotElementStyles(slot);
           }
         };
         bv.addEventListener("loadedmetadata", onNaturalResize);
         bv.addEventListener("resize", onNaturalResize);
-      }
+
+        slotEl.appendChild(bv);
+        slotEl.appendChild(bi);
+        return slot;
+      };
+
+      const bgSlotA = createBgSlot(0, "A");
+      const bgSlotB = createBgSlot(1, "B");
 
       const bgFreezeCanvas = document.createElement("canvas");
       bgFreezeCanvas.className = "layout-bg-freeze";
@@ -2647,14 +2712,17 @@
       bgFreezeCanvas.height = 1;
       bgFreezeCanvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;z-index:0;pointer-events:none;display:none;";
 
-      const bgImg = document.createElement("img");
-      bgImg.className = "layout-bg-image";
-      bgImg.decoding = "async";
-      bgImg.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;display:none;";
-      bgImg.onerror = () => { bgImg.style.display = "none"; };
+      bgLayer.appendChild(bgSlotA.el);
+      bgLayer.appendChild(bgSlotB.el);
+      bgLayer.appendChild(bgFreezeCanvas);
 
+      // ── Layer 2: Foreground Layer (slideImage box + text/metadata widgets) ──
       const widgetsLayer = document.createElement("div");
       widgetsLayer.className = "stage-widgets-layer";
+
+      // ── Layer 3: Persistent Timers Layer (60 FPS clocks/countdowns/stopwatches) ──
+      const timersLayer = document.createElement("div");
+      timersLayer.className = "stage-timers-layer";
 
       // Two 4x4 pre-composited TileDrawQuad sentinels keep both full-bleed background <video>
       // and centered foreground <video> permanently in OverlayStrategyUnderlay (z = -1).
@@ -2672,20 +2740,23 @@
       lockCenter.setAttribute("aria-hidden", "true");
       lockCenter.textContent = ".";
 
-      this.canvasEl.appendChild(bgVideoA);
-      this.canvasEl.appendChild(bgVideoB);
-      this.canvasEl.appendChild(bgFreezeCanvas);
-      this.canvasEl.appendChild(bgImg);
+      this.canvasEl.appendChild(bgLayer);
       this.canvasEl.appendChild(widgetsLayer);
+      this.canvasEl.appendChild(timersLayer);
       this.canvasEl.appendChild(lockTopLeft);
       this.canvasEl.appendChild(lockCenter);
 
-      this.bgVideoEls = [bgVideoA, bgVideoB];
-      this.bgVideoEl = bgVideoA;
-      this.bgMseChannel = this.useHttpMedia ? null : this._createMseChannel(bgVideoA);
+      this.bgLayerEl = bgLayer;
+      this.bgSlots = [bgSlotA, bgSlotB];
+      this.activeBgSlotIdx = -1;
+      this.standbyBgSlotIdx = -1;
+      this.bgVideoEls = [bgSlotA.videoEl, bgSlotB.videoEl];
+      this.bgVideoEl = bgSlotA.videoEl;
+      this.bgMseChannel = this.useHttpMedia ? null : this._createMseChannel(bgSlotA.videoEl);
       this.bgFreezeCanvasEl = bgFreezeCanvas;
-      this.bgImageEl = bgImg;
+      this.bgImageEl = bgSlotA.imgEl;
       this.widgetsLayerEl = widgetsLayer;
+      this.timersLayerEl = timersLayer;
       this.underlayLockEls = [lockTopLeft, lockCenter];
       this.activeBgVideoIdx = -1;
       this.standbyBgVideoIdx = -1;
@@ -2697,6 +2768,28 @@
       this._syncPinnedBgElementStyles();
     }
 
+    _resetBgSlot(slot, teardownMse) {
+      if (!slot) return;
+      if (slot.imgEl) {
+        if (slot.imgEl.style.display !== "none") {
+          slot.imgEl.style.display = "none";
+        }
+        if (slot.imgEl.getAttribute("src") !== null) {
+          slot.imgEl.removeAttribute("src");
+        }
+      }
+      if (slot.idx === 0 && teardownMse && this.bgMseChannel) {
+        this._teardownMseChannel(this.bgMseChannel);
+      }
+      if (slot.videoEl) {
+        this._resetVideoElement(slot.videoEl);
+      }
+      slot.pinnedRect = null;
+      if (slot.el && slot.el.style.display !== "none") {
+        slot.el.style.display = "none";
+      }
+    }
+
     _clearBackgroundElements() {
       this._cancelPendingSceneCommit();
       this._targetBgFitMode = "fill";
@@ -2704,19 +2797,13 @@
       this._unpinBgGeometry();
       this._bgImgGen = (this._bgImgGen || 0) + 1;
       this._bgMediaGen = (this._bgMediaGen || 0) + 1;
-      if (this.bgImageEl) {
-        if (this.bgImageEl.style.display !== "none") {
-          this.bgImageEl.style.display = "none";
-        }
-        if (this.bgImageEl.getAttribute("src") !== null) {
-          this.bgImageEl.removeAttribute("src");
-        }
-      }
       this._hideFreezeCanvas(this.bgFreezeCanvasEl);
-      this._teardownMseChannel(this.bgMseChannel);
-      for (const vid of this.bgVideoEls) {
-        this._resetVideoElement(vid);
+      for (const slot of this.bgSlots) {
+        slot.fitMode = "fill";
+        this._resetBgSlot(slot, true);
       }
+      this.activeBgSlotIdx = -1;
+      this.standbyBgSlotIdx = -1;
       this.activeBgVideoIdx = -1;
       this.standbyBgVideoIdx = -1;
       this.activeBgMode = "none";
@@ -2766,6 +2853,10 @@
       }
       if (this.widgetsLayerEl) {
         this.widgetsLayerEl.textContent = "";
+        this.widgetsLayerEl.style.visibility = "";
+      }
+      if (this.timersLayerEl) {
+        this.timersLayerEl.textContent = "";
       }
       this.widgetDomMap.clear();
       this.timerDomEntries = [];
@@ -3141,7 +3232,7 @@
         this._unpinBgGeometry();
         if (typeof onPresented === "function") onPresented();
       };
-      if (!this.bgImageEl && this.bgVideoEls.length === 0) {
+      if (this.bgSlots.length < 2) {
         notifyPresented();
         return;
       }
@@ -3150,19 +3241,25 @@
         if (!bgMediaId) {
           this._clearBackgroundElements();
         } else {
-          // Clear Background toggled ON: hide layers without destroying warm active decoder
-          if (this.bgImageEl) this.bgImageEl.style.display = "none";
+          // Clear Background toggled ON: hide active slot without destroying warm active decoder/image
           this._hideFreezeCanvas(this.bgFreezeCanvasEl);
-          if (this.standbyBgVideoIdx >= 0) {
-            this._resetVideoElement(this.bgVideoEls[this.standbyBgVideoIdx]);
+          if (this.standbyBgSlotIdx >= 0 && this.standbyBgSlotIdx !== this.activeBgSlotIdx) {
+            this._bgImgGen = (this._bgImgGen || 0) + 1;
+            this._bgMediaGen = (this._bgMediaGen || 0) + 1;
+            this._resetBgSlot(this.bgSlots[this.standbyBgSlotIdx], false);
+            this.standbyBgSlotIdx = -1;
             this.standbyBgVideoIdx = -1;
           }
-          if (this.activeBgVideoIdx >= 0) {
-            const activeVid = this.bgVideoEls[this.activeBgVideoIdx];
-            if (!activeVid.paused) {
-              try { activeVid.pause(); } catch (_) {}
+          if (this.activeBgSlotIdx >= 0) {
+            const actSlot = this.bgSlots[this.activeBgSlotIdx];
+            if (actSlot.imgEl) actSlot.imgEl.style.display = "none";
+            if (actSlot.videoEl) {
+              if (!actSlot.videoEl.paused) {
+                try { actSlot.videoEl.pause(); } catch (_) {}
+              }
+              actSlot.videoEl.style.display = "none";
             }
-            activeVid.style.display = "none";
+            actSlot.el.style.display = "none";
           }
         }
         this._syncKeepAwakeVideoYield();
@@ -3172,11 +3269,13 @@
 
       const media = this._resolveMediaEntry(bgMediaId);
       if (!media || (!media.url && !media.fmp4 && !media.mseVideo)) {
-        // Chunks still in transit over CastV2: keep outgoing background visible rather than flashing black,
+        // Chunks still in transit over CastV2: keep outgoing background slot visible rather than flashing black,
         // cancel any superseded standby preload, and pre-yield keep-awake before MediaCodec starts.
-        if (this.targetBgMediaId !== bgMediaId && this.standbyBgVideoIdx >= 0) {
+        if (this.targetBgMediaId !== bgMediaId && this.standbyBgSlotIdx >= 0 && this.standbyBgSlotIdx !== this.activeBgSlotIdx) {
+          this._bgImgGen = (this._bgImgGen || 0) + 1;
           this._bgMediaGen = (this._bgMediaGen || 0) + 1;
-          this._resetVideoElement(this.bgVideoEls[this.standbyBgVideoIdx]);
+          this._resetBgSlot(this.bgSlots[this.standbyBgSlotIdx], false);
+          this.standbyBgSlotIdx = -1;
           this.standbyBgVideoIdx = -1;
         }
         this.activeBgMediaId = bgMediaId;
@@ -3188,31 +3287,47 @@
       }
 
       this.activeBgMediaId = bgMediaId;
+      const incomingFitMode = (this._targetBgFitMode === "fit") ? "fit" : "fill";
 
-      if (media.isVideo && this.bgVideoEls.length === 2) {
+      if (media.isVideo && this.bgSlots.length === 2) {
         this._bgImgGen = (this._bgImgGen || 0) + 1;
 
+        const slotA = this.bgSlots[0];
+        const slotB = this.bgSlots[1];
         const otherBgVisible =
-          (this.activeBgMode === "image" && this.bgImageEl && this.bgImageEl.style.display === "block") ||
-          (this.activeBgMode === "video" && this.activeBgVideoIdx === 1 && this.bgVideoEls[1].style.display === "block");
+          (this.activeBgMode === "image" && this.activeBgSlotIdx >= 0 &&
+           this.bgSlots[this.activeBgSlotIdx].imgEl.style.display === "block") ||
+          (this.activeBgMode === "video" && this.activeBgSlotIdx === 1 &&
+           slotB.videoEl.style.display === "block");
 
         // 0a. Fast zero-flicker MSE live-stream path for 4K still-image backgrounds (!isVideoFileId)
         if (media.fmp4 && !isVideoFileId(bgMediaId) && this.bgMseChannel && !this.bgMseChannel.failed) {
-          if (this.standbyBgVideoIdx === 1) {
+          if (this.standbyBgSlotIdx === 1 && this.activeBgSlotIdx !== 1) {
             this._bgMediaGen = (this._bgMediaGen || 0) + 1;
-            this._resetVideoElement(this.bgVideoEls[1]);
+            this._resetBgSlot(slotB, false);
+            this.standbyBgSlotIdx = -1;
             this.standbyBgVideoIdx = -1;
           }
           const stillW = media.fmp4.width || 3840;
           const stillH = media.fmp4.height || 2160;
-          if (!this.displayedBgMediaId) {
-            this._displayedBgVideoWidth = stillW;
-            this._displayedBgVideoHeight = stillH;
+          if (!this.displayedBgMediaId || this.activeBgSlotIdx !== 0) {
+            slotA.videoWidth = stillW;
+            slotA.videoHeight = stillH;
+            slotA.fitMode = incomingFitMode;
+            if (!this.displayedBgMediaId) {
+              this._displayedBgVideoWidth = stillW;
+              this._displayedBgVideoHeight = stillH;
+            }
+            this._syncBgSlotElementStyles(slotA);
           }
+          slotA.el.style.display = "block";
           let notifiedForStill = false;
           const commitStillPresented = () => {
             if (notifiedForStill) return;
             notifiedForStill = true;
+            slotA.videoWidth = stillW;
+            slotA.videoHeight = stillH;
+            slotA.fitMode = incomingFitMode;
             this._displayedBgVideoWidth = stillW;
             this._displayedBgVideoHeight = stillH;
             notifyPresented();
@@ -3225,8 +3340,11 @@
             otherBgVisible,
             () => {
               const mseSrcId = media.url || ("mse:" + bgMediaId);
-              this.bgVideoEl = this.bgVideoEls[0];
+              this.bgVideoEl = slotA.videoEl;
+              this.bgImageEl = slotA.imgEl;
               this.activeBgMode = "mse";
+              this.activeBgSlotIdx = 0;
+              this.standbyBgSlotIdx = -1;
               this.activeBgVideoIdx = 0;
               this.standbyBgVideoIdx = -1;
               this.displayedBgSrc = mseSrcId;
@@ -3234,11 +3352,12 @@
               this.targetBgSrc = mseSrcId;
               this.targetBgMediaId = bgMediaId;
               this._hideFreezeCanvas(this.bgFreezeCanvasEl);
-              if (this.bgImageEl && this.bgImageEl.style.display !== "none") {
-                this.bgImageEl.style.display = "none";
-                this.bgImageEl.removeAttribute("src");
+              if (slotA.imgEl.style.display !== "none") {
+                slotA.imgEl.style.display = "none";
+                slotA.imgEl.removeAttribute("src");
               }
-              this._resetVideoElement(this.bgVideoEls[1]);
+              this._resetBgSlot(slotB, false);
+              slotA.el.style.display = "block";
               this._syncKeepAwakeVideoYield();
               if (otherBgVisible) {
                 commitStillPresented();
@@ -3272,17 +3391,25 @@
         }
 
         if (media.mseVideo && isVideoFileId(bgMediaId) && this.bgMseChannel && !this.bgMseChannel.failed) {
-          if (this.standbyBgVideoIdx === 1) {
+          if (this.standbyBgSlotIdx === 1 && this.activeBgSlotIdx !== 1) {
             this._bgMediaGen = (this._bgMediaGen || 0) + 1;
-            this._resetVideoElement(this.bgVideoEls[1]);
+            this._resetBgSlot(slotB, false);
+            this.standbyBgSlotIdx = -1;
             this.standbyBgVideoIdx = -1;
           }
           const loopW = media.mseVideo.width || 1920;
           const loopH = media.mseVideo.height || 1080;
-          if (!this.displayedBgMediaId) {
-            this._displayedBgVideoWidth = loopW;
-            this._displayedBgVideoHeight = loopH;
+          if (!this.displayedBgMediaId || this.activeBgSlotIdx !== 0) {
+            slotA.videoWidth = loopW;
+            slotA.videoHeight = loopH;
+            slotA.fitMode = incomingFitMode;
+            if (!this.displayedBgMediaId) {
+              this._displayedBgVideoWidth = loopW;
+              this._displayedBgVideoHeight = loopH;
+            }
+            this._syncBgSlotElementStyles(slotA);
           }
+          slotA.el.style.display = "block";
           const mseLoopSrcId = media.url || ("mse:" + bgMediaId);
           this.targetBgSrc = mseLoopSrcId;
           this.targetBgMediaId = bgMediaId;
@@ -3293,22 +3420,29 @@
             "0",
             otherBgVisible,
             () => {
-              this.bgVideoEl = this.bgVideoEls[0];
+              this.bgVideoEl = slotA.videoEl;
+              this.bgImageEl = slotA.imgEl;
               this.activeBgMode = "mse";
+              this.activeBgSlotIdx = 0;
+              this.standbyBgSlotIdx = -1;
               this.activeBgVideoIdx = 0;
               this.standbyBgVideoIdx = -1;
               this.displayedBgSrc = mseLoopSrcId;
               this.displayedBgMediaId = bgMediaId;
               this.targetBgSrc = mseLoopSrcId;
               this.targetBgMediaId = bgMediaId;
+              slotA.videoWidth = loopW;
+              slotA.videoHeight = loopH;
+              slotA.fitMode = incomingFitMode;
               this._displayedBgVideoWidth = loopW;
               this._displayedBgVideoHeight = loopH;
               this._hideFreezeCanvas(this.bgFreezeCanvasEl);
-              if (this.bgImageEl && this.bgImageEl.style.display !== "none") {
-                this.bgImageEl.style.display = "none";
-                this.bgImageEl.removeAttribute("src");
+              if (slotA.imgEl.style.display !== "none") {
+                slotA.imgEl.style.display = "none";
+                slotA.imgEl.removeAttribute("src");
               }
-              this._resetVideoElement(this.bgVideoEls[1]);
+              this._resetBgSlot(slotB, false);
+              slotA.el.style.display = "block";
               this._syncKeepAwakeVideoYield();
               notifyPresented();
             },
@@ -3331,32 +3465,39 @@
         // Real background video file (or non-MSE fallback): if switching from MSE on slot 0, play on slot 1 first
         if (this.activeBgMode === "mse") {
           this.activeBgMode = "video";
+          this.activeBgSlotIdx = 0;
           this.activeBgVideoIdx = 0;
         }
-        // Both looping background videos AND fallback still-image MP4s stay active (`loop = true`)
         const shouldLoop = true;
 
         // 1. Same background video already active (e.g. un-clearing background or slide advance within deck)
         if (this.activeBgMode === "video" &&
-            this.activeBgVideoIdx >= 0 &&
-            this.bgVideoEls[this.activeBgVideoIdx]._loadedSrc === media.url &&
+            this.activeBgSlotIdx >= 0 &&
+            this.bgSlots[this.activeBgSlotIdx].videoEl._loadedSrc === media.url &&
             this.displayedBgSrc === media.url &&
             this.displayedBgMediaId === bgMediaId) {
-          if (this.standbyBgVideoIdx >= 0) {
+          if (this.standbyBgSlotIdx >= 0 && this.standbyBgSlotIdx !== this.activeBgSlotIdx) {
             this._bgMediaGen = (this._bgMediaGen || 0) + 1;
-            this._resetVideoElement(this.bgVideoEls[this.standbyBgVideoIdx]);
+            this._resetBgSlot(this.bgSlots[this.standbyBgSlotIdx], false);
+            this.standbyBgSlotIdx = -1;
             this.standbyBgVideoIdx = -1;
           }
           this.targetBgSrc = media.url;
           this.targetBgMediaId = bgMediaId;
-          const activeVid = this.bgVideoEls[this.activeBgVideoIdx];
+          const actSlot = this.bgSlots[this.activeBgSlotIdx];
+          const activeVid = actSlot.videoEl;
+          actSlot.fitMode = incomingFitMode;
           if (activeVid.videoWidth > 1 && activeVid.videoHeight > 1) {
+            actSlot.videoWidth = activeVid.videoWidth;
+            actSlot.videoHeight = activeVid.videoHeight;
             this._displayedBgVideoWidth = activeVid.videoWidth;
             this._displayedBgVideoHeight = activeVid.videoHeight;
           }
+          this._syncBgSlotElementStyles(actSlot);
           activeVid.loop = shouldLoop;
-          const wasHidden = (activeVid.style.display === "none");
+          const wasHidden = (activeVid.style.display === "none" || actSlot.el.style.display === "none");
           this._yieldKeepAwakeVideoNow();
+          actSlot.el.style.display = "block";
           activeVid.style.zIndex = "0";
           activeVid.style.opacity = "1";
           activeVid.style.display = "block";
@@ -3372,28 +3513,36 @@
         }
 
         // 2. Already pre-decoding this exact background video in standby slot
-        if (this.standbyBgVideoIdx >= 0 &&
+        if (this.standbyBgSlotIdx >= 0 &&
+            this.activeBgMode !== "none" &&
             this.targetBgSrc === media.url &&
             this.targetBgMediaId === bgMediaId) {
+          this.bgSlots[this.standbyBgSlotIdx].fitMode = incomingFitMode;
+          this._syncBgSlotElementStyles(this.bgSlots[this.standbyBgSlotIdx]);
           return;
         }
 
-        // 3. Cold start (nothing currently displayed on background layer): start slot 0 directly
+        // 3. Cold start (nothing currently displayed on background layer): start bgSlotA directly
         const hasOutgoingBg =
-          (this.activeBgMode === "video" && this.activeBgVideoIdx >= 0 &&
-           this.bgVideoEls[this.activeBgVideoIdx].style.display === "block") ||
-          (this.activeBgMode === "image" && this.bgImageEl && this.bgImageEl.style.display === "block");
+          this.activeBgSlotIdx >= 0 &&
+          this.bgSlots[this.activeBgSlotIdx].el.style.display !== "none" &&
+          ((this.activeBgMode === "video" && this.bgSlots[this.activeBgSlotIdx].videoEl.style.display === "block") ||
+           (this.activeBgMode === "image" && this.bgSlots[this.activeBgSlotIdx].imgEl.style.display === "block"));
 
         if (!hasOutgoingBg) {
           this._bgMediaGen = (this._bgMediaGen || 0) + 1;
-          if (this.bgImageEl) {
-            this.bgImageEl.style.display = "none";
-            this.bgImageEl.removeAttribute("src");
-          }
           this._hideFreezeCanvas(this.bgFreezeCanvasEl);
-          this._resetVideoElement(this.bgVideoEls[1]);
+          this._resetBgSlot(slotB, false);
+          if (slotA.imgEl.style.display !== "none") {
+            slotA.imgEl.style.display = "none";
+            slotA.imgEl.removeAttribute("src");
+          }
+          slotA.fitMode = incomingFitMode;
+          slotA.pinnedRect = null;
+          this._syncBgSlotElementStyles(slotA);
+          slotA.el.style.display = "block";
 
-          const vid = this.bgVideoEls[0];
+          const vid = slotA.videoEl;
           this._disarmVideoReadyWait(vid);
           this._yieldKeepAwakeVideoNow();
           vid.muted = true;
@@ -3409,7 +3558,10 @@
           this._safePlayVideo(vid);
 
           this.bgVideoEl = vid;
+          this.bgImageEl = slotA.imgEl;
           this.activeBgMode = "video";
+          this.activeBgSlotIdx = 0;
+          this.standbyBgSlotIdx = -1;
           this.activeBgVideoIdx = 0;
           this.standbyBgVideoIdx = -1;
           this.displayedBgSrc = media.url;
@@ -3421,11 +3573,24 @@
           return;
         }
 
-        // 4. Seamless ping-pong transition: keep outgoing background visible while standby decodes Frame 0
-        const prevIdx = this.activeBgVideoIdx;
+        // 4. Seamless bgSlotA <-> bgSlotB transition (Video -> Video or Image -> Video):
+        //    Keep activeSlot untouched at its latched fitMode/pinnedRect while standbySlot decodes Frame 0.
+        const prevIdx = this.activeBgSlotIdx;
         const nextIdx = (prevIdx === 0) ? 1 : 0;
-        const standbyVid = this.bgVideoEls[nextIdx];
+        const standbySlot = this.bgSlots[nextIdx];
+        const standbyVid = standbySlot.videoEl;
         const gen = (this._bgMediaGen = (this._bgMediaGen || 0) + 1);
+
+        if (standbySlot.imgEl.style.display !== "none") {
+          standbySlot.imgEl.style.display = "none";
+          standbySlot.imgEl.removeAttribute("src");
+        }
+        standbySlot.fitMode = incomingFitMode;
+        standbySlot.pinnedRect = null;
+        this._syncBgSlotElementStyles(standbySlot);
+        standbySlot.el.style.display = "block";
+
+        this.standbyBgSlotIdx = nextIdx;
         this.standbyBgVideoIdx = nextIdx;
         this.targetBgSrc = media.url;
         this.targetBgMediaId = bgMediaId;
@@ -3433,10 +3598,9 @@
         this._disarmVideoReadyWait(standbyVid);
         this._yieldKeepAwakeVideoNow();
 
-        // Ensure standby sits earlier in stacking/opacity than outgoing active background until Frame 0 is ready
-        if (prevIdx >= 0) {
-          this.bgVideoEls[prevIdx].style.zIndex = "0";
-          this.bgVideoEls[prevIdx].style.opacity = "1";
+        if (prevIdx >= 0 && this.activeBgMode === "video") {
+          this.bgSlots[prevIdx].videoEl.style.zIndex = "0";
+          this.bgSlots[prevIdx].videoEl.style.opacity = "1";
         }
         standbyVid.muted = true;
         standbyVid.defaultMuted = true;
@@ -3449,34 +3613,43 @@
         let retriedSingleDecoder = false;
         const commitBgSwap = () => {
           if (this._bgMediaGen !== gen) return;
+          standbySlot.el.style.display = "block";
           standbyVid.style.zIndex = "0";
           standbyVid.style.opacity = "1";
           standbyVid.style.display = "block";
           this.bgVideoEl = standbyVid;
+          this.bgImageEl = standbySlot.imgEl;
 
           if (standbyVid.videoWidth > 1 && standbyVid.videoHeight > 1) {
+            standbySlot.videoWidth = standbyVid.videoWidth;
+            standbySlot.videoHeight = standbyVid.videoHeight;
             this._displayedBgVideoWidth = standbyVid.videoWidth;
             this._displayedBgVideoHeight = standbyVid.videoHeight;
           }
-          const outgoingIdx = this.activeBgVideoIdx;
+          const outgoingIdx = this.activeBgSlotIdx;
           this.activeBgMode = "video";
+          this.activeBgSlotIdx = nextIdx;
+          this.standbyBgSlotIdx = -1;
           this.activeBgVideoIdx = nextIdx;
           this.standbyBgVideoIdx = -1;
           this.displayedBgSrc = media.url;
           this.displayedBgMediaId = bgMediaId;
 
           this._hideFreezeCanvas(this.bgFreezeCanvasEl);
-          if (this.bgImageEl && this.bgImageEl.style.display !== "none") {
-            this.bgImageEl.style.display = "none";
-            this.bgImageEl.removeAttribute("src");
-          }
           if (outgoingIdx >= 0 && outgoingIdx !== nextIdx) {
-            const outgoingVid = this.bgVideoEls[outgoingIdx];
+            const outgoingSlot = this.bgSlots[outgoingIdx];
+            const outgoingVid = outgoingSlot.videoEl;
             this._disarmVideoReadyWait(outgoingVid);
+            if (outgoingSlot.imgEl.style.display !== "none") {
+              outgoingSlot.imgEl.style.display = "none";
+              outgoingSlot.imgEl.removeAttribute("src");
+            }
             outgoingVid.style.display = "none";
             outgoingVid.style.opacity = "0";
+            outgoingSlot.el.style.display = "none";
+            outgoingSlot.pinnedRect = null;
             setTimeout(() => {
-              if (this._bgMediaGen === gen && this.activeBgVideoIdx !== outgoingIdx && this.standbyBgVideoIdx !== outgoingIdx) {
+              if (this._bgMediaGen === gen && this.activeBgSlotIdx !== outgoingIdx && this.standbyBgSlotIdx !== outgoingIdx) {
                 if (outgoingIdx === 0 && this.bgMseChannel && this.bgMseChannel.mediaSource) {
                   this._teardownMseChannel(this.bgMseChannel);
                 } else {
@@ -3492,14 +3665,16 @@
         const handleBgDecodeFail = () => {
           if (this._bgMediaGen !== gen) return;
           // Single-decoder hardware fallback: freeze outgoing frame to canvas, release decoder, and retry
-          if (!retriedSingleDecoder && this.activeBgVideoIdx >= 0 && this.activeBgVideoIdx !== nextIdx) {
+          if (!retriedSingleDecoder && this.activeBgMode === "video" && this.activeBgSlotIdx >= 0 && this.activeBgSlotIdx !== nextIdx) {
             retriedSingleDecoder = true;
-            const outgoingVid = this.bgVideoEls[this.activeBgVideoIdx];
-            const freezeObjFit = (this._displayedBgFitMode === "fit") ? "contain" : "cover";
+            const outgoingSlot = this.bgSlots[this.activeBgSlotIdx];
+            const outgoingVid = outgoingSlot.videoEl;
+            const freezeObjFit = (outgoingSlot.fitMode === "fit") ? "contain" : "cover";
             if (this._snapshotVideoToCanvas(outgoingVid, this.bgFreezeCanvasEl, freezeObjFit)) {
               this.bgFreezeCanvasEl.style.display = "block";
             }
-            this._resetVideoElement(outgoingVid);
+            this._resetBgSlot(outgoingSlot, outgoingSlot.idx === 0);
+            this.activeBgSlotIdx = -1;
             this.activeBgVideoIdx = -1;
             this._armVideoFirstFrame(standbyVid, commitBgSwap, handleBgDecodeFail, 0);
             standbyVid._loadedSrc = media.url;
@@ -3509,8 +3684,9 @@
             return;
           }
           console.warn("FOHMedia Receiver: Background video element error", standbyVid.error);
-          this._resetVideoElement(standbyVid);
-          if (this.standbyBgVideoIdx === nextIdx) {
+          this._resetBgSlot(standbySlot, false);
+          if (this.standbyBgSlotIdx === nextIdx) {
+            this.standbyBgSlotIdx = -1;
             this.standbyBgVideoIdx = -1;
           }
           this._syncKeepAwakeVideoYield();
@@ -3526,54 +3702,124 @@
       }
 
       // Image path (translucent PNG overlays or Web Display HTTP images):
-      // Pre-decode incoming image BEFORE hiding outgoing <video> or <img> so cross-type swaps never flash black.
-      if (this.bgImageEl) {
-        this._bgImgGen = (this._bgImgGen || 0) + 1;
-        this._bgMediaGen = (this._bgMediaGen || 0) + 1;
-        const gen = this._bgImgGen;
-        if (this.standbyBgVideoIdx >= 0) {
-          this._resetVideoElement(this.bgVideoEls[this.standbyBgVideoIdx]);
-          this.standbyBgVideoIdx = -1;
+      // Pre-decode incoming image onto standby BgSlot BEFORE hiding outgoing BgSlot (<video> or <img>)
+      // so Video -> Image and Image -> Image swaps across different fitModes/geometries never flash or jump.
+      this._bgImgGen = (this._bgImgGen || 0) + 1;
+      this._bgMediaGen = (this._bgMediaGen || 0) + 1;
+      const gen = this._bgImgGen;
+
+      if (this.standbyBgSlotIdx >= 0 && this.standbyBgSlotIdx !== this.activeBgSlotIdx) {
+        this._resetBgSlot(this.bgSlots[this.standbyBgSlotIdx], false);
+        this.standbyBgSlotIdx = -1;
+        this.standbyBgVideoIdx = -1;
+      }
+
+      // Already showing this exact image on activeBgSlot (e.g. un-clearing background or slide step within deck)
+      if (this.activeBgMode === "image" &&
+          this.activeBgSlotIdx >= 0 &&
+          this.displayedBgSrc === media.url &&
+          this.displayedBgMediaId === bgMediaId) {
+        const actSlot = this.bgSlots[this.activeBgSlotIdx];
+        actSlot.fitMode = incomingFitMode;
+        this._syncBgSlotElementStyles(actSlot);
+        if (actSlot.imgEl.getAttribute("src") !== media.url) {
+          actSlot.imgEl.src = media.url;
         }
-        const targetBgEl = this.bgImageEl;
-        const hasCurrentBg =
-          (targetBgEl.style.display === "block" && targetBgEl.complete && targetBgEl.naturalWidth > 0) ||
-          ((this.activeBgMode === "video" || this.activeBgMode === "mse") && this.activeBgVideoIdx >= 0);
-        const commitBg = () => {
-          if (this._bgImgGen !== gen || this.bgImageEl !== targetBgEl) return;
-          if (targetBgEl.getAttribute("src") !== media.url) {
-            targetBgEl.src = media.url;
+        actSlot.imgEl.style.display = "block";
+        actSlot.el.style.display = "block";
+        this.bgImageEl = actSlot.imgEl;
+        this._syncKeepAwakeVideoYield();
+        notifyPresented();
+        return;
+      }
+
+      const hasOutgoingBg =
+        this.activeBgSlotIdx >= 0 &&
+        this.bgSlots[this.activeBgSlotIdx].el.style.display !== "none" &&
+        (((this.activeBgMode === "video" || this.activeBgMode === "mse") &&
+          this.bgSlots[this.activeBgSlotIdx].videoEl.style.display === "block") ||
+         (this.activeBgMode === "image" &&
+          this.bgSlots[this.activeBgSlotIdx].imgEl.style.display === "block" &&
+          this.bgSlots[this.activeBgSlotIdx].imgEl.complete &&
+          this.bgSlots[this.activeBgSlotIdx].imgEl.naturalWidth > 0));
+
+      const nextIdx = hasOutgoingBg ? ((this.activeBgSlotIdx === 0) ? 1 : 0) : 0;
+      const incomingSlot = this.bgSlots[nextIdx];
+      this.standbyBgSlotIdx = hasOutgoingBg ? nextIdx : -1;
+      this.targetBgSrc = media.url;
+      this.targetBgMediaId = bgMediaId;
+
+      this._resetVideoElement(incomingSlot.videoEl);
+      incomingSlot.fitMode = incomingFitMode;
+      incomingSlot.pinnedRect = null;
+      this._syncBgSlotElementStyles(incomingSlot);
+
+      const commitBgImg = () => {
+        if (this._bgImgGen !== gen) return;
+        if (incomingSlot.imgEl.getAttribute("src") !== media.url) {
+          incomingSlot.imgEl.src = media.url;
+        }
+        incomingSlot.imgEl.style.display = "block";
+        incomingSlot.el.style.display = "block";
+        this.bgImageEl = incomingSlot.imgEl;
+        this.bgVideoEl = incomingSlot.videoEl;
+
+        const outgoingIdx = this.activeBgSlotIdx;
+        this.activeBgMode = "image";
+        this.activeBgSlotIdx = nextIdx;
+        this.standbyBgSlotIdx = -1;
+        this.activeBgVideoIdx = -1;
+        this.standbyBgVideoIdx = -1;
+        this.displayedBgSrc = media.url;
+        this.displayedBgMediaId = bgMediaId;
+        this.targetBgSrc = media.url;
+        this.targetBgMediaId = bgMediaId;
+
+        this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+        if (outgoingIdx >= 0 && outgoingIdx !== nextIdx) {
+          const outgoingSlot = this.bgSlots[outgoingIdx];
+          const outgoingVid = outgoingSlot.videoEl;
+          this._disarmVideoReadyWait(outgoingVid);
+          if (outgoingSlot.imgEl.style.display !== "none") {
+            outgoingSlot.imgEl.style.display = "none";
+            outgoingSlot.imgEl.removeAttribute("src");
           }
-          targetBgEl.style.display = "block";
-          this._hideFreezeCanvas(this.bgFreezeCanvasEl);
-          this._teardownMseChannel(this.bgMseChannel);
-          for (const vid of this.bgVideoEls) {
-            this._resetVideoElement(vid);
-          }
-          this.activeBgVideoIdx = -1;
-          this.standbyBgVideoIdx = -1;
-          this.activeBgMode = "image";
-          this.displayedBgSrc = media.url;
-          this.displayedBgMediaId = bgMediaId;
-          this.targetBgSrc = media.url;
-          this.targetBgMediaId = bgMediaId;
-          this._syncKeepAwakeVideoYield();
-          notifyPresented();
-        };
-        if (hasCurrentBg && targetBgEl.getAttribute("src") !== media.url) {
-          const pre = new Image();
-          pre.onload = () => {
-            if (typeof pre.decode === "function") {
-              pre.decode().then(commitBg, commitBg);
-            } else {
-              commitBg();
+          outgoingVid.style.display = "none";
+          outgoingVid.style.opacity = "0";
+          outgoingSlot.el.style.display = "none";
+          outgoingSlot.pinnedRect = null;
+          setTimeout(() => {
+            if (this._bgImgGen === gen && this.activeBgSlotIdx !== outgoingIdx && this.standbyBgSlotIdx !== outgoingIdx) {
+              if (outgoingIdx === 0 && this.bgMseChannel && this.bgMseChannel.mediaSource) {
+                this._teardownMseChannel(this.bgMseChannel);
+              } else {
+                this._resetVideoElement(outgoingVid);
+              }
             }
-          };
-          pre.onerror = commitBg;
-          pre.src = media.url;
-        } else {
-          commitBg();
+          }, 0);
+        } else if (nextIdx === 0 && this.bgMseChannel && this.bgMseChannel.mediaSource) {
+          setTimeout(() => {
+            if (this._bgImgGen === gen && this.activeBgMode === "image") {
+              this._teardownMseChannel(this.bgMseChannel);
+            }
+          }, 0);
         }
+        this._syncKeepAwakeVideoYield();
+        notifyPresented();
+      };
+
+      if (hasOutgoingBg) {
+        incomingSlot.imgEl.src = media.url;
+        if (typeof incomingSlot.imgEl.decode === "function") {
+          incomingSlot.imgEl.decode().then(commitBgImg, commitBgImg);
+        } else {
+          const pre = new Image();
+          pre.onload = commitBgImg;
+          pre.onerror = commitBgImg;
+          pre.src = media.url;
+        }
+      } else {
+        commitBgImg();
       }
     }
 
@@ -4237,6 +4483,9 @@
       } else {
         preservedSlideRecord = null;
       }
+      if (this.timersLayerEl) {
+        this.timersLayerEl.textContent = "";
+      }
       this.widgetDomMap.clear();
       this.timerDomEntries = [];
       this._syncTimerLoopState();
@@ -4246,7 +4495,7 @@
         return;
       }
 
-      // Dedicated persistent layout/deck background media layer (z-index: 0)
+      // Layer 1: Unified Background Layer (bgSlotA / bgSlotB, z-index: 0)
       const bgMediaId = canvas.backgroundImage || "";
       if (!skipBgMedia) {
         if (bgMediaId) {
@@ -4256,17 +4505,27 @@
         this._applyBackgroundMedia(bgMediaId, bgCleared);
       }
 
-      const widgetsTargetEl = this.widgetsLayerEl || this.canvasEl;
-      let minWidgetZ = 0;
+      // Layer 2 (Foreground: .stage-widgets-layer) vs Layer 3 (Timers: .stage-timers-layer)
+      const fgTargetEl = this.widgetsLayerEl || this.canvasEl;
+      const timersTargetEl = this.timersLayerEl || fgTargetEl;
+      let minFgZ = 0;
+      let minTimerZ = 0;
       for (const w of widgets) {
-        if (typeof w.z === "number" && w.z < minWidgetZ) {
-          minWidgetZ = w.z;
+        if (!w || typeof w.z !== "number") continue;
+        if (w.kind === "timer") {
+          if (w.z < minTimerZ) minTimerZ = w.z;
+        } else if (w.z < minFgZ) {
+          minFgZ = w.z;
         }
       }
-      const zOffset = 1 - minWidgetZ; // Guarantees all widgets stay at z-index >= 1 above background (z-index 0)
+      const fgZOffset = 1 - minFgZ;       // Foreground widgets stay at z-index >= 1 above background (z-index 0)
+      const timerZOffset = 6000 - minTimerZ; // Timers Layer sits above Foreground Layer and below underlay locks (9998)
 
       for (const w of widgets) {
-        const zIdx = String((typeof w.z === "number" ? w.z : 0) + zOffset);
+        const isTimer = (w.kind === "timer");
+        const rawZ = (typeof w.z === "number") ? w.z : 0;
+        const zIdx = String(rawZ + (isTimer ? timerZOffset : fgZOffset));
+        const targetLayerEl = isTimer ? timersTargetEl : fgTargetEl;
 
         if (w.kind === "slideImage") {
           const objFit = w.fitMode === "fill" ? "cover" : (w.fitMode === "stretch" ? "fill" : "contain");
@@ -4345,7 +4604,7 @@
           el.appendChild(videoB);
           el.appendChild(freezeCanvas);
           el.appendChild(img);
-          widgetsTargetEl.appendChild(el);
+          targetLayerEl.appendChild(el);
           this.widgetDomMap.set(w.id, {
             spec: w,
             el,
@@ -4380,7 +4639,7 @@
           el.style.width = scaledPx(w.w);
           el.style.height = scaledPx(w.h);
           el.style.zIndex = zIdx;
-          widgetsTargetEl.appendChild(el);
+          targetLayerEl.appendChild(el);
           this.widgetDomMap.set(w.id, { spec: w, el, innerEl: el });
           continue;
         }
@@ -4413,7 +4672,7 @@
         const inner = document.createElement("div");
         inner.className = "stage-widget-text-inner";
         el.appendChild(inner);
-        widgetsTargetEl.appendChild(el);
+        targetLayerEl.appendChild(el);
 
         const record = { spec: w, el, innerEl: inner, lastRenderedText: null };
         this.widgetDomMap.set(w.id, record);
@@ -4460,11 +4719,16 @@
         this._applyBackgroundMedia(canvas.backgroundImage || "", clearBg);
       }
 
+      if (this.widgetsLayerEl) {
+        this.widgetsLayerEl.style.visibility = clearFg ? "hidden" : "";
+      }
+
       for (const record of this.widgetDomMap.values()) {
         const kind = record.spec.kind;
-        if (kind !== "timer") {
-          record.el.style.visibility = clearFg ? "hidden" : "";
+        if (kind === "timer") {
+          continue;
         }
+        record.el.style.visibility = clearFg ? "hidden" : "";
         switch (kind) {
           case "slideImage": {
             if (record.activeMode === "mse" && record.mseChannel) {
@@ -4489,7 +4753,7 @@
               record.lastRenderedText = txt;
               record.innerEl.textContent = txt.endsWith("\n") ? (txt + "\u200B") : txt;
             }
-            record.el.style.visibility = (!clearFg && txt) ? "visible" : "hidden";
+            record.el.style.visibility = (!clearFg && txt) ? "" : "hidden";
             break;
           }
           case "SlideCount": {
