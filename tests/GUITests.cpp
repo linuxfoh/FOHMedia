@@ -5901,6 +5901,57 @@ private slots:
             }
             QCOMPARE(decodeFirstMp4FrameSize(verifyTranscodedVidPath), QSize(1280, 720));
 
+            // 2c-letterbox. Non-16:9 1920x640 letterbox MP4 (+ AAC audio + BT.601 smpte170m, matching O Holy Night output.mp4)
+            // MUST normalize at 4K Cast setting onto an exact 1920x1080 (16:9) silent BT.709 canvas with FOHRECT1 (0, 220, 1920, 640)!
+            if (!QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()) {
+                const QString letterboxSrcPath = tempDir.filePath(QStringLiteral("letterbox_1920x640.mp4"));
+                QProcess genLb;
+                genLb.start(QStandardPaths::findExecutable(QStringLiteral("ffmpeg")), {
+                    QStringLiteral("-nostdin"),
+                    QStringLiteral("-v"), QStringLiteral("error"),
+                    QStringLiteral("-y"),
+                    QStringLiteral("-f"), QStringLiteral("lavfi"),
+                    QStringLiteral("-i"), QStringLiteral("color=c=0x2255aa:s=1920x640:d=0.4:r=24"),
+                    QStringLiteral("-f"), QStringLiteral("lavfi"),
+                    QStringLiteral("-i"), QStringLiteral("anullsrc=r=48000:cl=stereo"),
+                    QStringLiteral("-shortest"),
+                    QStringLiteral("-c:v"), QStringLiteral("libx264"),
+                    QStringLiteral("-preset"), QStringLiteral("ultrafast"),
+                    QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                    QStringLiteral("-colorspace"), QStringLiteral("smpte170m"),
+                    QStringLiteral("-c:a"), QStringLiteral("aac"),
+                    letterboxSrcPath
+                });
+                if (genLb.waitForFinished(15000) && genLb.exitCode() == 0 && QFileInfo(letterboxSrcPath).size() > 256) {
+                    QString lbMime;
+                    const QList<QByteArray> lbChunks = StageProtocol::buildMediaChunkPayloads(
+                        QStringLiteral("letterbox_1920x640.mp4"), letterboxSrcPath, 3840);
+                    QVERIFY(!lbChunks.isEmpty());
+                    const QByteArray lbCastMp4 = reassembleChunks(lbChunks, &lbMime);
+                    QCOMPARE(lbMime, QStringLiteral("video/mp4"));
+                    // Audio track stripped (-an) and trailing 32-byte FOHRECT1 box records (fw=1920, fh=1080, cx=0, cy=220, cw=1920, ch=640)
+                    QVERIFY(!lbCastMp4.contains("mp4a"));
+                    const qsizetype rectTagPos = lbCastMp4.lastIndexOf(QByteArrayLiteral("FOHRECT1"));
+                    QVERIFY2(rectTagPos >= 8 && rectTagPos + 24 <= lbCastMp4.size(), "Expected FOHRECT1 active-content box on normalized Cast video");
+                    const auto* rp = reinterpret_cast<const uchar*>(lbCastMp4.constData() + rectTagPos + 8);
+                    const auto rd16 = [](const uchar* p) -> int { return (static_cast<int>(p[0]) << 8) | static_cast<int>(p[1]); };
+                    QCOMPARE(rd16(rp + 0), 1920);
+                    QCOMPARE(rd16(rp + 2), 1080);
+                    QCOMPARE(rd16(rp + 4), 0);
+                    QCOMPARE(rd16(rp + 6), 220);
+                    QCOMPARE(rd16(rp + 8), 1920);
+                    QCOMPARE(rd16(rp + 10), 640);
+
+                    const QString lbOutPath = tempDir.filePath(QStringLiteral("verify_lb_cast_1080p.mp4"));
+                    {
+                        QFile out(lbOutPath);
+                        QVERIFY(out.open(QIODevice::WriteOnly));
+                        out.write(lbCastMp4);
+                    }
+                    QCOMPARE(decodeFirstMp4FrameSize(lbOutPath), QSize(1920, 1080));
+                }
+            }
+
             // 2d. Foreground Video import on Media Slides (LyricsEditorViewModel) + Deck Background Video override
             LyricsEditorViewModel lyricsVm;
             const QString mediaDeckTitle = QStringLiteral("__TestMediaDeck_%1").arg(QDateTime::currentMSecsSinceEpoch());
@@ -6023,11 +6074,19 @@ private slots:
             QFile htmlFile(QString(QT_TESTCASE_SOURCEDIR) + "/chromecast-receiver/index.html");
             QVERIFY(htmlFile.open(QIODevice::ReadOnly | QIODevice::Text));
             const QString htmlContent = QString::fromUtf8(htmlFile.readAll());
-            QVERIFY(htmlContent.contains("styles.css?v=13"));
-            QVERIFY(htmlContent.contains("receiver.js?v=13"));
+            QVERIFY(htmlContent.contains("styles.css?v=18"));
+            QVERIFY(htmlContent.contains("receiver.js?v=18"));
+            QVERIFY(rxContent.contains("_bridgeLiveVideoToStillMse"));
+            QVERIFY(rxContent.contains("FOHPREV1"));
             QVERIFY(rxContent.contains("stage-bg-layer"));
             QVERIFY(rxContent.contains("stage-bg-slot"));
             QVERIFY(rxContent.contains("stage-timers-layer"));
+            QVERIFY(rxContent.contains("_beginPendingScenePreload"));
+            QVERIFY(rxContent.contains("_commitPendingScene"));
+            QVERIFY(rxContent.contains("executePrimedVideoStart"));
+            QVERIFY(rxContent.contains("isCastMseMp4"));
+            QVERIFY(!rxContent.contains("sb.mode = \"sequence\""));
+            QVERIFY(rxContent.contains("_coldStartPreRolling"));
             QVERIFY(rxContent.contains("_syncTimerLoopState"));
             QVERIFY(rxContent.contains("clockFormattersByTz"));
             QVERIFY(rxContent.contains("_armVideoFirstFrame"));
@@ -7366,6 +7425,8 @@ private slots:
             QVERIFY(moovPos > 0 && mvexPos > moovPos && moofPos > moovPos && mdatPos > moofPos);
             QCOMPARE(rawMp4.indexOf(QByteArrayLiteral("ctts")), qsizetype(-1));
             QCOMPARE(rawMp4.indexOf(QByteArrayLiteral("mfra")), qsizetype(-1));
+            QVERIFY2(rawMp4.indexOf(QByteArrayLiteral("FOHPREV1")) > mdatPos,
+                     "Expected trailing FOHPREV1 Plane-0 JPEG bridge box after mdat on Cast still MP4");
         }
     }
 

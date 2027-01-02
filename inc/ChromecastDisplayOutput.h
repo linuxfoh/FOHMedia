@@ -120,6 +120,7 @@ private:
     QList<ChromecastTarget> m_blockedTargets; // Targets blocked by DHCP swap awaiting real UUID appearance on mDNS
     QMetaObject::Connection m_discoveryConn;
     QTimer* m_fontPaceTimer = nullptr;
+    QTimer* m_prefetchQuietTimer = nullptr;
     StageProtocol::LayoutPayload m_lastLayout;
     QByteArray m_lastStateUtf8;
     QString m_lastForegroundImage;

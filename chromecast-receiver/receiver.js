@@ -307,6 +307,16 @@
     return { fw, fh, cx, cy, cw, ch };
   }
 
+  function parseFohPreviewBlobFromFreeBox(bytes, boxStart, boxSize) {
+    // ISO-BMFF `free` box: [uint32 size]['free']['FOHPREV1'][1920x1080 JPEG bytes]
+    if (boxSize <= 20 || boxStart + boxSize > bytes.byteLength || typeof Blob !== "function") return null;
+    const magic = "FOHPREV1";
+    for (let i = 0; i < 8; i++) {
+      if (bytes[boxStart + 8 + i] !== magic.charCodeAt(i)) return null;
+    }
+    return new Blob([bytes.subarray(boxStart + 16, boxStart + boxSize)], { type: "image/jpeg" });
+  }
+
   function extractVideoDimensionsFromTrak(bytes, tkhd, stsd) {
     let codedW = 0;
     let codedH = 0;
@@ -734,7 +744,17 @@
       initBytes: asset.initBytes,
       mediaBytes: asset.fragments[0],
       fullBytes: concatTwoUint8(asset.initBytes, asset.fragments[0]),
+      firstPtsSec: asset.firstPtsSec || 0,
+      durationSec: asset.durationSec || 0.30,
       contentRect: asset.contentRect
+    };
+  }
+
+  function chainCallbacks(a, b) {
+    if (typeof a !== "function") return (typeof b === "function") ? b : null;
+    if (typeof b !== "function" || a === b) return a;
+    return (...args) => {
+      try { a(...args); } finally { b(...args); }
     };
   }
 
@@ -748,7 +768,9 @@
     if (!moovBox) return null;
     const hasMoof = topBoxes.some((b) => b.type === "moof");
     if (!hasMoof) {
-      return buildMseVideoAssetFromStandardMp4(bytes, 60000, 1.8);
+      // 1.0s closed-GOP fragments keep per-append byte copies tiny (<1.5 ms on Cast ARM)
+      // while allowing >= 2.8s multi-fragment pre-roll before MediaCodec seeks/starts.
+      return buildMseVideoAssetFromStandardMp4(bytes, 60000, 1.0);
     }
 
     const codec = resolveSupportedMseAvcCodec(extractAvcCodecFromMoov(bytes, moovBox.start, moovBox.end));
@@ -807,6 +829,13 @@
     let totalBytes = initBytes.byteLength;
     for (const f of fragments) totalBytes += f.byteLength;
 
+    let contentRect = null;
+    for (const b of topBoxes) {
+      if (b.type === "free") {
+        const r = parseFohContentRectFromFreeBox(bytes, b.start, b.size);
+        if (r) contentRect = r;
+      }
+    }
     const dims = extractVideoDimensionsFromMoov(bytes, moovBox.start, moovBox.end);
 
     return {
@@ -819,7 +848,7 @@
       firstPtsSec: 0,
       durationSec: Math.max(0.033, totalDurationSec),
       totalBytes,
-      contentRect: null
+      contentRect
     };
   }
 
@@ -841,6 +870,7 @@
     let moofStart = -1;
     let mdatEnd = -1;
     let contentRect = null;
+    let previewBlob = null;
     const len = bytes.byteLength;
 
     while (pos + 8 <= len) {
@@ -856,7 +886,12 @@
         if (moofStart >= 0) mdatEnd = pos + boxSize;
       } else if (boxTypeIs(bytes, pos + 4, "free")) {
         const parsedRect = parseFohContentRectFromFreeBox(bytes, pos, boxSize);
-        if (parsedRect) contentRect = parsedRect;
+        if (parsedRect) {
+          contentRect = parsedRect;
+        } else {
+          const parsedPreview = parseFohPreviewBlobFromFreeBox(bytes, pos, boxSize);
+          if (parsedPreview) previewBlob = parsedPreview;
+        }
       }
       pos += boxSize;
     }
@@ -901,7 +936,10 @@
       initBytes: bytes.subarray(0, moofStart),
       mediaBytes: bytes.subarray(moofStart, mdatEnd),
       fullBytes: mdatEnd === len ? bytes : bytes.subarray(0, mdatEnd),
-      contentRect
+      firstPtsSec: 0,
+      durationSec: 0.30,
+      contentRect,
+      previewBlob
     };
   }
 
@@ -997,6 +1035,8 @@
       this._targetBgFitMode = "fill";
       this._pendingLayoutMsg = null;
       this._pendingSceneTimer = null;
+      this._pendingScene = null;
+      this._pendingSceneGen = 0;
 
       this.widgetDomMap = new Map();
       this.timerDomEntries = [];
@@ -1344,49 +1384,251 @@
         ? slot.videoHeight
         : ((this._displayedBgVideoHeight > 1) ? this._displayedBgVideoHeight : 1080);
       const bgFitMode = (slot.fitMode === "fit") ? "fit" : "fill";
-      const bgScale = (bgFitMode === "fit")
-        ? Math.min(Math.max(1, box.width) / vidW, Math.max(1, box.height) / vidH)
-        : Math.max(Math.max(1, box.width) / vidW, Math.max(1, box.height) / vidH);
-      const physDestW = Math.max(1, Math.round(vidW * bgScale * dpr));
-      const physDestH = Math.max(1, Math.round(vidH * bgScale * dpr));
-      const physBoxLeft = Math.round(box.left * dpr);
-      const physBoxTop = Math.round(box.top * dpr);
-      const physBoxW = Math.round(box.width * dpr);
-      const physBoxH = Math.round(box.height * dpr);
-      const physCurLeft = Math.round(cur.left * dpr);
-      const physCurTop = Math.round(cur.top * dpr);
+      const bgCr = slot.contentRect;
+      const fw = (bgCr && bgCr.fw > 0) ? bgCr.fw : vidW;
+      const fh = (bgCr && bgCr.fh > 0) ? bgCr.fh : vidH;
+      const cx = (bgCr && bgCr.cw > 0) ? bgCr.cx : 0;
+      const cy = (bgCr && bgCr.ch > 0) ? bgCr.cy : 0;
+      const cw = (bgCr && bgCr.cw > 0) ? bgCr.cw : fw;
+      const ch = (bgCr && bgCr.ch > 0) ? bgCr.ch : fh;
 
-      const localX = ((physBoxLeft - physCurLeft) + Math.round((physBoxW - physDestW) * 0.5)) / dpr;
-      const localY = ((physBoxTop - physCurTop) + Math.round((physBoxH - physDestH) * 0.5)) / dpr;
+      const boxW = Math.max(1, box.width);
+      const boxH = Math.max(1, box.height);
+      const bgScale = (bgFitMode === "fit")
+        ? Math.min(boxW / Math.max(1, cw), boxH / Math.max(1, ch))
+        : Math.max(boxW / Math.max(1, cw), boxH / Math.max(1, ch));
+      const destW = cw * bgScale;
+      const destH = ch * bgScale;
+      const destX = (box.left - cur.left) + (boxW - destW) * 0.5;
+      const destY = (box.top - cur.top) + (boxH - destH) * 0.5;
+
+      const localX = Math.round((destX - cx * bgScale) * dpr) / dpr;
+      const localY = Math.round((destY - cy * bgScale) * dpr) / dpr;
+      const physDestW = Math.max(1, Math.round(fw * bgScale * dpr));
+      const physDestH = Math.max(1, Math.round(fh * bgScale * dpr));
       const sx = (physDestW / dpr) / Math.max(1, vw);
       const sy = (physDestH / dpr) / Math.max(1, vh);
       const transformStr = `translate3d(${localX}px, ${localY}px, 0) scale(${sx}, ${sy})`;
+      const hasBakedBars = Boolean(bgCr && (cw < fw || ch < fh));
+      const rawBackdrop = ((this.layout && this.layout.canvas && this.layout.canvas.backgroundColor) || "#000000")
+        .trim().toLowerCase().replace(/\s+/g, "");
+      const isOpaqueBlackBackdrop = (
+        rawBackdrop === "#000000" ||
+        rawBackdrop === "#000" ||
+        rawBackdrop === "#000000ff" ||
+        rawBackdrop === "#ff000000" ||
+        rawBackdrop === "black" ||
+        rawBackdrop === "rgb(0,0,0)" ||
+        rawBackdrop === "rgba(0,0,0,1)" ||
+        rawBackdrop === "rgba(0,0,0,1.0)"
+      );
+      const needsBgBarClip = Boolean(
+        hasBakedBars &&
+        bgFitMode === "fit" &&
+        !isOpaqueBlackBackdrop
+      );
 
       const vid = slot.videoEl;
-      if (vid) {
-        vid.style.left = "0px";
-        vid.style.top = "0px";
-        vid.style.width = `${vw}px`;
-        vid.style.height = `${vh}px`;
-        vid.style.objectFit = "fill";
-        vid.style.transformOrigin = "0 0";
-        vid.style.transform = transformStr;
+      if (slot.fgBox) {
+        // Single-SurfaceControl Chromecast foreground still (`activeBgMode === "mse-fg"`):
+        // Map `fmp4.contentRect` into `slideImage`'s `(x, y, w, h, fitMode, cornerRadius)` while keeping
+        // `<video>` CSS width/height permanently fixed at `(vw, vh)` (zero LocalSurfaceId reallocation).
+        const fb = slot.fgBox;
+        const refCanvasRect = (isOutgoingActive && fb.pinnedCanvasRect) ? fb.pinnedCanvasRect : cur;
+        const cwCanvas = fb.canvasW > 0 ? fb.canvasW : 1920;
+        const chCanvas = fb.canvasH > 0 ? fb.canvasH : 1080;
+        const sxC = refCanvasRect.width / cwCanvas;
+        const syC = refCanvasRect.height / chCanvas;
+        const boxX = (refCanvasRect.left - cur.left) + (fb.x || 0) * sxC;
+        const boxY = (refCanvasRect.top - cur.top) + (fb.y || 0) * syC;
+        const boxW = Math.max(1, (fb.w > 0 ? fb.w : cwCanvas) * sxC);
+        const boxH = Math.max(1, (fb.h > 0 ? fb.h : chCanvas) * syC);
+
+        const cr = fb.contentRect;
+        const fw = (cr && cr.fw > 0) ? cr.fw : ((slot.videoWidth > 1) ? slot.videoWidth : 3840);
+        const fh = (cr && cr.fh > 0) ? cr.fh : ((slot.videoHeight > 1) ? slot.videoHeight : 2160);
+        const cx = (cr && cr.cw > 0) ? cr.cx : 0;
+        const cy = (cr && cr.ch > 0) ? cr.cy : 0;
+        const cw = (cr && cr.cw > 0) ? cr.cw : fw;
+        const ch = (cr && cr.ch > 0) ? cr.ch : fh;
+        const fgFit = fb.fitMode || "fit";
+
+        let destX = boxX, destY = boxY, destW = boxW, destH = boxH;
+        let clipX = boxX, clipY = boxY, clipW = boxW, clipH = boxH;
+        if (fgFit === "stretch") {
+          destX = boxX; destY = boxY; destW = boxW; destH = boxH;
+          clipX = boxX; clipY = boxY; clipW = boxW; clipH = boxH;
+        } else if (fgFit === "fill") {
+          const s = Math.max(boxW / cw, boxH / ch);
+          destW = cw * s;
+          destH = ch * s;
+          destX = boxX + (boxW - destW) * 0.5;
+          destY = boxY + (boxH - destH) * 0.5;
+          clipX = boxX; clipY = boxY; clipW = boxW; clipH = boxH;
+        } else {
+          const s = Math.min(boxW / cw, boxH / ch);
+          destW = cw * s;
+          destH = ch * s;
+          destX = boxX + (boxW - destW) * 0.5;
+          destY = boxY + (boxH - destH) * 0.5;
+          clipX = destX; clipY = destY;
+          clipW = Math.max(1, destW);
+          clipH = Math.max(1, destH);
+        }
+
+        const scaleX = destW / Math.max(1, cw);
+        const scaleY = destH / Math.max(1, ch);
+        const fullVidX = Math.round((destX - cx * scaleX) * dpr) / dpr;
+        const fullVidY = Math.round((destY - cy * scaleY) * dpr) / dpr;
+        const fullVidW = Math.max(1, Math.round(fw * scaleX * dpr)) / dpr;
+        const fullVidH = Math.max(1, Math.round(fh * scaleY * dpr)) / dpr;
+
+        const needsClip = Boolean(
+          (fb.cornerRadius > 0) ||
+          !fb.opaqueBlackStage ||
+          fgFit === "fill"
+        );
+        if (slot.el) {
+          if (needsClip) {
+            const cX = Math.round(clipX * dpr) / dpr;
+            const cY = Math.round(clipY * dpr) / dpr;
+            const cW = Math.max(1, Math.round(clipW * dpr)) / dpr;
+            const cH = Math.max(1, Math.round(clipH * dpr)) / dpr;
+            const fgClipTransform = `translate3d(${fullVidX - cX}px, ${fullVidY - cY}px, 0) scale(${fullVidW / Math.max(1, vw)}, ${fullVidH / Math.max(1, vh)})`;
+            slot.el.style.left = `${cX}px`;
+            slot.el.style.top = `${cY}px`;
+            slot.el.style.width = `${cW}px`;
+            slot.el.style.height = `${cH}px`;
+            slot.el.style.overflow = "hidden";
+            slot.el.style.borderRadius = (fb.cornerRadius > 0) ? `${(fb.cornerRadius * sxC).toFixed(2)}px` : "";
+            if (slot.bridgePreviewActive) {
+              slot.el.style.zIndex = slot.bridgeZIndex || "1";
+              slot.el.style.opacity = "0.996";
+            }
+            if (vid) {
+              vid.style.left = "0px";
+              vid.style.top = "0px";
+              vid.style.width = `${vw}px`;
+              vid.style.height = `${vh}px`;
+              vid.style.objectFit = "fill";
+              vid.style.transformOrigin = "0 0";
+              vid.style.transform = fgClipTransform;
+            }
+            if (slot.bridgePreviewActive && slot.imgEl) {
+              slot.imgEl.style.left = "0px";
+              slot.imgEl.style.top = "0px";
+              slot.imgEl.style.width = `${vw}px`;
+              slot.imgEl.style.height = `${vh}px`;
+              slot.imgEl.style.objectFit = "fill";
+              slot.imgEl.style.transformOrigin = "0 0";
+              slot.imgEl.style.transform = fgClipTransform;
+            }
+          } else {
+            const fgFullTransform = `translate3d(${fullVidX}px, ${fullVidY}px, 0) scale(${fullVidW / Math.max(1, vw)}, ${fullVidH / Math.max(1, vh)})`;
+            slot.el.style.left = "0";
+            slot.el.style.top = "0";
+            slot.el.style.width = "100%";
+            slot.el.style.height = "100%";
+            slot.el.style.overflow = "";
+            slot.el.style.borderRadius = "";
+            if (slot.bridgePreviewActive) {
+              slot.el.style.zIndex = slot.bridgeZIndex || "1";
+              slot.el.style.opacity = "0.996";
+            }
+            if (vid) {
+              vid.style.left = "0px";
+              vid.style.top = "0px";
+              vid.style.width = `${vw}px`;
+              vid.style.height = `${vh}px`;
+              vid.style.objectFit = "fill";
+              vid.style.transformOrigin = "0 0";
+              vid.style.transform = fgFullTransform;
+            }
+            if (slot.bridgePreviewActive && slot.imgEl) {
+              slot.imgEl.style.left = "0px";
+              slot.imgEl.style.top = "0px";
+              slot.imgEl.style.width = `${vw}px`;
+              slot.imgEl.style.height = `${vh}px`;
+              slot.imgEl.style.objectFit = "fill";
+              slot.imgEl.style.transformOrigin = "0 0";
+              slot.imgEl.style.transform = fgFullTransform;
+            }
+          }
+        }
+        return;
+      }
+
+      if (needsBgBarClip && slot.el) {
+        const cX = Math.round(destX * dpr) / dpr;
+        const cY = Math.round(destY * dpr) / dpr;
+        const cW = Math.max(1, Math.round(destW * dpr)) / dpr;
+        const cH = Math.max(1, Math.round(destH * dpr)) / dpr;
+        slot.el.style.left = `${cX}px`;
+        slot.el.style.top = `${cY}px`;
+        slot.el.style.width = `${cW}px`;
+        slot.el.style.height = `${cH}px`;
+        slot.el.style.overflow = "hidden";
+        slot.el.style.borderRadius = "";
+        slot.el.style.zIndex = slot.bridgePreviewActive ? (slot.bridgeZIndex || "1") : "";
+        slot.el.style.opacity = slot.bridgePreviewActive ? "0.996" : "";
+        if (vid) {
+          vid.style.left = "0px";
+          vid.style.top = "0px";
+          vid.style.width = `${vw}px`;
+          vid.style.height = `${vh}px`;
+          vid.style.objectFit = "fill";
+          vid.style.transformOrigin = "0 0";
+          vid.style.transform = `translate3d(${localX - cX}px, ${localY - cY}px, 0) scale(${sx}, ${sy})`;
+        }
+      } else {
+        if (slot.el) {
+          slot.el.style.left = "0";
+          slot.el.style.top = "0";
+          slot.el.style.width = "100%";
+          slot.el.style.height = "100%";
+          slot.el.style.overflow = "";
+          slot.el.style.borderRadius = "";
+          slot.el.style.zIndex = slot.bridgePreviewActive ? (slot.bridgeZIndex || "1") : "";
+          slot.el.style.opacity = slot.bridgePreviewActive ? "0.996" : "";
+        }
+        if (vid) {
+          vid.style.left = "0px";
+          vid.style.top = "0px";
+          vid.style.width = `${vw}px`;
+          vid.style.height = `${vh}px`;
+          vid.style.objectFit = "fill";
+          vid.style.transformOrigin = "0 0";
+          vid.style.transform = transformStr;
+        }
       }
 
       const img = slot.imgEl;
       if (img) {
-        img.style.objectFit = (bgFitMode === "fit") ? "contain" : "cover";
-        img.style.objectPosition = "center center";
-        if (pin) {
-          img.style.left = `${pin.left - cur.left}px`;
-          img.style.top = `${pin.top - cur.top}px`;
-          img.style.width = `${pin.width}px`;
-          img.style.height = `${pin.height}px`;
+        if (slot.bridgePreviewActive) {
+          img.style.left = "0px";
+          img.style.top = "0px";
+          img.style.width = `${vw}px`;
+          img.style.height = `${vh}px`;
+          img.style.objectFit = "fill";
+          img.style.objectPosition = "center center";
+          img.style.transformOrigin = "0 0";
+          img.style.transform = vid ? vid.style.transform : transformStr;
         } else {
-          img.style.left = "0";
-          img.style.top = "0";
-          img.style.width = "100%";
-          img.style.height = "100%";
+          img.style.transform = "";
+          img.style.transformOrigin = "";
+          img.style.objectFit = (bgFitMode === "fit") ? "contain" : "cover";
+          img.style.objectPosition = "center center";
+          if (pin) {
+            img.style.left = `${pin.left - cur.left}px`;
+            img.style.top = `${pin.top - cur.top}px`;
+            img.style.width = `${pin.width}px`;
+            img.style.height = `${pin.height}px`;
+          } else {
+            img.style.left = "0";
+            img.style.top = "0";
+            img.style.width = "100%";
+            img.style.height = "100%";
+          }
         }
       }
     }
@@ -1403,11 +1645,23 @@
       this._displayedBgFitMode = (this._targetBgFitMode === "fit") ? "fit" : "fill";
       for (const slot of (this.bgSlots || [])) {
         slot.pinnedRect = null;
+        if (slot.fgBox) {
+          slot.fgBox.pinnedCanvasRect = null;
+        }
       }
       if (this.activeBgSlotIdx >= 0 && this.bgSlots[this.activeBgSlotIdx]) {
         this.bgSlots[this.activeBgSlotIdx].fitMode = this._displayedBgFitMode;
       }
       this._syncPinnedBgElementStyles();
+    }
+
+    _hasLiveStageScene() {
+      return Boolean(
+        this.layout &&
+        !this.layout.disabled &&
+        this.canvasEl &&
+        this.canvasEl.style.display !== "none"
+      );
     }
 
     _cancelPendingSceneCommit() {
@@ -1416,9 +1670,22 @@
         this._pendingSceneTimer = null;
       }
       this._pendingLayoutMsg = null;
+      if (this._pendingScene) {
+        if (this._pendingScene.pairTimer !== null) {
+          clearTimeout(this._pendingScene.pairTimer);
+        }
+        if (this._pendingScene.safetyTimer !== null) {
+          clearTimeout(this._pendingScene.safetyTimer);
+        }
+        this._pendingScene = null;
+      }
     }
 
     _flushPendingSceneCommit(fromVideoFrameReady) {
+      if (this._pendingScene) {
+        this._commitPendingScene(fromVideoFrameReady);
+        return;
+      }
       if (this._pendingSceneTimer !== null) {
         clearTimeout(this._pendingSceneTimer);
         this._pendingSceneTimer = null;
@@ -1446,6 +1713,217 @@
           this._applyState(this.state, /*skipBgMedia=*/true);
         }
       }
+    }
+
+    _refreshPendingSceneSafetyTimer(scene, timeoutMs) {
+      if (!scene || this._pendingScene !== scene) return;
+      if (scene.safetyTimer !== null) {
+        clearTimeout(scene.safetyTimer);
+        scene.safetyTimer = null;
+      }
+      const now = performance.now();
+      const remainingToHardCap = Math.max(250, scene.hardDeadlineMs - now);
+      const delay = Math.min(timeoutMs, remainingToHardCap);
+      scene.safetyTimer = setTimeout(() => {
+        if (this._pendingScene === scene) {
+          this._commitPendingScene(false);
+        }
+      }, delay);
+    }
+
+    _checkPendingSceneReady(scene) {
+      if (!scene || this._pendingScene !== scene) return;
+      if (scene.bgReady && scene.fgReady) {
+        this._commitPendingScene(true);
+      }
+    }
+
+    _commitPendingScene(fromMediaReady) {
+      const scene = this._pendingScene;
+      if (!scene) return;
+      if (scene.pairTimer !== null) {
+        clearTimeout(scene.pairTimer);
+        scene.pairTimer = null;
+      }
+      if (scene.safetyTimer !== null) {
+        clearTimeout(scene.safetyTimer);
+        scene.safetyTimer = null;
+      }
+      this._pendingScene = null;
+
+      const layoutMsg = scene.layoutMsg;
+      const stateMsg = scene.stateMsg || this.state;
+
+      if (fromMediaReady) {
+        this._unpinBgGeometry();
+      } else if (layoutMsg && !layoutMsg.disabled &&
+                 this.displayedBgMediaId && scene.bgId &&
+                 this.displayedBgMediaId !== scene.bgId &&
+                 !this._pinnedBgViewportRect) {
+        this._pinnedBgViewportRect = { ...this._appliedCanvasRect };
+        if (this.activeBgSlotIdx >= 0 && this.bgSlots[this.activeBgSlotIdx]) {
+          this.bgSlots[this.activeBgSlotIdx].pinnedRect = { ...this._appliedCanvasRect };
+        }
+      }
+
+      if (stateMsg) {
+        this.state = stateMsg;
+      }
+
+      if (layoutMsg) {
+        // If incoming scene had a background media preload already started/completed (`scene.bgStarted`),
+        // or incoming foreground still was spliced onto the shared persistent `bgMseChannel` (`scene.fgOnUnderlay`),
+        // skip `_applyBackgroundMedia` during `_applyLayout` & `_applyState`; otherwise clear outgoing background on this frame!
+        const skipBg = Boolean((scene.bgId && scene.bgStarted) || scene.fgOnUnderlay);
+        this._applyLayout(layoutMsg, skipBg);
+        if (stateMsg) {
+          this._applyState(stateMsg, /*skipBgMedia=*/true, /*skipFgIfAlreadyReady=*/Boolean(scene.fgId && scene.fgReady));
+        }
+      } else if (stateMsg) {
+        this._applyState(stateMsg, /*skipBgMedia=*/Boolean(scene.fgOnUnderlay), /*skipFgIfAlreadyReady=*/Boolean(scene.fgId && scene.fgReady));
+      }
+    }
+
+    _ensureStagingSlideImageRecord(spec) {
+      if (!spec || !this.widgetsLayerEl) return null;
+      const existing = this.widgetDomMap.get(spec.id);
+      if (existing && existing.spec && existing.spec.kind === "slideImage") {
+        return existing;
+      }
+      return this._createSlideImageWidgetRecord(spec, "1", this.widgetsLayerEl, /*deferBorder=*/true);
+    }
+
+    _drivePendingScenePreload(scene) {
+      if (!scene || this._pendingScene !== scene) return;
+
+      // 1. Pre-decode incoming background media (if required) while outgoing scene stays untouched
+      if (!scene.bgReady && scene.bgId) {
+        const bgEntry = this._resolveMediaEntry(scene.bgId);
+        if (bgEntry && (bgEntry.url || bgEntry.fmp4 || bgEntry.mseVideo)) {
+          if (!scene.bgStarted) {
+            scene.bgStarted = true;
+            this._targetBgFitMode = scene.bgFitMode;
+            this._applyBackgroundMedia(scene.bgId, false, () => {
+              if (this._pendingScene !== scene) return;
+              scene.bgReady = true;
+              this._checkPendingSceneReady(scene);
+            });
+          }
+        } else {
+          this.activeBgMediaId = scene.bgId;
+          this.targetBgMediaId = scene.bgId;
+          this._yieldKeepAwakeVideoNow();
+          this._syncKeepAwakeVideoYield();
+        }
+      }
+
+      // 2. Pre-decode incoming foreground slide media (if required) while outgoing scene stays untouched
+      if (!scene.fgReady && scene.fgId && scene.slideImgSpec) {
+        const fgEntry = this._resolveMediaEntry(scene.fgId);
+        if (fgEntry && (fgEntry.url || fgEntry.fmp4 || fgEntry.mseVideo)) {
+          if (!scene.fgStarted) {
+            const effLayout = scene.layoutMsg || this.layout;
+            // When Chromecast has NO background media on the incoming scene (`!scene.bgId`) and the foreground
+            // slide is a 4K still fMP4, splice it directly onto the persistent `bgMseChannel` (`SurfaceControl` Plane -1)!
+            // That avoids creating a 2nd `<video>` / 2nd `MediaCodec` and completely eliminates the `TextureOwner -> SurfaceControl`
+            // black gap on `Video BG -> Foreground Image` and `Foreground Image -> Video BG` deck switches!
+            if (!this.useHttpMedia && !scene.bgId && fgEntry.fmp4 && !isVideoFileId(scene.fgId) &&
+                this.bgMseChannel && !this.bgMseChannel.failed) {
+              const rec = this._ensureStagingSlideImageRecord(scene.slideImgSpec);
+              scene.fgStarted = true;
+              scene.fgOnUnderlay = true;
+              this._applyUnderlayForegroundStill(rec, scene.slideImgSpec, effLayout, scene.fgId, fgEntry, () => {
+                if (this._pendingScene !== scene) return;
+                scene.fgReady = true;
+                this._checkPendingSceneReady(scene);
+              });
+            } else {
+              const rec = this._ensureStagingSlideImageRecord(scene.slideImgSpec);
+              if (!rec) {
+                scene.fgReady = true;
+              } else {
+                scene.fgStarted = true;
+                const startEpoch = (scene.stateMsg && Number(scene.stateMsg.foregroundMediaStartEpochMs)) || 0;
+                this._applyForegroundMedia(rec, scene.fgId, startEpoch, () => {
+                  if (this._pendingScene !== scene) return;
+                  scene.fgReady = true;
+                  this._checkPendingSceneReady(scene);
+                });
+              }
+            }
+          }
+        } else {
+          this._yieldKeepAwakeVideoNow();
+          this._syncKeepAwakeVideoYield();
+        }
+      }
+
+      this._checkPendingSceneReady(scene);
+    }
+
+    _beginPendingScenePreload(scene) {
+      if (!scene || this._pendingScene !== scene) return;
+      scene.awaitingStatePair = false;
+      if (scene.pairTimer !== null) {
+        clearTimeout(scene.pairTimer);
+        scene.pairTimer = null;
+      }
+
+      const effLayout = scene.layoutMsg || this.layout;
+      const effState = scene.stateMsg || this.state;
+      if (!effLayout || effLayout.disabled) {
+        this._commitPendingScene(true);
+        return;
+      }
+
+      const canvas = effLayout.canvas || {};
+      const clearBg = Boolean(effState && effState.clearBackground);
+      const clearFg = Boolean(effState && effState.clearForeground);
+      const nextBgId = (!clearBg && scene.layoutMsg) ? (canvas.backgroundImage || "") : "";
+      const nextBgFitMode = (canvas.backgroundFitMode === "fit") ? "fit" : "fill";
+
+      const widgets = Array.isArray(effLayout.widgets) ? effLayout.widgets : [];
+      let slideImgSpec = null;
+      for (const w of widgets) {
+        if (w && w.kind === "slideImage") {
+          slideImgSpec = w;
+          break;
+        }
+      }
+      const nextFgId = (slideImgSpec && !clearFg && effState) ? (effState.foregroundImage || "") : "";
+
+      const bgAlreadyShown =
+        !nextBgId ||
+        (nextBgId === this.displayedBgMediaId &&
+         this.activeBgSlotIdx >= 0 &&
+         this.bgSlots[this.activeBgSlotIdx] &&
+         this.bgSlots[this.activeBgSlotIdx].el.style.display !== "none");
+
+      const curSlideRec = slideImgSpec ? this.widgetDomMap.get(slideImgSpec.id) : null;
+      const fgAlreadyShown =
+        !nextFgId ||
+        Boolean(curSlideRec &&
+                curSlideRec.displayedMediaId === nextFgId &&
+                (curSlideRec.el.style.display !== "none" ||
+                 (curSlideRec.activeMode === "underlay-mse" && this.activeBgMode === "mse-fg" &&
+                  this.bgSlots[0] && this.bgSlots[0].el.style.display !== "none")));
+
+      scene.bgId = nextBgId;
+      scene.bgFitMode = nextBgFitMode;
+      scene.slideImgSpec = slideImgSpec;
+      scene.fgId = nextFgId;
+      scene.bgReady = bgAlreadyShown;
+      scene.fgReady = fgAlreadyShown;
+
+      if (scene.bgReady && scene.fgReady) {
+        this._commitPendingScene(true);
+        return;
+      }
+
+      const bgCached = scene.bgReady || Boolean(this._resolveMediaEntry(nextBgId));
+      const fgCached = scene.fgReady || Boolean(this._resolveMediaEntry(nextFgId));
+      this._refreshPendingSceneSafetyTimer(scene, (bgCached && fgCached) ? 1800 : 2800);
+      this._drivePendingScenePreload(scene);
     }
 
     handleMessage(msg, replyFn) {
@@ -1627,8 +2105,8 @@
             finish();
           }
         } else if (backupTimer === null) {
-          // True fallback only if an embedded WebView never dispatches requestVideoFrameCallback
-          backupTimer = setTimeout(() => finish(), 600);
+          // Fallback when an embedded WebView suppresses requestVideoFrameCallback (e.g. while occluded behind an outgoing slide)
+          backupTimer = setTimeout(() => finish(), 120);
         }
       };
 
@@ -1717,6 +2195,9 @@
       if (canvasEl.style.display !== "none") {
         canvasEl.style.display = "none";
       }
+      canvasEl.style.backgroundColor = "";
+      canvasEl.style.opacity = "";
+      canvasEl.style.zIndex = "";
       if (canvasEl.width > 1 || canvasEl.height > 1) {
         canvasEl.width = 1;
         canvasEl.height = 1;
@@ -1752,12 +2233,19 @@
         _geomTimer: null,
         _spliceRvfc: null,
         _spliceTimer: null,
+        _spliceCleanup: null,
+        _spliceWaitActive: false,
         failed: false
       };
     }
 
     _cancelMseSpliceWait(mse) {
       if (!mse) return;
+      if (typeof mse._spliceCleanup === "function") {
+        const fn = mse._spliceCleanup;
+        mse._spliceCleanup = null;
+        fn();
+      }
       if (mse._spliceRvfc !== null && mse.videoEl && typeof mse.videoEl.cancelVideoFrameCallback === "function") {
         try { mse.videoEl.cancelVideoFrameCallback(mse._spliceRvfc); } catch (_) {}
       }
@@ -1766,6 +2254,7 @@
         clearTimeout(mse._spliceTimer);
         mse._spliceTimer = null;
       }
+      mse._spliceWaitActive = false;
     }
 
     _stopMseLoopFeeder(mse) {
@@ -1949,6 +2438,9 @@
       mse.cycleBaseOffsetSec = 0;
       mse.bufferedEndEstSec = 0;
       mse._stillSnapPts = -1;
+      mse._coldStartPreRolling = false;
+      mse._splicePreRollState = null;
+      mse._spliceWaitActive = false;
       mse.failed = false;
       if (mse.sourceBuffer) {
         mse.sourceBuffer.onupdateend = null;
@@ -2000,16 +2492,16 @@
           const pollFrame = (_now, meta) => {
             if (done) return;
             const mediaTime = (meta && typeof meta.mediaTime === "number") ? meta.mediaTime : vid.currentTime;
-            if (mediaTime + 0.025 >= segStartPts) {
+            if (mediaTime + 0.05 >= segStartPts) {
               applyOnce();
             } else {
               mse._geomRvfc = vid.requestVideoFrameCallback(pollFrame);
             }
           };
           mse._geomRvfc = vid.requestVideoFrameCallback(pollFrame);
-          mse._geomTimer = setTimeout(applyOnce, 360);
+          mse._geomTimer = setTimeout(applyOnce, 900);
         } else {
-          mse._geomTimer = setTimeout(applyOnce, 90);
+          mse._geomTimer = setTimeout(applyOnce, 120);
         }
       };
 
@@ -2022,7 +2514,7 @@
           if (!mse.pendingItem) return;
           try {
             sb = mse.mediaSource.addSourceBuffer(mse.pendingItem.fmp4.codec);
-            sb.mode = "sequence";
+            sb.mode = "segments";
             mse.lastCodec = mse.pendingItem.fmp4.codec;
             mse.sourceBuffer = sb;
           } catch (err) {
@@ -2037,16 +2529,18 @@
 
         sb.onupdateend = () => {
           if (mse.failed || mse.sourceBuffer !== sb) return;
+          let didSnapSeek = false;
           if (mse._stillSnapPts >= 0) {
             const snapTo = mse._stillSnapPts;
             mse._stillSnapPts = -1;
+            didSnapSeek = true;
             try { vid.currentTime = snapTo; } catch (_) {}
           }
           if (vid.paused) {
             const p = vid.play();
             if (p && typeof p.catch === "function") p.catch(() => {});
           }
-          if (!mse.pendingItem && sb.buffered && sb.buffered.length > 0) {
+          if (!didSnapSeek && !vid.seeking && !mse.pendingItem && sb.buffered && sb.buffered.length > 0) {
             const bufEnd = sb.buffered.end(sb.buffered.length - 1);
             if ((bufEnd - vid.currentTime) > 0.75) {
               try { vid.currentTime = Math.max(0, bufEnd - 0.28); } catch (_) {}
@@ -2081,20 +2575,36 @@
 
         const item = mse.pendingItem;
         mse.pendingItem = null;
-        let segStartPts = (sb.buffered && sb.buffered.length > 0)
+        const prevEnd = (sb.buffered && sb.buffered.length > 0)
           ? sb.buffered.end(sb.buffered.length - 1)
           : 0;
+        const firstPts = (item.fmp4 && Number.isFinite(item.fmp4.firstPtsSec)) ? item.fmp4.firstPtsSec : 0;
+        let segStartPts = firstPts;
 
         try {
-          if (sb.mode !== "sequence") {
-            const prevEnd = (sb.buffered && sb.buffered.length > 0) ? sb.buffered.end(sb.buffered.length - 1) : 0;
-            const snapPts = prevEnd > 0 ? (Math.ceil(prevEnd) + 2.0) : 0;
-            sb.mode = "sequence";
-            sb.timestampOffset = snapPts;
+          if (sb.mode !== "segments") {
+            sb.mode = "segments";
             mse.lastInitBytes = null;
-            mse.appendedSegments = [];
-            segStartPts = snapPts;
-            if (snapPts > 0) mse._stillSnapPts = snapPts;
+          }
+          if (prevEnd > 0) {
+            if (mse.streamKind !== "still") {
+              // Disjoint forward jump after a looping video so trailing B-frames are never overlapped
+              segStartPts = Math.ceil(prevEnd) + 2.0;
+              mse.lastInitBytes = null;
+              mse.appendedSegments = [];
+              mse._stillSnapPts = segStartPts;
+            } else {
+              // Contiguous append onto open still timeline (0-gap slide advance)
+              segStartPts = prevEnd;
+              const curT = (Number.isFinite(vid.currentTime) && vid.currentTime >= 0) ? vid.currentTime : 0;
+              if ((segStartPts - curT) > 0.65) {
+                mse._stillSnapPts = segStartPts;
+              }
+            }
+            sb.timestampOffset = segStartPts - firstPts;
+          } else {
+            segStartPts = firstPts;
+            sb.timestampOffset = 0;
           }
           mse.streamKind = "still";
           const sameInit = uint8ArraysEqual(mse.lastInitBytes, item.fmp4.initBytes);
@@ -2130,16 +2640,26 @@
         setMseZ(zIndexStr);
         vid.style.opacity = "1";
         vid.style.display = "block";
-        if (mse.streamKind === "still" && mse.activeMediaId === mediaId && !mse.pendingItem) {
-          if (typeof onSegmentGeometryCommit === "function") {
-            onSegmentGeometryCommit(fmp4.contentRect || null);
+        if (mse.streamKind === "still" && mse.activeMediaId === mediaId) {
+          if (mse.pendingItem && mse.pendingItem.mediaId === mediaId) {
+            mse.pendingItem.onSegmentGeometryCommit = chainCallbacks(
+              mse.pendingItem.onSegmentGeometryCommit,
+              onSegmentGeometryCommit
+            );
+            if (typeof onFirstFrameReady === "function") onFirstFrameReady();
+            return true;
           }
-          if (vid.paused) {
-            const p = vid.play();
-            if (p && typeof p.catch === "function") p.catch(() => {});
+          if (!mse.pendingItem) {
+            if (typeof onSegmentGeometryCommit === "function") {
+              onSegmentGeometryCommit(fmp4.contentRect || null);
+            }
+            if (vid.paused) {
+              const p = vid.play();
+              if (p && typeof p.catch === "function") p.catch(() => {});
+            }
+            if (typeof onFirstFrameReady === "function") onFirstFrameReady();
+            return true;
           }
-          if (typeof onFirstFrameReady === "function") onFirstFrameReady();
-          return true;
         }
         mse.activeMediaId = mediaId;
         mse.pendingItem = { mediaId, fmp4, onFallbackNeeded, onSegmentGeometryCommit };
@@ -2166,11 +2686,14 @@
       vid.volume = 0;
       vid.loop = false;
 
-      if (hasOtherLayerVisible) {
-        // Hold outgoing non-MSE layer visible until MSE decodes Frame 0, then hand off cleanly
-        setMseZ(zIndexStr === "0" ? "0" : "1");
+      const holdBehindOutgoing = Boolean(hasOtherLayerVisible || this._hasLiveStageScene());
+      if (holdBehindOutgoing) {
+        // Hold outgoing scene visible without painting an uninitialized black <video> box until MSE decodes Frame 0
+        setMseZ(zIndexStr === "0" ? "0" : (hasOtherLayerVisible ? "1" : zIndexStr));
         vid.style.opacity = "0.004";
         vid.style.display = "block";
+        const hasCompetingDecoder = (zIndexStr !== "0" && this.activeBgSlotIdx >= 0) ||
+                                    (zIndexStr === "0" && this._hasActiveForegroundVideoDecoder());
         this._armVideoFirstFrame(
           vid,
           () => {
@@ -2186,10 +2709,10 @@
             mse.failed = true;
             if (typeof onFallbackNeeded === "function") onFallbackNeeded();
           },
-          0
+          hasCompetingDecoder ? 850 : 0
         );
       } else {
-        // Cold start: place directly at opacity 1 so Android TV allocates the 4K hardware underlay immediately
+        // Cold start from initial waiting screen: place directly at opacity 1 for immediate 4K underlay promotion
         setMseZ(zIndexStr);
         vid.style.opacity = "1";
         vid.style.display = "block";
@@ -2224,32 +2747,84 @@
         if (mse.clipEl) mse.clipEl.style.zIndex = z;
       };
 
-      const armSpliceFramePresentation = (targetPts, cb) => {
+      const executePrimedVideoStart = (targetPts, isSpliceFromLiveFrames, readyCb) => {
         this._cancelMseSpliceWait(mse);
-        if (typeof cb !== "function") return;
+        mse._spliceWaitActive = true;
+
         let done = false;
+        let rvfcId = null;
+        let fallbackTimer = null;
+
+        const cleanupListeners = () => {
+          vid.removeEventListener("loadeddata", onColdFrameReady);
+          vid.removeEventListener("canplay", onColdFrameReady);
+          if (rvfcId !== null && typeof vid.cancelVideoFrameCallback === "function") {
+            try { vid.cancelVideoFrameCallback(rvfcId); } catch (_) {}
+            rvfcId = null;
+          }
+          if (fallbackTimer !== null) {
+            clearTimeout(fallbackTimer);
+            fallbackTimer = null;
+          }
+        };
+
         const finishOnce = () => {
           if (done) return;
           done = true;
-          this._cancelMseSpliceWait(mse);
-          cb();
+          mse._spliceCleanup = null;
+          cleanupListeners();
+          mse._spliceWaitActive = false;
+          setMseZ(zIndexStr);
+          vid.style.opacity = "1";
+          vid.style.display = "block";
+          if (!mse.failed && mse.streamKind === "loopVideo" && !mse.pendingLoopSwitch && vid.paused) {
+            this._safePlayVideo(vid);
+          }
+          if (typeof readyCb === "function") {
+            readyCb();
+          }
         };
+
+        function onColdFrameReady() {
+          if (done || isSpliceFromLiveFrames) return;
+          if (!vid.seeking && vid.readyState >= 2 && (vid.currentTime + 0.12 >= targetPts)) {
+            finishOnce();
+          }
+        }
+
+        mse._spliceCleanup = () => {
+          done = true;
+          cleanupListeners();
+          mse._spliceWaitActive = false;
+        };
+
+        // Live-play seek after >= 2.85s SourceBuffer pre-roll (identical to Video -> Video!):
+        // Because all Cast videos & stills share a uniform 16:9 BT.709 canvas (`scale(1, 1)`),
+        // Frame 0 enters motion immediately with zero frozen Frame-0 pause, zero SurfaceControl
+        // aspect stretching, and zero HAL_DATASPACE color-matrix bright flash.
         if (typeof vid.requestVideoFrameCallback === "function") {
-          const poll = (_now, meta) => {
+          const pollFrame0 = (_now, meta) => {
             if (done) return;
             const mt = (meta && typeof meta.mediaTime === "number") ? meta.mediaTime : vid.currentTime;
-            // Incoming video is spliced >= 2.0s ahead of outgoing buffer end, so `mt >= targetPts - 0.25`
-            // can ONLY match decoded frames of the incoming video (never outgoing frames).
-            if (mt + 0.25 >= targetPts) {
+            if (mt + 0.10 >= targetPts) {
               finishOnce();
-            } else {
-              mse._spliceRvfc = vid.requestVideoFrameCallback(poll);
+              return;
             }
+            rvfcId = vid.requestVideoFrameCallback(pollFrame0);
           };
-          mse._spliceRvfc = vid.requestVideoFrameCallback(poll);
-          mse._spliceTimer = setTimeout(finishOnce, 600);
-        } else {
-          mse._spliceTimer = setTimeout(finishOnce, 90);
+          rvfcId = vid.requestVideoFrameCallback(pollFrame0);
+        }
+        if (!isSpliceFromLiveFrames) {
+          vid.addEventListener("loadeddata", onColdFrameReady);
+          vid.addEventListener("canplay", onColdFrameReady);
+        }
+        fallbackTimer = setTimeout(finishOnce, isSpliceFromLiveFrames ? 400 : 480);
+
+        if (isSpliceFromLiveFrames || (targetPts > 0.001 && vid.currentTime < targetPts)) {
+          try { vid.currentTime = targetPts; } catch (_) {}
+        }
+        if (vid.style.display === "block") {
+          this._safePlayVideo(vid);
         }
       };
 
@@ -2278,7 +2853,9 @@
         const activeStartPts = segs[activeIdx].startPts;
         const pruneEnd = activeStartPts - 0.15;
         if (pruneEnd <= start0 + 0.20) return false;
-        if (!force && (activeStartPts - start0) < 4.0) return false;
+        // Keep >= 16s of history before running background SourceBuffer.remove() so coded-frame removal
+        // never contends with the first several seconds of playback after an Image -> Video deck switch.
+        if (!force && (activeStartPts - start0) < 16.0) return false;
 
         try {
           sb.remove(start0, pruneEnd);
@@ -2321,6 +2898,7 @@
 
             // If superseded by a newer deck switch while appending, skip seeking and process latest switch immediately
             if (mse.pendingLoopSwitch) {
+              mse._splicePreRollState = null;
               pumpLoopQueue();
               return;
             }
@@ -2336,24 +2914,27 @@
             mse.bufferedEndEstSec = actualEnd;
             mse._gapStallTicks = 0;
 
-            if (commit.hasLiveFrames) {
-              if (typeof commit.onSpliceFrameReady === "function") {
-                armSpliceFramePresentation(actualStart, commit.onSpliceFrameReady);
-              }
-              try { vid.currentTime = actualStart; } catch (_) {}
-            } else {
-              if (actualStart > 0.001 && vid.currentTime < actualStart) {
-                try { vid.currentTime = actualStart; } catch (_) {}
-              }
-              if (typeof commit.onSpliceFrameReady === "function") {
-                commit.onSpliceFrameReady();
-              }
+            // Pre-roll >= 2.8s (exceeding steady-state `targetAhead = 2.2s` by > 0.6s) into SourceBuffer
+            // BEFORE seeking/playing so ChunkDemuxer does ZERO `appendBuffer` work during the first ~1s of motion!
+            const targetPreRoll = 2.85;
+            const maxPreRollFrags = 5;
+
+            if ((actualEnd - actualStart) < targetPreRoll && maxPreRollFrags > 1) {
+              mse._splicePreRollState = {
+                hasLiveFrames: commit.hasLiveFrames,
+                spliceStartPts: actualStart,
+                targetPreRollSec: targetPreRoll,
+                fragsAppended: 1,
+                maxFrags: maxPreRollFrags,
+                onSpliceFrameReady: commit.onSpliceFrameReady
+              };
+              pumpLoopQueue();
+              return;
             }
-            if (vid.paused && vid.style.display === "block") {
-              const p = vid.play();
-              if (p && typeof p.catch === "function") p.catch(() => {});
-            }
-            pumpLoopQueue();
+
+            mse._coldStartPreRolling = false;
+            mse._splicePreRollState = null;
+            executePrimedVideoStart(actualStart, commit.hasLiveFrames, commit.onSpliceFrameReady);
             return;
           }
 
@@ -2366,9 +2947,28 @@
             }
             mse.appendedSegments.push({ startPts: feed.startPts, endPts: segEnd });
             mse.bufferedEndEstSec = segEnd;
+
+            if (mse._splicePreRollState) {
+              const pr = mse._splicePreRollState;
+              pr.fragsAppended++;
+              const bufferedNewSec = segEnd - pr.spliceStartPts;
+              if (bufferedNewSec < pr.targetPreRollSec && pr.fragsAppended < pr.maxFrags) {
+                pumpLoopQueue();
+                return;
+              }
+              mse._splicePreRollState = null;
+              mse._coldStartPreRolling = false;
+              executePrimedVideoStart(pr.spliceStartPts, pr.hasLiveFrames, pr.onSpliceFrameReady);
+              return;
+            }
+
+            if (mse._coldStartPreRolling) {
+              mse._coldStartPreRolling = false;
+            }
           }
 
-          if (vid.paused && vid.style.display === "block") {
+          if (!mse._coldStartPreRolling && !mse._splicePreRollState && !mse._spliceWaitActive &&
+              vid.paused && vid.style.display === "block") {
             const p = vid.play();
             if (p && typeof p.catch === "function") p.catch(() => {});
           }
@@ -2461,7 +3061,7 @@
         }
 
         const asset = mse.loopAsset;
-        if (mse.streamKind !== "loopVideo" || !asset || mse._pendingSpliceCommit || mse._inFlightFeed) {
+        if (mse.streamKind !== "loopVideo" || !asset || mse._pendingSpliceCommit || mse._inFlightFeed || mse._spliceWaitActive) {
           return;
         }
         if (!sb.buffered || sb.buffered.length === 0) {
@@ -2472,9 +3072,13 @@
         const latestRangeStart = sb.buffered.start(lastRangeIdx);
         const actualBufEnd = sb.buffered.end(lastRangeIdx);
         const curTime = (Number.isFinite(vid.currentTime) && vid.currentTime >= 0) ? vid.currentTime : 0;
-        const effectivePlayhead = Math.max(curTime, latestRangeStart);
+        const effectivePlayhead = mse._splicePreRollState
+          ? mse._splicePreRollState.spliceStartPts
+          : Math.max(curTime, latestRangeStart);
         const ahead = actualBufEnd - effectivePlayhead;
-        const targetAhead = Math.min(2.4, Math.max(1.5, asset.durationSec * 0.3));
+        const targetAhead = mse._splicePreRollState
+          ? (mse._splicePreRollState.targetPreRollSec + 0.25)
+          : Math.min(2.2, Math.max(1.4, asset.durationSec * 0.3));
 
         if (ahead < targetAhead) {
           try {
@@ -2529,11 +3133,11 @@
             if (!sb || sb.updating || mse._pendingSpliceCommit || !sb.buffered || sb.buffered.length === 0) {
               return;
             }
-            if (vid.paused && !vid.seeking) {
+            if (!mse._coldStartPreRolling && !mse._splicePreRollState && !mse._spliceWaitActive && vid.paused && !vid.seeking) {
               const p = vid.play();
               if (p && typeof p.catch === "function") p.catch(() => {});
             }
-            if (!vid.seeking) {
+            if (!mse._coldStartPreRolling && !mse._splicePreRollState && !mse._spliceWaitActive && !vid.seeking) {
               const ct = (Number.isFinite(vid.currentTime) && vid.currentTime >= 0) ? vid.currentTime : 0;
               let insideRange = false;
               for (let r = 0; r < sb.buffered.length; r++) {
@@ -2567,15 +3171,39 @@
         vid.style.opacity = "1";
         vid.style.display = "block";
         ensureLoopWatchers();
-        if (mse.streamKind === "loopVideo" && mse.activeMediaId === mediaId && !mse.pendingLoopSwitch) {
-          if (vid.paused) {
-            const p = vid.play();
-            if (p && typeof p.catch === "function") p.catch(() => {});
+        if (mse.activeMediaId === mediaId) {
+          if (mse.pendingLoopSwitch && mse.pendingLoopSwitch.mediaId === mediaId) {
+            mse.pendingLoopSwitch.onSpliceFrameReady = chainCallbacks(
+              mse.pendingLoopSwitch.onSpliceFrameReady,
+              onSpliceFrameReady
+            );
+            return true;
           }
-          pumpLoopQueue();
-          if (typeof onSpliceFrameReady === "function") onSpliceFrameReady();
-          return true;
+          if (mse._pendingSpliceCommit) {
+            mse._pendingSpliceCommit.onSpliceFrameReady = chainCallbacks(
+              mse._pendingSpliceCommit.onSpliceFrameReady,
+              onSpliceFrameReady
+            );
+            return true;
+          }
+          if (mse._splicePreRollState) {
+            mse._splicePreRollState.onSpliceFrameReady = chainCallbacks(
+              mse._splicePreRollState.onSpliceFrameReady,
+              onSpliceFrameReady
+            );
+            return true;
+          }
+          if (mse.streamKind === "loopVideo" && !mse._spliceWaitActive) {
+            if (vid.paused) {
+              const p = vid.play();
+              if (p && typeof p.catch === "function") p.catch(() => {});
+            }
+            pumpLoopQueue();
+            if (typeof onSpliceFrameReady === "function") onSpliceFrameReady();
+            return true;
+          }
         }
+        this._cancelMseSpliceWait(mse);
         mse.activeMediaId = mediaId;
         mse.pendingLoopSwitch = { mediaId, mseVideo, onSpliceFrameReady, onFallbackNeeded };
         pumpLoopQueue();
@@ -2589,10 +3217,11 @@
       mse.mediaSource = ms;
       mse.objectUrl = objUrl;
       mse.activeMediaId = mediaId;
+      mse._coldStartPreRolling = true;
       mse.pendingLoopSwitch = {
         mediaId,
         mseVideo,
-        onSpliceFrameReady: null,
+        onSpliceFrameReady,
         onFallbackNeeded
       };
 
@@ -2603,33 +3232,18 @@
       vid.loop = false;
       ensureLoopWatchers();
 
-      if (hasOtherLayerVisible) {
-        setMseZ("0");
-        vid.style.opacity = "0.004";
-        vid.style.display = "block";
-        this._armVideoFirstFrame(
-          vid,
-          () => {
-            if (mse.mediaSource !== ms) return;
-            setMseZ(zIndexStr);
-            vid.style.opacity = "1";
-            vid.style.display = "block";
-            if (typeof onSpliceFrameReady === "function") onSpliceFrameReady();
-          },
-          () => {
-            if (mse.mediaSource !== ms) return;
-            this._teardownMseChannel(mse);
-            mse.failed = true;
-            if (typeof onFallbackNeeded === "function") onFallbackNeeded();
-          },
-          0
-        );
-      } else {
-        setMseZ(zIndexStr);
-        vid.style.opacity = "1";
-        vid.style.display = "block";
-        if (typeof onSpliceFrameReady === "function") onSpliceFrameReady();
+      const opaqueBlackBehind = !hasOtherLayerVisible &&
+        this._isOpaqueBlackLayoutCanvas(this.layout, Boolean(this.state && this.state.clearBackground));
+      if (hasOtherLayerVisible && this.activeBgSlotIdx === 1 && this.bgSlots[1] && this.bgSlots[0]) {
+        // Keep outgoing slotB above slotA so slotA.videoEl can initialize directly at opacity 1 on SurfaceControl!
+        this.bgSlots[1].el.style.zIndex = "1";
+        this.bgSlots[0].el.style.zIndex = "0";
       }
+      setMseZ(zIndexStr);
+      // Avoid opacity: 0.004 whenever behind an outgoing slotB or on an opaque #000000 stage so Android TV
+      // binds MediaCodec directly to SurfaceControl (Plane -1) from Frame 0 without TextureOwner promotion jitter!
+      vid.style.opacity = (!this._hasLiveStageScene() || hasOtherLayerVisible || opaqueBlackBehind) ? "1" : "0.004";
+      vid.style.display = "block";
 
       ms.onsourceopen = () => {
         if (mse.mediaSource !== ms) return;
@@ -2638,8 +3252,8 @@
       vid._loadedSrc = objUrl;
       vid.src = objUrl;
       try { vid.load(); } catch (_) {}
-      const p = vid.play();
-      if (p && typeof p.catch === "function") p.catch(() => {});
+      // Stay paused during SourceBuffer pre-roll; `executePrimedVideoStart` starts playback once >= 2.8s
+      // is buffered, 4 initial frames are decoded (`readyState >= 3`), and DOM/CSS layout has painted.
       return true;
     }
 
@@ -2681,14 +3295,25 @@
           fitMode: "fill",
           videoWidth: 1920,
           videoHeight: 1080,
-          pinnedRect: null
+          contentRect: null,
+          pinnedRect: null,
+          fgBox: null,
+          bridgePreviewActive: false,
+          bridgeObjectUrl: "",
+          bridgeZIndex: ""
         };
 
         const onNaturalResize = () => {
+          // When streaming via `bgMseChannel`, segment dimensions & fitMode are committed atomically
+          // on `requestVideoFrameCallback`, preventing early demuxer `resize` events (e.g. 3840 -> 1920)
+          // from stretching the outgoing frame before the spliced video frame presents!
+          if (idx === 0 && this.bgMseChannel && this.bgMseChannel.mediaSource) {
+            return;
+          }
           if (bv.videoWidth > 1 && bv.videoHeight > 1) {
             slot.videoWidth = bv.videoWidth;
             slot.videoHeight = bv.videoHeight;
-            if (this.activeBgSlotIdx === idx && (this.activeBgMode === "video" || this.activeBgMode === "mse")) {
+            if (this.activeBgSlotIdx === idx && this.activeBgMode === "video") {
               this._displayedBgVideoWidth = bv.videoWidth;
               this._displayedBgVideoHeight = bv.videoHeight;
             }
@@ -2770,7 +3395,15 @@
 
     _resetBgSlot(slot, teardownMse) {
       if (!slot) return;
+      slot.bridgePreviewActive = false;
+      slot.bridgeZIndex = "";
+      if (slot.bridgeObjectUrl) {
+        try { URL.revokeObjectURL(slot.bridgeObjectUrl); } catch (_) {}
+        slot.bridgeObjectUrl = "";
+      }
       if (slot.imgEl) {
+        slot.imgEl.style.transform = "";
+        slot.imgEl.style.transformOrigin = "";
         if (slot.imgEl.style.display !== "none") {
           slot.imgEl.style.display = "none";
         }
@@ -2784,13 +3417,27 @@
       if (slot.videoEl) {
         this._resetVideoElement(slot.videoEl);
       }
+      slot.contentRect = null;
       slot.pinnedRect = null;
-      if (slot.el && slot.el.style.display !== "none") {
-        slot.el.style.display = "none";
+      slot.fgBox = null;
+      if (slot.el) {
+        slot.el.style.left = "0";
+        slot.el.style.top = "0";
+        slot.el.style.width = "100%";
+        slot.el.style.height = "100%";
+        slot.el.style.overflow = "";
+        slot.el.style.borderRadius = "";
+        slot.el.style.zIndex = "";
+        slot.el.style.opacity = "";
+        slot.el.style.backgroundColor = "";
+        if (slot.el.style.display !== "none") {
+          slot.el.style.display = "none";
+        }
       }
     }
 
     _clearBackgroundElements() {
+      this._bgBridgeGen = (this._bgBridgeGen || 0) + 1;
       this._cancelPendingSceneCommit();
       this._targetBgFitMode = "fill";
       this._displayedBgFitMode = "fill";
@@ -2815,6 +3462,10 @@
 
     _releaseRecordMedia(record) {
       if (!record) return;
+      if (record.activeMode === "underlay-mse" && this.activeBgMode === "mse-fg" &&
+          !this.activeBgMediaId && !this.targetBgMediaId) {
+        this._clearBackgroundElements();
+      }
       record._imgGen = (record._imgGen || 0) + 1;
       record._mediaGen = (record._mediaGen || 0) + 1;
       if (record.imgEl) {
@@ -2953,8 +3604,24 @@
       }
     }
 
+    _hasActiveForegroundVideoDecoder() {
+      for (const record of this.widgetDomMap.values()) {
+        if (!record || !record.spec || record.spec.kind !== "slideImage" || !Array.isArray(record.videoEls)) continue;
+        if (record.el.style.display === "none") continue;
+        for (const v of record.videoEls) {
+          if (v && v.style.display === "block" && (v._loadedSrc || v.currentSrc)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
     _hasActiveStageVideo() {
       if (this.canvasEl.style.display === "none") return false;
+      if (this._pendingScene && (this._pendingScene.bgId || this._pendingScene.fgId)) {
+        return true;
+      }
       for (const v of this.bgVideoEls) {
         if (v && v.style.display === "block") {
           return true;
@@ -3202,29 +3869,183 @@
       return info.url;
     }
 
-    async _upgradeBlobEntryToMseVideo(mediaId, onReady) {
-      if (!mediaId || !this.mediaBlobs.has(mediaId)) return;
+    async _upgradeBlobEntryToMseVideo(mediaId, onDone) {
+      if (!mediaId || !this.mediaBlobs.has(mediaId)) {
+        if (typeof onDone === "function") onDone(false);
+        return;
+      }
       const info = this.mediaBlobs.get(mediaId);
-      if (info.mseVideo || info._upgradingMse || !info.blob) return;
+      if (info.mseVideo) {
+        if (typeof onDone === "function") onDone(true);
+        return;
+      }
+      if (info._mseUnsupported || !info.blob) {
+        if (typeof onDone === "function") onDone(false);
+        return;
+      }
+      if (!Array.isArray(info._mseUpgradeWaiters)) {
+        info._mseUpgradeWaiters = [];
+      }
+      if (typeof onDone === "function") {
+        info._mseUpgradeWaiters.push(onDone);
+      }
+      if (info._upgradingMse) return;
       info._upgradingMse = true;
+      let upgraded = false;
       try {
         const ab = await info.blob.arrayBuffer();
-        if (this.mediaBlobs.get(mediaId) !== info) return;
-        const mseVideo = parseMseLoopVideoAsset(new Uint8Array(ab));
-        if (mseVideo) {
-          if (info.url) URL.revokeObjectURL(info.url);
-          const oldSize = info.size || 0;
-          info.url = "";
-          info.blob = null;
-          info.mseVideo = mseVideo;
-          info.size = mseVideo.totalBytes || oldSize;
-          this.mediaBlobTotalBytes = Math.max(0, this.mediaBlobTotalBytes - oldSize) + info.size;
-          if (typeof onReady === "function") onReady();
+        if (this.mediaBlobs.get(mediaId) === info) {
+          const mseVideo = parseMseLoopVideoAsset(new Uint8Array(ab));
+          if (mseVideo) {
+            if (info.url) URL.revokeObjectURL(info.url);
+            const oldSize = info.size || 0;
+            info.url = "";
+            info.blob = null;
+            info.mseVideo = mseVideo;
+            info.size = mseVideo.totalBytes || oldSize;
+            this.mediaBlobTotalBytes = Math.max(0, this.mediaBlobTotalBytes - oldSize) + info.size;
+            upgraded = true;
+          } else {
+            info._mseUnsupported = true;
+          }
         }
       } catch (_) {
+        info._mseUnsupported = true;
       } finally {
         info._upgradingMse = false;
+        const waiters = info._mseUpgradeWaiters ? info._mseUpgradeWaiters.splice(0) : [];
+        for (const fn of waiters) {
+          try { fn(upgraded); } catch (_) {}
+        }
       }
+    }
+
+    /**
+     * Bridges a live-playing `bgMseChannel` video (`Plane -1`) to a 4K still fMP4 without pausing
+     * or freezing the outgoing video for even 1 frame:
+     * 1. Pre-decodes `fmp4.previewBlob` (1920x1080 JPEG) on `slotB.imgEl` (`Plane 0`) in a background
+     *    GPU raster worker while `slotA.videoEl` (`Plane -1`) continues playing uninterrupted.
+     * 2. Atomically reveals `slotB` (`z-index: 1`) + commits incoming deck DOM on the exact VSync decode finishes.
+     * 3. Invisibly promotes the 3840x2160 4K fMP4 onto `bgMseChannel` (`Plane -1`) underneath `slotB`,
+     *    then retires `slotB` 2 VSyncs after `SurfaceFlinger` latches the 4K hardware buffer.
+     */
+    _bridgeLiveVideoToStillMse(mediaId, fmp4, stillW, stillH, targetSlotConfig, targetBackdropColor, onBridgeCutCommitted, onFallback) {
+      const slotA = this.bgSlots[0];
+      const slotB = this.bgSlots[1];
+      if (!slotA || !slotB || !fmp4 || !fmp4.previewBlob || !this.bgMseChannel || this.bgMseChannel.failed) {
+        return false;
+      }
+      let previewUrl = "";
+      try {
+        previewUrl = URL.createObjectURL(fmp4.previewBlob);
+      } catch (_) {
+        return false;
+      }
+
+      const bridgeGen = (this._bgBridgeGen = (this._bgBridgeGen || 0) + 1);
+      this._resetBgSlot(slotB, false);
+      slotB.bridgePreviewActive = true;
+      slotB.bridgeObjectUrl = previewUrl;
+      slotB.videoWidth = stillW;
+      slotB.videoHeight = stillH;
+      slotB.contentRect = fmp4.contentRect || null;
+      slotB.fitMode = targetSlotConfig.fitMode || "fill";
+      slotB.fgBox = targetSlotConfig.fgBox || null;
+      slotB.pinnedRect = null;
+      this._syncBgSlotElementStyles(slotB);
+
+      const onPreviewReady = () => {
+        if (this._bgBridgeGen !== bridgeGen) return;
+
+        // Prepare incoming 4K still geometry on `slotA` BEFORE `onBridgeCutCommitted` unpins geometry
+        // so `_syncPinnedBgElementStyles` never recomputes `slotA` with stale outgoing video dimensions.
+        slotA.fgBox = targetSlotConfig.fgBox || null;
+        slotA.contentRect = fmp4.contentRect || null;
+        slotA.videoWidth = stillW;
+        slotA.videoHeight = stillH;
+        slotA.fitMode = targetSlotConfig.fitMode || "fill";
+        this._displayedBgVideoWidth = stillW;
+        this._displayedBgVideoHeight = stillH;
+        this._syncBgSlotElementStyles(slotA);
+        slotA.el.style.zIndex = "0";
+        slotA.el.style.display = "block";
+
+        // Atomic Plane-0 cut over the still-moving Plane-1 video (zero frozen video frames!).
+        // Using `opacity: 0.996` (254/255) prevents Chromium `viz::RemoveOverdrawQuads` from culling
+        // `slotA.videoEl`'s `SurfaceControl` (`Plane -1`) quad during the ~200 ms 4K decode window,
+        // eliminating `TextureOwner -> SurfaceControl` re-promotion blink when `slotB` retires.
+        const isClippedSubBox = (slotB.el.style.width !== "100%" || slotB.el.style.height !== "100%");
+        if (isClippedSubBox && this.bgFreezeCanvasEl) {
+          this.bgFreezeCanvasEl.style.backgroundColor = targetBackdropColor || "#000000";
+          this.bgFreezeCanvasEl.style.zIndex = "1";
+          this.bgFreezeCanvasEl.style.opacity = "0.996";
+          this.bgFreezeCanvasEl.style.display = "block";
+          slotB.bridgeZIndex = "2";
+        } else {
+          this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+          slotB.bridgeZIndex = "1";
+        }
+        slotB.el.style.backgroundColor = targetBackdropColor || "#000000";
+        slotB.el.style.zIndex = slotB.bridgeZIndex;
+        slotB.el.style.opacity = "0.996";
+        slotB.imgEl.style.display = "block";
+        slotB.el.style.display = "block";
+
+        onBridgeCutCommitted();
+
+        const releaseBridgeAfter4kLatch = () => {
+          if (this._bgBridgeGen !== bridgeGen) return;
+          const finishRetire = () => {
+            if (this._bgBridgeGen !== bridgeGen) return;
+            slotA.el.style.zIndex = "";
+            this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+            this._resetBgSlot(slotB, false);
+          };
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => requestAnimationFrame(finishRetire));
+          } else {
+            setTimeout(finishRetire, 34);
+          }
+        };
+
+        const pushed = this._pushStillToMseChannel(
+          this.bgMseChannel,
+          mediaId,
+          fmp4,
+          "0",
+          false,
+          null,
+          () => {
+            if (this._bgBridgeGen !== bridgeGen) return;
+            this._resetBgSlot(slotB, false);
+            if (typeof onFallback === "function") onFallback();
+          },
+          () => {
+            releaseBridgeAfter4kLatch();
+          }
+        );
+        if (!pushed && this._bgBridgeGen === bridgeGen) {
+          this._resetBgSlot(slotB, false);
+          if (typeof onFallback === "function") onFallback();
+        }
+      };
+
+      slotB.imgEl.src = previewUrl;
+      if (typeof slotB.imgEl.decode === "function") {
+        slotB.imgEl.decode().then(onPreviewReady, onPreviewReady);
+      } else {
+        slotB.imgEl.onload = () => {
+          slotB.imgEl.onload = null;
+          slotB.imgEl.onerror = null;
+          onPreviewReady();
+        };
+        slotB.imgEl.onerror = () => {
+          slotB.imgEl.onload = null;
+          slotB.imgEl.onerror = null;
+          onPreviewReady();
+        };
+      }
+      return true;
     }
 
     _applyBackgroundMedia(bgMediaId, clearBg, onPresented) {
@@ -3238,11 +4059,21 @@
       }
       if (!bgMediaId || clearBg) {
         this.activeBgMediaId = bgMediaId || "";
+        // If `bgMseChannel` is currently rendering a foreground `slideImage` (`activeBgMode === "mse-fg"`),
+        // an empty `canvas.backgroundImage` or `clearBackground` MUST NOT clobber the foreground image!
+        if (this.activeBgMode === "mse-fg") {
+          notifyPresented();
+          return;
+        }
         if (!bgMediaId) {
           this._clearBackgroundElements();
         } else {
           // Clear Background toggled ON: hide active slot without destroying warm active decoder/image
+          this._bgBridgeGen = (this._bgBridgeGen || 0) + 1;
           this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+          if (this.bgSlots[1] && this.bgSlots[1].bridgePreviewActive) {
+            this._resetBgSlot(this.bgSlots[1], false);
+          }
           if (this.standbyBgSlotIdx >= 0 && this.standbyBgSlotIdx !== this.activeBgSlotIdx) {
             this._bgImgGen = (this._bgImgGen || 0) + 1;
             this._bgMediaGen = (this._bgMediaGen || 0) + 1;
@@ -3302,6 +4133,7 @@
 
         // 0a. Fast zero-flicker MSE live-stream path for 4K still-image backgrounds (!isVideoFileId)
         if (media.fmp4 && !isVideoFileId(bgMediaId) && this.bgMseChannel && !this.bgMseChannel.failed) {
+          this._bgBridgeGen = (this._bgBridgeGen || 0) + 1;
           if (this.standbyBgSlotIdx === 1 && this.activeBgSlotIdx !== 1) {
             this._bgMediaGen = (this._bgMediaGen || 0) + 1;
             this._resetBgSlot(slotB, false);
@@ -3310,11 +4142,69 @@
           }
           const stillW = media.fmp4.width || 3840;
           const stillH = media.fmp4.height || 2160;
-          if (!this.displayedBgMediaId || this.activeBgSlotIdx !== 0) {
+          const hasLiveUnderlay = Boolean(this.displayedBgMediaId || this.activeBgMode === "mse-fg");
+          const hadOpenBgMse = Boolean(
+            this.bgMseChannel.mediaSource &&
+            this.bgMseChannel.mediaSource.readyState !== "ended" &&
+            !otherBgVisible
+          );
+          const mseSrcId = media.url || ("mse:" + bgMediaId);
+
+          // When transitioning FROM a live-playing background video TO a still background image,
+          // pre-decode `FOHPREV1` on Plane-0 `slotB` while keeping the video playing at full FPS,
+          // cut atomically with zero frozen video frames, and invisibly promote 4K fMP4 underneath!
+          if (hadOpenBgMse && this.bgMseChannel.streamKind === "loopVideo" && media.fmp4.previewBlob) {
+            const effBackdrop = ((this._pendingScene && this._pendingScene.layoutMsg &&
+                                  this._pendingScene.layoutMsg.canvas && this._pendingScene.layoutMsg.canvas.backgroundColor) ||
+                                 (this.layout && this.layout.canvas && this.layout.canvas.backgroundColor) || "#000000");
+            this.targetBgSrc = mseSrcId;
+            this.targetBgMediaId = bgMediaId;
+            if (this._bridgeLiveVideoToStillMse(
+              bgMediaId,
+              media.fmp4,
+              stillW,
+              stillH,
+              { fitMode: incomingFitMode, fgBox: null },
+              effBackdrop,
+              () => {
+                this.bgVideoEl = slotA.videoEl;
+                this.bgImageEl = slotA.imgEl;
+                this.activeBgMode = "mse";
+                this.activeBgSlotIdx = 0;
+                this.standbyBgSlotIdx = -1;
+                this.activeBgVideoIdx = 0;
+                this.standbyBgVideoIdx = -1;
+                this.displayedBgSrc = mseSrcId;
+                this.displayedBgMediaId = bgMediaId;
+                this.targetBgSrc = mseSrcId;
+                this.targetBgMediaId = bgMediaId;
+                if (!slotB.bridgePreviewActive) {
+                  this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+                }
+                if (slotA.imgEl.style.display !== "none") {
+                  slotA.imgEl.style.display = "none";
+                  slotA.imgEl.removeAttribute("src");
+                }
+                this._syncKeepAwakeVideoYield();
+                notifyPresented();
+              },
+              () => {
+                this._ensureMediaBlobUrl(bgMediaId);
+                this._applyBackgroundMedia(bgMediaId, clearBg, onPresented);
+              }
+            )) {
+              this._syncKeepAwakeVideoYield();
+              return;
+            }
+          }
+
+          if (!hasLiveUnderlay || this.activeBgSlotIdx !== 0) {
+            slotA.fgBox = null;
+            slotA.contentRect = media.fmp4.contentRect || null;
             slotA.videoWidth = stillW;
             slotA.videoHeight = stillH;
             slotA.fitMode = incomingFitMode;
-            if (!this.displayedBgMediaId) {
+            if (!hasLiveUnderlay) {
               this._displayedBgVideoWidth = stillW;
               this._displayedBgVideoHeight = stillH;
             }
@@ -3325,11 +4215,16 @@
           const commitStillPresented = () => {
             if (notifiedForStill) return;
             notifiedForStill = true;
+            slotA.fgBox = null;
+            slotA.contentRect = media.fmp4.contentRect || null;
             slotA.videoWidth = stillW;
             slotA.videoHeight = stillH;
             slotA.fitMode = incomingFitMode;
             this._displayedBgVideoWidth = stillW;
             this._displayedBgVideoHeight = stillH;
+            this._resetBgSlot(slotB, false);
+            slotA.el.style.zIndex = "";
+            slotA.el.style.display = "block";
             notifyPresented();
           };
           const ok = this._pushStillToMseChannel(
@@ -3339,7 +4234,6 @@
             "0",
             otherBgVisible,
             () => {
-              const mseSrcId = media.url || ("mse:" + bgMediaId);
               this.bgVideoEl = slotA.videoEl;
               this.bgImageEl = slotA.imgEl;
               this.activeBgMode = "mse";
@@ -3356,10 +4250,9 @@
                 slotA.imgEl.style.display = "none";
                 slotA.imgEl.removeAttribute("src");
               }
-              this._resetBgSlot(slotB, false);
               slotA.el.style.display = "block";
               this._syncKeepAwakeVideoYield();
-              if (otherBgVisible) {
+              if (!hadOpenBgMse) {
                 commitStillPresented();
               }
             },
@@ -3368,7 +4261,9 @@
               this._applyBackgroundMedia(bgMediaId, clearBg, onPresented);
             },
             () => {
-              commitStillPresented();
+              if (hadOpenBgMse) {
+                commitStillPresented();
+              }
             }
           );
           if (ok) {
@@ -3380,17 +4275,23 @@
         // 0b. Zero-flicker single-`<video>` MSE looping & live-splice path for H.264 `.mp4` background videos!
         //     Keeps ONE persistent `<video>` locked permanently on Android TV's 4K hardware SurfaceControl underlay,
         //     eliminating delayed TextureOwner -> SurfaceControl plane-promotion flicker across deck transitions.
+        const rawBgInfo = this.mediaBlobs.get(bgMediaId);
         if (!media.mseVideo && isVideoFileId(bgMediaId) && media.mimeType === "video/mp4" &&
-            this.bgMseChannel && !this.bgMseChannel.failed && !this.useHttpMedia) {
+            this.bgMseChannel && !this.bgMseChannel.failed && !this.useHttpMedia &&
+            rawBgInfo && rawBgInfo.blob && !rawBgInfo._mseUnsupported) {
+          // Wait for in-RAM fMP4 remux BEFORE starting MediaCodec so prefetched videos never
+          // start a competing Blob <video> on bgSlotB and restart 200 ms later on bgMseChannel!
           this._upgradeBlobEntryToMseVideo(bgMediaId, () => {
             if (this.activeBgMediaId === bgMediaId) {
               const bgCleared = Boolean(this.state && this.state.clearBackground);
               this._applyBackgroundMedia(bgMediaId, bgCleared, onPresented);
             }
           });
+          return;
         }
 
         if (media.mseVideo && isVideoFileId(bgMediaId) && this.bgMseChannel && !this.bgMseChannel.failed) {
+          this._bgBridgeGen = (this._bgBridgeGen || 0) + 1;
           if (this.standbyBgSlotIdx === 1 && this.activeBgSlotIdx !== 1) {
             this._bgMediaGen = (this._bgMediaGen || 0) + 1;
             this._resetBgSlot(slotB, false);
@@ -3399,11 +4300,15 @@
           }
           const loopW = media.mseVideo.width || 1920;
           const loopH = media.mseVideo.height || 1080;
-          if (!this.displayedBgMediaId || this.activeBgSlotIdx !== 0) {
+          const loopRect = media.mseVideo.contentRect || null;
+          const hasLiveUnderlay = Boolean(this.displayedBgMediaId || this.activeBgMode === "mse-fg");
+          if (!hasLiveUnderlay || this.activeBgSlotIdx !== 0) {
+            slotA.fgBox = null;
+            slotA.contentRect = loopRect;
             slotA.videoWidth = loopW;
             slotA.videoHeight = loopH;
             slotA.fitMode = incomingFitMode;
-            if (!this.displayedBgMediaId) {
+            if (!hasLiveUnderlay) {
               this._displayedBgVideoWidth = loopW;
               this._displayedBgVideoHeight = loopH;
             }
@@ -3431,6 +4336,8 @@
               this.displayedBgMediaId = bgMediaId;
               this.targetBgSrc = mseLoopSrcId;
               this.targetBgMediaId = bgMediaId;
+              slotA.fgBox = null;
+              slotA.contentRect = loopRect;
               slotA.videoWidth = loopW;
               slotA.videoHeight = loopH;
               slotA.fitMode = incomingFitMode;
@@ -3442,6 +4349,7 @@
                 slotA.imgEl.removeAttribute("src");
               }
               this._resetBgSlot(slotB, false);
+              slotA.el.style.zIndex = "";
               slotA.el.style.display = "block";
               this._syncKeepAwakeVideoYield();
               notifyPresented();
@@ -3690,6 +4598,7 @@
             this.standbyBgVideoIdx = -1;
           }
           this._syncKeepAwakeVideoYield();
+          notifyFgPresented();
         };
 
         this._armVideoFirstFrame(standbyVid, commitBgSwap, handleBgDecodeFail, 700);
@@ -3823,15 +4732,247 @@
       }
     }
 
-    _applyForegroundMedia(record, mediaId, startEpochMs) {
-      if (!record || (!record.imgEl && !Array.isArray(record.videoEls))) return;
+    _isOpaqueBlackLayoutCanvas(layoutObj, clearBg) {
+      const canvas = (layoutObj && layoutObj.canvas) || {};
+      if (!clearBg && canvas.backgroundImage) {
+        return false;
+      }
+      const rawBg = canvas.backgroundColor || "#000000";
+      const norm = String(rawBg).trim().toLowerCase().replace(/\s+/g, "");
+      if (clearBg) {
+        const isTrans =
+          norm === "transparent" ||
+          norm === "#00000000" ||
+          /^rgba\(\d+,\d+,\d+,0(?:\.0+)?\)$/.test(norm);
+        return !isTrans;
+      }
+      return (
+        norm === "#000000" ||
+        norm === "#000" ||
+        norm === "#000000ff" ||
+        norm === "black" ||
+        norm === "rgb(0,0,0)" ||
+        norm === "rgba(0,0,0,1)" ||
+        norm === "rgba(0,0,0,1.0)"
+      );
+    }
+
+    _applyUnderlayForegroundStill(record, spec, layoutObj, mediaId, media, onPresented) {
+      let notified = false;
+      const notifyReady = () => {
+        if (notified) return;
+        notified = true;
+        if (typeof onPresented === "function") onPresented();
+      };
+      if (!media || !media.fmp4 || !this.bgMseChannel || this.bgMseChannel.failed || this.bgSlots.length < 2) {
+        notifyReady();
+        return false;
+      }
+
+      const slotA = this.bgSlots[0];
+      const slotB = this.bgSlots[1];
+      this._bgBridgeGen = (this._bgBridgeGen || 0) + 1;
+      if (this.standbyBgSlotIdx === 1 && this.activeBgSlotIdx !== 1) {
+        this._bgMediaGen = (this._bgMediaGen || 0) + 1;
+        this._resetBgSlot(slotB, false);
+        this.standbyBgSlotIdx = -1;
+        this.standbyBgVideoIdx = -1;
+      }
+
+      const otherBgVisible =
+        (this.activeBgMode === "image" && this.activeBgSlotIdx >= 0 &&
+         this.bgSlots[this.activeBgSlotIdx].imgEl.style.display === "block") ||
+        (this.activeBgMode === "video" && this.activeBgSlotIdx === 1 &&
+         slotB.videoEl.style.display === "block");
+      const hadOpenBgMse = Boolean(
+        this.bgMseChannel.mediaSource &&
+        this.bgMseChannel.mediaSource.readyState !== "ended" &&
+        !otherBgVisible
+      );
+
+      const stillW = media.fmp4.width || 3840;
+      const stillH = media.fmp4.height || 2160;
+      const effLayout = layoutObj || this.layout || {};
+      const canvas = effLayout.canvas || {};
+      const clearBg = Boolean(this.state && this.state.clearBackground);
+      const buildFgBox = (rectOverride) => ({
+        x: spec ? (spec.x || 0) : 0,
+        y: spec ? (spec.y || 0) : 0,
+        w: (spec && spec.w > 0) ? spec.w : (canvas.width > 0 ? canvas.width : 1920),
+        h: (spec && spec.h > 0) ? spec.h : (canvas.height > 0 ? canvas.height : 1080),
+        fitMode: (spec && spec.fitMode) ? spec.fitMode : "fit",
+        cornerRadius: (spec && spec.cornerRadius > 0) ? spec.cornerRadius : 0,
+        contentRect: rectOverride !== undefined ? rectOverride : (media.fmp4.contentRect || null),
+        canvasW: canvas.width > 0 ? canvas.width : 1920,
+        canvasH: canvas.height > 0 ? canvas.height : 1080,
+        opaqueBlackStage: !(spec && spec.borderWidth > 0) && this._isOpaqueBlackLayoutCanvas(effLayout, clearBg),
+        pinnedCanvasRect: null
+      });
+
+      const applyFgRecordState = () => {
+        const mseFgSrcId = media.url || ("mse-fg:" + mediaId);
+        this.bgVideoEl = slotA.videoEl;
+        this.bgImageEl = slotA.imgEl;
+        this.activeBgMode = "mse-fg";
+        this.activeBgSlotIdx = 0;
+        this.standbyBgSlotIdx = -1;
+        this.activeBgVideoIdx = 0;
+        this.standbyBgVideoIdx = -1;
+        this.activeBgMediaId = "";
+        this.displayedBgSrc = "";
+        this.displayedBgMediaId = "";
+        this.targetBgSrc = "";
+        this.targetBgMediaId = "";
+        if (!slotB.bridgePreviewActive) {
+          this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+        }
+        if (slotA.imgEl.style.display !== "none") {
+          slotA.imgEl.style.display = "none";
+          slotA.imgEl.removeAttribute("src");
+        }
+        if (record) {
+          if (record.imgEl && record.imgEl.style.display !== "none") {
+            record.imgEl.style.display = "none";
+            record.imgEl.removeAttribute("src");
+          }
+          this._hideFreezeCanvas(record.freezeCanvasEl);
+          if (record.mseChannel && record.mseChannel.mediaSource) {
+            this._teardownMseChannel(record.mseChannel);
+          }
+          if (Array.isArray(record.videoEls)) {
+            for (const v of record.videoEls) this._resetVideoElement(v);
+          }
+          record.activeMode = "underlay-mse";
+          record.activeVideoIdx = -1;
+          record.standbyVideoIdx = -1;
+          record.displayedMediaSrc = mseFgSrcId;
+          record.displayedMediaId = mediaId;
+          record.targetMediaSrc = mseFgSrcId;
+          record.targetMediaId = mediaId;
+          record.lastMediaSrc = mseFgSrcId;
+          record.lastMediaId = mediaId;
+          record.el.style.display = (spec && spec.borderWidth > 0) ? "block" : "none";
+        }
+        this._syncKeepAwakeVideoYield();
+        notifyReady();
+      };
+
+      // Live Video -> Foreground Image bridge: keep outgoing video playing until Plane-0 preview cuts in,
+      // then invisibly promote the 3840x2160 4K still fMP4 onto `bgMseChannel` underneath!
+      if (hadOpenBgMse && this.bgMseChannel.streamKind === "loopVideo" && media.fmp4.previewBlob) {
+        if (this._bridgeLiveVideoToStillMse(
+          mediaId,
+          media.fmp4,
+          stillW,
+          stillH,
+          { fitMode: "fit", fgBox: buildFgBox(media.fmp4.contentRect || null) },
+          canvas.backgroundColor || "#000000",
+          applyFgRecordState,
+          () => {
+            this._ensureMediaBlobUrl(mediaId);
+            if (record) {
+              this._applyForegroundMedia(record, mediaId, 0, onPresented);
+            } else {
+              notifyReady();
+            }
+          }
+        )) {
+          this._syncKeepAwakeVideoYield();
+          return true;
+        }
+      }
+
+      if (!hadOpenBgMse && !this.displayedBgMediaId && this.activeBgMode !== "mse-fg" || this.activeBgSlotIdx !== 0) {
+        slotA.videoWidth = stillW;
+        slotA.videoHeight = stillH;
+        slotA.fgBox = buildFgBox(media.fmp4.contentRect || null);
+        this._syncBgSlotElementStyles(slotA);
+      } else if (slotA.fgBox && !slotA.fgBox.pinnedCanvasRect && this._appliedCanvasRect) {
+        slotA.fgBox.pinnedCanvasRect = { ...this._appliedCanvasRect };
+      }
+      slotA.el.style.display = "block";
+
+      const commitFgOnUnderlay = (rect) => {
+        slotA.videoWidth = stillW;
+        slotA.videoHeight = stillH;
+        this._displayedBgVideoWidth = stillW;
+        this._displayedBgVideoHeight = stillH;
+        slotA.fgBox = buildFgBox(rect !== undefined ? rect : (media.fmp4.contentRect || null));
+        this._syncBgSlotElementStyles(slotA);
+        this._resetBgSlot(slotB, false);
+        slotA.el.style.zIndex = "";
+        slotA.el.style.display = "block";
+        applyFgRecordState();
+      };
+
+      const ok = this._pushStillToMseChannel(
+        this.bgMseChannel,
+        mediaId,
+        media.fmp4,
+        "0",
+        otherBgVisible,
+        () => {
+          if (!hadOpenBgMse) {
+            commitFgOnUnderlay(media.fmp4.contentRect || null);
+          }
+        },
+        () => {
+          this._ensureMediaBlobUrl(mediaId);
+          if (record) {
+            this._applyForegroundMedia(record, mediaId, 0, onPresented);
+          } else {
+            notifyReady();
+          }
+        },
+        (rect) => {
+          if (hadOpenBgMse) {
+            commitFgOnUnderlay(rect);
+          }
+        }
+      );
+      if (ok) {
+        this._syncKeepAwakeVideoYield();
+      }
+      return ok;
+    }
+
+    _applyForegroundMedia(record, mediaId, startEpochMs, onPresented) {
+      let notifiedFg = false;
+      const notifyFgPresented = () => {
+        if (notifiedFg) return;
+        notifiedFg = true;
+        if (typeof onPresented === "function") onPresented();
+      };
+      if (!record || (!record.imgEl && !Array.isArray(record.videoEls))) {
+        notifyFgPresented();
+        return;
+      }
       const fgStartEpochMs = (typeof startEpochMs === "number" && Number.isFinite(startEpochMs) && startEpochMs > 0)
         ? startEpochMs
         : 0;
       if (!mediaId) {
-        this._releaseRecordMedia(record);
+        if (record.activeMode === "underlay-mse" && this.activeBgMode === "mse-fg") {
+          const isClearFgHold = Boolean(this.state && this.state.clearForeground);
+          if (isClearFgHold && this.bgSlots[0]) {
+            this._bgBridgeGen = (this._bgBridgeGen || 0) + 1;
+            this._hideFreezeCanvas(this.bgFreezeCanvasEl);
+            if (this.bgSlots[1] && this.bgSlots[1].bridgePreviewActive) {
+              this._resetBgSlot(this.bgSlots[1], false);
+            }
+            this.bgSlots[0].videoEl.style.display = "none";
+            this.bgSlots[0].el.style.display = "none";
+          } else {
+            this._clearBackgroundElements();
+            record.activeMode = "none";
+            record.displayedMediaId = "";
+            record.displayedMediaSrc = "";
+          }
+        } else {
+          this._releaseRecordMedia(record);
+        }
         record.el.style.display = "none";
         this._syncKeepAwakeVideoYield();
+        notifyFgPresented();
         return;
       }
 
@@ -3854,6 +4995,25 @@
       if (media.isVideo && Array.isArray(record.videoEls) && record.videoEls.length === 2) {
         record._imgGen = (record._imgGen || 0) + 1;
 
+        const hasActiveBgMedia = Boolean(
+          this.layout && !this.layout.disabled &&
+          this.layout.canvas && this.layout.canvas.backgroundImage &&
+          !(this.state && this.state.clearBackground)
+        );
+        // When there is NO background media on this layout, route 4K still fMP4 foreground slides directly
+        // onto `this.bgMseChannel` (`SurfaceControl` Plane -1) so Chromecast keeps strictly ONE hardware underlay
+        // across the entire show (zero `TextureOwner <-> SurfaceControl` black flashes!).
+        if (!this.useHttpMedia && !hasActiveBgMedia && media.fmp4 && !isVideoFileId(mediaId) &&
+            this.bgMseChannel && !this.bgMseChannel.failed) {
+          if (this._applyUnderlayForegroundStill(record, record.spec, this.layout, mediaId, media, notifyFgPresented)) {
+            return;
+          }
+        }
+        if (record.activeMode === "underlay-mse" && this.activeBgMode === "mse-fg") {
+          this._clearBackgroundElements();
+          record.activeMode = "none";
+        }
+
         // Primary broadcast-grade path for 4K still-image fMP4s (!isVideoFileId):
         // Append pure `moof + mdat` fragments into ONE persistent open `MediaSource` `<video>` stream
         // locked permanently on Android TV's 4K hardware underlay (zero MediaCodec churn, zero plane flicker).
@@ -3862,6 +5022,11 @@
             record.el.style.display !== "none" &&
             ((record.activeMode === "image" && record.imgEl && record.imgEl.style.display === "block") ||
              (record.activeMode === "video" && record.activeVideoIdx === 1 && record.videoEls[1].style.display === "block"));
+          const hadOpenMse = Boolean(
+            record.mseChannel.mediaSource &&
+            record.mseChannel.mediaSource.readyState !== "ended" &&
+            !otherFgVisible
+          );
           if (record.standbyVideoIdx === 1) {
             record._mediaGen = (record._mediaGen || 0) + 1;
             this._resetVideoElement(record.videoEls[1]);
@@ -3894,13 +5059,19 @@
               }
               this._resetVideoElement(record.videoEls[1]);
               this._syncKeepAwakeVideoYield();
+              if (!hadOpenMse) {
+                notifyFgPresented();
+              }
             },
             () => {
               this._ensureMediaBlobUrl(mediaId);
-              this._applyForegroundMedia(record, mediaId);
+              this._applyForegroundMedia(record, mediaId, fgStartEpochMs, onPresented);
             },
             (rect) => {
               this._commitSlideMseGeometry(record, rect);
+              if (hadOpenMse) {
+                notifyFgPresented();
+              }
             }
           );
           if (ok) {
@@ -3955,6 +5126,7 @@
             this._safePlayVideo(activeVid);
           }
           this._syncKeepAwakeVideoYield();
+          notifyFgPresented();
           return;
         }
 
@@ -3972,9 +5144,9 @@
             record.videoEls[record.activeVideoIdx].style.display === "block") ||
            (record.activeMode === "image" && record.imgEl && record.imgEl.style.display === "block"));
 
-        // 3. Cold start (first image/video shown when slideImage was empty): load directly on slot 0
+        // 3. Cold start (first image/video shown when slideImage was empty): load on slot 0
         if (!hasOutgoingFrame) {
-          record._mediaGen = (record._mediaGen || 0) + 1;
+          const gen = (record._mediaGen = (record._mediaGen || 0) + 1);
           if (record.imgEl) {
             record.imgEl.style.display = "none";
             record.imgEl.removeAttribute("src");
@@ -3993,9 +5165,48 @@
           vid.volume = 0;
           vid.loop = shouldLoopFg;
           vid.style.zIndex = "2";
-          vid.style.opacity = "1";
+          const holdOutgoing = !this.useHttpMedia && this._hasLiveStageScene();
+          vid.style.opacity = holdOutgoing ? "0.004" : "1";
           vid.style.display = "block";
           record.el.style.display = "block";
+          if (holdOutgoing) {
+            record.standbyVideoIdx = 0;
+            record.targetMediaSrc = media.url;
+            record.targetMediaId = mediaId;
+            this._armVideoFirstFrame(
+              vid,
+              () => {
+                if (record._mediaGen !== gen) return;
+                vid.style.opacity = "1";
+                record.videoEl = vid;
+                record.activeMode = "video";
+                record.activeVideoIdx = 0;
+                record.standbyVideoIdx = -1;
+                record.displayedMediaSrc = media.url;
+                record.displayedMediaId = mediaId;
+                record.lastMediaSrc = media.url;
+                record.lastMediaId = mediaId;
+                this._syncKeepAwakeVideoYield();
+                notifyFgPresented();
+              },
+              () => {
+                if (record._mediaGen !== gen) return;
+                notifyFgPresented();
+              },
+              this.activeBgSlotIdx >= 0 ? 850 : 0
+            );
+          } else {
+            record.videoEl = vid;
+            record.activeMode = "video";
+            record.activeVideoIdx = 0;
+            record.standbyVideoIdx = -1;
+            record.displayedMediaSrc = media.url;
+            record.displayedMediaId = mediaId;
+            record.targetMediaSrc = media.url;
+            record.targetMediaId = mediaId;
+            record.lastMediaSrc = media.url;
+            record.lastMediaId = mediaId;
+          }
           vid._loadedSrc = media.url;
           vid.src = media.url;
           try { vid.load(); } catch (_) {}
@@ -4004,18 +5215,10 @@
           } else {
             this._safePlayVideo(vid);
           }
-
-          record.videoEl = vid;
-          record.activeMode = "video";
-          record.activeVideoIdx = 0;
-          record.standbyVideoIdx = -1;
-          record.displayedMediaSrc = media.url;
-          record.displayedMediaId = mediaId;
-          record.targetMediaSrc = media.url;
-          record.targetMediaId = mediaId;
-          record.lastMediaSrc = media.url;
-          record.lastMediaId = mediaId;
           this._syncKeepAwakeVideoYield();
+          if (!holdOutgoing) {
+            notifyFgPresented();
+          }
           return;
         }
 
@@ -4098,6 +5301,7 @@
             }, 0);
           }
           this._syncKeepAwakeVideoYield();
+          notifyFgPresented();
         };
 
         const handleFgDecodeFail = () => {
@@ -4130,6 +5334,7 @@
             record.standbyVideoIdx = -1;
           }
           this._syncKeepAwakeVideoYield();
+          notifyFgPresented();
         };
 
         this._armVideoFirstFrame(standbyVid, commitFgSwap, handleFgDecodeFail, 700);
@@ -4160,9 +5365,10 @@
           record._mediaGen = (record._mediaGen || 0) + 1;
           const gen = record._imgGen;
           const hasCurrent =
-            record.el.style.display !== "none" &&
-            ((record.imgEl.style.display === "block" && record.imgEl.complete && record.imgEl.naturalWidth > 0) ||
-             ((record.activeMode === "video" || record.activeMode === "mse") && record.activeVideoIdx >= 0));
+            (record.el.style.display !== "none" &&
+             ((record.imgEl.style.display === "block" && record.imgEl.complete && record.imgEl.naturalWidth > 0) ||
+              ((record.activeMode === "video" || record.activeMode === "mse") && record.activeVideoIdx >= 0))) ||
+            (!this.useHttpMedia && this._hasLiveStageScene());
           const commit = () => {
             if (record._imgGen !== gen) return;
             record.imgEl.src = media.url;
@@ -4184,6 +5390,7 @@
             record.lastMediaSrc = media.url;
             record.lastMediaId = mediaId;
             this._syncKeepAwakeVideoYield();
+            notifyFgPresented();
           };
           if (hasCurrent) {
             const pre = new Image();
@@ -4203,6 +5410,7 @@
           record.imgEl.style.display = "block";
           record.el.style.display = "block";
           this._syncKeepAwakeVideoYield();
+          notifyFgPresented();
         }
       }
     }
@@ -4243,6 +5451,10 @@
       if (entry.b64Chunks[idx] === undefined) {
         entry.b64Chunks[idx] = msg.data || "";
         entry.received++;
+        if (this._pendingScene && !this._pendingScene.awaitingStatePair &&
+            (mediaId === this._pendingScene.bgId || mediaId === this._pendingScene.fgId)) {
+          this._refreshPendingSceneSafetyTimer(this._pendingScene, 1200);
+        }
       }
 
       if (entry.received >= entry.total) {
@@ -4253,14 +5465,21 @@
         const mimeSnapshot = entry.mimeType;
 
         try {
-          const pendingBgId = (this._pendingLayoutMsg && this._pendingLayoutMsg.canvas && this._pendingLayoutMsg.canvas.backgroundImage) || "";
+          const pendingSceneBgId = (this._pendingScene && (this._pendingScene.bgId ||
+            (this._pendingScene.layoutMsg && this._pendingScene.layoutMsg.canvas && this._pendingScene.layoutMsg.canvas.backgroundImage))) || "";
+          const pendingSceneFgId = (this._pendingScene && (this._pendingScene.fgId ||
+            (this._pendingScene.stateMsg && this._pendingScene.stateMsg.foregroundImage))) || "";
+          const pendingBgId = pendingSceneBgId ||
+            ((this._pendingLayoutMsg && this._pendingLayoutMsg.canvas && this._pendingLayoutMsg.canvas.backgroundImage) || "");
           const activeBgId = pendingBgId || (this.layout && this.layout.canvas && this.layout.canvas.backgroundImage) || "";
-          const activeFgId = (this.state && this.state.foregroundImage) || "";
+          const activeFgId = pendingSceneFgId || (this.state && this.state.foregroundImage) || "";
           const canUseMse = (typeof MediaSource === "function");
           const isStillMp4 = (mimeSnapshot === "video/mp4" && !isVideoFileId(mediaId) && canUseMse);
-          const isActiveBgMp4 = (mimeSnapshot === "video/mp4" && isVideoFileId(mediaId) && canUseMse &&
-                                 (mediaId === pendingBgId || mediaId === activeBgId) &&
-                                 this.bgMseChannel && !this.bgMseChannel.failed);
+          // Remux Cast `.mp4` videos into closed-GOP MSE fragments AT UPLOAD / PREFETCH TIME (while the stage is
+          // idle on the current slide) so clicking from an Image deck to a prefetched Video deck has 0 ms remux
+          // latency and 0 V8 GC pressure during playback startup!
+          const isCastMseMp4 = (!this.useHttpMedia && mimeSnapshot === "video/mp4" && isVideoFileId(mediaId) &&
+                                canUseMse && this.bgMseChannel && !this.bgMseChannel.failed);
 
           let blob = null;
           let blobUrl = "";
@@ -4269,14 +5488,14 @@
           let mseVideo = null;
           let accountedBytes = 0;
 
-          if (isStillMp4 || isActiveBgMp4) {
+          if (isStillMp4 || isCastMseMp4) {
             // Single-pass Base64 -> Uint8Array decode (progressively freeing Base64 strings) with ZERO duplicate Blob allocation!
             let rawBytes = await decodeBase64ChunksToUint8Array(chunksSnapshot, true);
             rawByteLen = rawBytes.byteLength;
             if (isStillMp4 && rawByteLen > 64 && rawByteLen <= 4 * 1024 * 1024) {
               fmp4 = parseFmp4Segments(rawBytes);
               accountedBytes = rawByteLen;
-            } else if (isActiveBgMp4 && rawByteLen > 64 && rawByteLen <= 48 * 1024 * 1024) {
+            } else if (isCastMseMp4 && rawByteLen > 64 && rawByteLen <= 48 * 1024 * 1024) {
               mseVideo = parseMseLoopVideoAsset(rawBytes);
               accountedBytes = mseVideo ? (mseVideo.totalBytes || rawByteLen) : rawByteLen;
             }
@@ -4336,7 +5555,13 @@
             }
           }
 
-          // Refresh any pending or active background / slideImage elements referencing this mediaId
+          // Refresh any pending scene, pending layout, or active background / slideImage elements referencing this mediaId
+          if (this._pendingScene && !this._pendingScene.awaitingStatePair &&
+              (mediaId === this._pendingScene.bgId || mediaId === this._pendingScene.fgId)) {
+            this._refreshPendingSceneSafetyTimer(this._pendingScene, 1100);
+            this._drivePendingScenePreload(this._pendingScene);
+            return;
+          }
           if (this._pendingLayoutMsg && !this._pendingLayoutMsg.disabled && pendingBgId === mediaId) {
             const bgCleared = Boolean(this.state && this.state.clearBackground);
             this._applyBackgroundMedia(pendingBgId, bgCleared, () => {
@@ -4351,9 +5576,10 @@
           if (activeFgId === mediaId) {
             const fgCleared = Boolean(this.state && this.state.clearForeground);
             if (!fgCleared) {
+              const fgEpoch = (this.state && Number(this.state.foregroundMediaStartEpochMs)) || 0;
               for (const record of this.widgetDomMap.values()) {
                 if (record.spec.kind === "slideImage") {
-                  this._applyForegroundMedia(record, activeFgId);
+                  this._applyForegroundMedia(record, activeFgId, fgEpoch);
                 }
               }
             }
@@ -4370,6 +5596,40 @@
       if (canvas.backgroundImage && canvas.backgroundMediaRev) {
         this._rememberMediaRev(canvas.backgroundImage, canvas.backgroundMediaRev);
       }
+
+      // Chromecast ready-gated atomic deck cut:
+      // Pair incoming `layout` + `state` and keep the ENTIRE outgoing slide deck live and untouched
+      // until the incoming deck's background and/or foreground media has arrived and decoded Frame 0.
+      if (!this.useHttpMedia && layoutMsg && !layoutMsg.disabled && this._hasLiveStageScene()) {
+        this._cancelPendingSceneCommit();
+        const gen = (this._pendingSceneGen = (this._pendingSceneGen || 0) + 1);
+        const now = performance.now();
+        const scene = {
+          gen,
+          layoutMsg,
+          stateMsg: null,
+          awaitingStatePair: true,
+          pairTimer: null,
+          safetyTimer: null,
+          hardDeadlineMs: now + 5500,
+          bgId: "",
+          bgFitMode: "fill",
+          slideImgSpec: null,
+          fgId: "",
+          bgStarted: false,
+          fgStarted: false,
+          bgReady: false,
+          fgReady: false
+        };
+        this._pendingScene = scene;
+        scene.pairTimer = setTimeout(() => {
+          if (this._pendingScene === scene && scene.awaitingStatePair) {
+            this._beginPendingScenePreload(scene);
+          }
+        }, 24);
+        return;
+      }
+
       const nextBgId = (layoutMsg && !layoutMsg.disabled) ? (canvas.backgroundImage || "") : "";
       const nextBgFitMode = (layoutMsg && !layoutMsg.disabled && canvas.backgroundFitMode === "fit") ? "fit" : "fill";
       this._targetBgFitMode = nextBgFitMode;
@@ -4380,17 +5640,15 @@
         this.canvasEl &&
         this.canvasEl.style.display !== "none";
 
-      // Frame-accurate cross-deck background transition:
-      // When switching from an active background video/image to a DIFFERENT background video/image,
-      // hold the outgoing `#stage-canvas` geometry & widgets untouched until the incoming background
-      // presents Frame 0 so the outgoing video NEVER zooms/stretches to the incoming layout's geometry!
+      // Web Display cross-deck background hold:
+      // Hold outgoing `#stage-canvas` geometry & widgets untouched until incoming background presents Frame 0.
       if (hasVisibleOutgoingBg && nextBgId && nextBgId !== this.displayedBgMediaId) {
         this._cancelPendingSceneCommit();
         this._pendingLayoutMsg = layoutMsg;
         const isCachedBg = Boolean(this._resolveMediaEntry(nextBgId));
         this._pendingSceneTimer = setTimeout(() => {
           this._flushPendingSceneCommit(false);
-        }, isCachedBg ? 650 : 450);
+        }, isCachedBg ? 650 : 900);
         this._applyBackgroundMedia(nextBgId, clearBg, () => {
           this._flushPendingSceneCommit(true);
         });
@@ -4409,20 +5667,164 @@
       if (stateMsg && stateMsg.foregroundImage && stateMsg.foregroundMediaRev) {
         this._rememberMediaRev(stateMsg.foregroundImage, stateMsg.foregroundMediaRev);
       }
+      if (stateMsg && Array.isArray(stateMsg.timers)) {
+        this.timersById.clear();
+        for (const t of stateMsg.timers) {
+          if (t && t.id) this.timersById.set(t.id, t);
+        }
+      }
+
+      if (this._pendingScene) {
+        const scene = this._pendingScene;
+        scene.stateMsg = stateMsg;
+        if (Boolean(stateMsg && (stateMsg.clearBackground || stateMsg.clearForeground))) {
+          this._commitPendingScene(true);
+          return;
+        }
+        if (scene.awaitingStatePair) {
+          this._beginPendingScenePreload(scene);
+        } else {
+          // Newer state arrived while waiting on pending deck preload: re-evaluate required media cleanly
+          const prevBgId = scene.bgId;
+          const prevFgId = scene.fgId;
+          const effLayout = scene.layoutMsg || this.layout;
+          const widgets = (effLayout && Array.isArray(effLayout.widgets)) ? effLayout.widgets : [];
+          let slideImgSpec = null;
+          for (const w of widgets) {
+            if (w && w.kind === "slideImage") { slideImgSpec = w; break; }
+          }
+          const nextFgId = (slideImgSpec && stateMsg && !stateMsg.clearForeground) ? (stateMsg.foregroundImage || "") : "";
+          if (nextFgId !== prevFgId || !prevBgId) {
+            scene.fgId = nextFgId;
+            scene.slideImgSpec = slideImgSpec;
+            scene.fgStarted = false;
+            scene.fgReady = !nextFgId;
+          }
+          this._drivePendingScenePreload(scene);
+        }
+        return;
+      }
+
       if (this._pendingLayoutMsg) {
         this.state = stateMsg;
-        this.timersById.clear();
-        if (Array.isArray(stateMsg.timers)) {
-          for (const t of stateMsg.timers) {
-            if (t && t.id) this.timersById.set(t.id, t);
-          }
-        }
         if (Boolean(stateMsg.clearBackground)) {
           this._flushPendingSceneCommit(true);
         }
         return;
       }
+
+      // Chromecast intra-deck state updates requiring a new foreground image/video:
+      // Hold outgoing slide text/frame until incoming foreground media decodes Frame 0 so mixed decks cut atomically.
+      if (!this.useHttpMedia && stateMsg && !stateMsg.clearForeground &&
+          stateMsg.foregroundImage && this._hasLiveStageScene()) {
+        let slideRec = null;
+        for (const rec of this.widgetDomMap.values()) {
+          if (rec && rec.spec && rec.spec.kind === "slideImage") {
+            slideRec = rec;
+            break;
+          }
+        }
+        if (slideRec && slideRec.displayedMediaId !== stateMsg.foregroundImage) {
+          const gen = (this._pendingSceneGen = (this._pendingSceneGen || 0) + 1);
+          const now = performance.now();
+          const scene = {
+            gen,
+            layoutMsg: null,
+            stateMsg,
+            awaitingStatePair: false,
+            pairTimer: null,
+            safetyTimer: null,
+            hardDeadlineMs: now + 5500,
+            bgId: "",
+            bgFitMode: this._displayedBgFitMode,
+            slideImgSpec: slideRec.spec,
+            fgId: stateMsg.foregroundImage,
+            bgStarted: false,
+            fgStarted: false,
+            bgReady: true,
+            fgReady: false
+          };
+          this._pendingScene = scene;
+          const fgCached = Boolean(this._resolveMediaEntry(scene.fgId));
+          this._refreshPendingSceneSafetyTimer(scene, fgCached ? 950 : 2400);
+          this._drivePendingScenePreload(scene);
+          return;
+        }
+      }
+
       this._applyState(stateMsg, false);
+    }
+
+    _createSlideImageWidgetRecord(w, zIdx, targetLayerEl, deferBorder) {
+      const objFit = w.fitMode === "fill" ? "cover" : (w.fitMode === "stretch" ? "fill" : "contain");
+      const el = document.createElement("div");
+      el.className = "stage-slide-image";
+      el.style.position = "absolute";
+      el.style.left = scaledPx(w.x);
+      el.style.top = scaledPx(w.y);
+      el.style.width = scaledPx(w.w);
+      el.style.height = scaledPx(w.h);
+      el.style.zIndex = zIdx;
+      el.style.overflow = "hidden";
+      el.style.boxSizing = "border-box";
+      el.style.display = "none";
+      if (w.cornerRadius > 0) {
+        el.style.borderRadius = scaledPx(w.cornerRadius);
+      }
+      if (!deferBorder && w.borderWidth > 0) {
+        el.style.border = `${scaledPx(w.borderWidth)} solid ${w.borderColor || "#ffffff"}`;
+      }
+
+      const mseClipEl = document.createElement("div");
+      mseClipEl.className = "stage-slide-mse-clip";
+      mseClipEl.style.cssText = "position:absolute;left:0%;top:0%;width:100%;height:100%;overflow:hidden;z-index:2;pointer-events:none;";
+
+      const videoA = this._createStageVideoElement("", objFit);
+      const videoB = this._createStageVideoElement("", objFit);
+
+      const freezeCanvas = document.createElement("canvas");
+      freezeCanvas.width = 1;
+      freezeCanvas.height = 1;
+      freezeCanvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;z-index:2;pointer-events:none;display:none;";
+
+      const img = document.createElement("img");
+      img.decoding = "async";
+      img.style.cssText = `position:absolute;left:0;top:0;width:100%;height:100%;object-fit:${objFit};z-index:2;pointer-events:none;display:none;`;
+      img.onerror = () => {
+        img.style.display = "none";
+      };
+
+      mseClipEl.appendChild(videoA);
+      el.appendChild(mseClipEl);
+      el.appendChild(videoB);
+      el.appendChild(freezeCanvas);
+      el.appendChild(img);
+      targetLayerEl.appendChild(el);
+      const record = {
+        spec: w,
+        el,
+        innerEl: el,
+        mseClipEl,
+        imgEl: img,
+        videoEl: videoA,
+        videoEls: [videoA, videoB],
+        mseChannel: this.useHttpMedia ? null : this._createMseChannel(videoA, mseClipEl),
+        freezeCanvasEl: freezeCanvas,
+        activeVideoIdx: -1,
+        standbyVideoIdx: -1,
+        activeMode: "none",
+        displayedMediaSrc: "",
+        displayedMediaId: "",
+        targetMediaSrc: "",
+        targetMediaId: "",
+        lastMediaSrc: "",
+        lastMediaId: "",
+        _mseGeomKey: "",
+        _mediaGen: 0,
+        _imgGen: 0
+      };
+      this.widgetDomMap.set(w.id, record);
+      return record;
     }
 
     _applyLayout(layoutMsg, skipBgMedia) {
@@ -4558,76 +5960,7 @@
             continue;
           }
 
-          const el = document.createElement("div");
-          el.className = "stage-slide-image";
-          el.style.position = "absolute";
-          el.style.left = scaledPx(w.x);
-          el.style.top = scaledPx(w.y);
-          el.style.width = scaledPx(w.w);
-          el.style.height = scaledPx(w.h);
-          el.style.zIndex = zIdx;
-          el.style.overflow = "hidden";
-          el.style.boxSizing = "border-box";
-          el.style.display = "none";
-          if (w.cornerRadius > 0) {
-            el.style.borderRadius = scaledPx(w.cornerRadius);
-          }
-          if (w.borderWidth > 0) {
-            el.style.border = `${scaledPx(w.borderWidth)} solid ${w.borderColor || "#ffffff"}`;
-          }
-
-          // Persistent MSE clip wrapper + dual ping-pong <video> slots:
-          // - `mseClipEl > videoA` streams all 4K still-image fMP4s on ONE open MediaSource while
-          //   clipping out pillarbox/letterbox bars when needed (e.g. non-black stage backgrounds or non-16:9 boxes).
-          // - `videoB` handles cross-type transitions to real foreground video files (.mp4/.mov/.webm).
-          const mseClipEl = document.createElement("div");
-          mseClipEl.className = "stage-slide-mse-clip";
-          mseClipEl.style.cssText = "position:absolute;left:0%;top:0%;width:100%;height:100%;overflow:hidden;z-index:2;pointer-events:none;";
-
-          const videoA = this._createStageVideoElement("", objFit);
-          const videoB = this._createStageVideoElement("", objFit);
-
-          const freezeCanvas = document.createElement("canvas");
-          freezeCanvas.width = 1;
-          freezeCanvas.height = 1;
-          freezeCanvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;z-index:2;pointer-events:none;display:none;";
-
-          const img = document.createElement("img");
-          img.decoding = "async";
-          img.style.cssText = `position:absolute;left:0;top:0;width:100%;height:100%;object-fit:${objFit};z-index:2;pointer-events:none;display:none;`;
-          img.onerror = () => {
-            img.style.display = "none";
-          };
-
-          mseClipEl.appendChild(videoA);
-          el.appendChild(mseClipEl);
-          el.appendChild(videoB);
-          el.appendChild(freezeCanvas);
-          el.appendChild(img);
-          targetLayerEl.appendChild(el);
-          this.widgetDomMap.set(w.id, {
-            spec: w,
-            el,
-            innerEl: el,
-            mseClipEl,
-            imgEl: img,
-            videoEl: videoA,
-            videoEls: [videoA, videoB],
-            mseChannel: this.useHttpMedia ? null : this._createMseChannel(videoA, mseClipEl),
-            freezeCanvasEl: freezeCanvas,
-            activeVideoIdx: -1,
-            standbyVideoIdx: -1,
-            activeMode: "none",
-            displayedMediaSrc: "",
-            displayedMediaId: "",
-            targetMediaSrc: "",
-            targetMediaId: "",
-            lastMediaSrc: "",
-            lastMediaId: "",
-            _mseGeomKey: "",
-            _mediaGen: 0,
-            _imgGen: 0
-          });
+          this._createSlideImageWidgetRecord(w, zIdx, targetLayerEl, false);
           continue;
         }
 
@@ -4683,7 +6016,7 @@
       this._syncTimerLoopState();
     }
 
-    _applyState(stateMsg, skipBgMedia) {
+    _applyState(stateMsg, skipBgMedia, skipFgIfAlreadyReady) {
       this.state = stateMsg;
       if (stateMsg && stateMsg.foregroundImage && stateMsg.foregroundMediaRev) {
         this._rememberMediaRev(stateMsg.foregroundImage, stateMsg.foregroundMediaRev);
@@ -4731,10 +6064,27 @@
         record.el.style.visibility = clearFg ? "hidden" : "";
         switch (kind) {
           case "slideImage": {
-            if (record.activeMode === "mse" && record.mseChannel) {
+            if (record.activeMode === "underlay-mse" && this.activeBgMode === "mse-fg" && this.bgSlots[0] && this.bgSlots[0].fgBox) {
+              this.bgSlots[0].fgBox.x = record.spec.x || 0;
+              this.bgSlots[0].fgBox.y = record.spec.y || 0;
+              this.bgSlots[0].fgBox.w = record.spec.w > 0 ? record.spec.w : this.canvasWidth;
+              this.bgSlots[0].fgBox.h = record.spec.h > 0 ? record.spec.h : this.canvasHeight;
+              this.bgSlots[0].fgBox.fitMode = record.spec.fitMode || "fit";
+              this.bgSlots[0].fgBox.cornerRadius = record.spec.cornerRadius > 0 ? record.spec.cornerRadius : 0;
+              this.bgSlots[0].fgBox.canvasW = this.canvasWidth;
+              this.bgSlots[0].fgBox.canvasH = this.canvasHeight;
+              this.bgSlots[0].fgBox.opaqueBlackStage = !(record.spec.borderWidth > 0) && this._isOpaqueBlackLayoutCanvas(this.layout, clearBg);
+              this._syncBgSlotElementStyles(this.bgSlots[0]);
+            } else if (record.activeMode === "mse" && record.mseChannel) {
               this._commitSlideMseGeometry(record, record.mseChannel.activeContentRect);
             }
             const mediaId = clearFg ? "" : (stateMsg.foregroundImage || "");
+            if (skipFgIfAlreadyReady && mediaId && record.displayedMediaId === mediaId &&
+                (record.el.style.display !== "none" ||
+                 (record.activeMode === "underlay-mse" && this.activeBgMode === "mse-fg" &&
+                  this.bgSlots[0] && this.bgSlots[0].el.style.display !== "none"))) {
+              break;
+            }
             const fgStartEpochMs = clearFg ? 0 : (Number(stateMsg.foregroundMediaStartEpochMs) || 0);
             this._applyForegroundMedia(record, mediaId, fgStartEpochMs);
             break;

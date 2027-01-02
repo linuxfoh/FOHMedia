@@ -26,6 +26,14 @@ ChromecastDisplayOutput::ChromecastDisplayOutput(const ScreenConfig& config,
     m_fontPaceTimer->setInterval(3); // Smooth 3 ms micro-pacing + receiver chunk_ack credit window
     connect(m_fontPaceTimer, &QTimer::timeout, this, &ChromecastDisplayOutput::drainNextFontChunk);
 
+    m_prefetchQuietTimer = new QTimer(this);
+    m_prefetchQuietTimer->setSingleShot(true);
+    m_prefetchQuietTimer->setInterval(750); // 750 ms post-switch quiet window so Cast ARM CPU & MediaCodec start Frame 0 uncontested
+    connect(m_prefetchQuietTimer, &QTimer::timeout, this, [this]() {
+        drainNextFontChunk();
+        pumpNextPrefetch();
+    });
+
     if (m_manager && m_manager->settingsManager()) {
         m_maxImageDim = qBound(640, m_manager->settingsManager()->chromecastMaxImageDim(), 3840);
     }
@@ -344,6 +352,9 @@ void ChromecastDisplayOutput::stop(bool sendStopToReceiver) {
     if (m_fontPaceTimer) {
         m_fontPaceTimer->stop();
     }
+    if (m_prefetchQuietTimer) {
+        m_prefetchQuietTimer->stop();
+    }
 
     if (m_manager) {
         m_manager->unregisterActiveOutput(this);
@@ -374,6 +385,13 @@ void ChromecastDisplayOutput::stop(bool sendStopToReceiver) {
 void ChromecastDisplayOutput::updateLayout(const StageProtocol::LayoutPayload& payload) {
     const bool bgChanged = (m_lastLayout.backgroundImage != payload.backgroundImage);
     m_lastLayout = payload;
+
+    // Always reserve a quiet CastV2/CPU window across every layout/deck switch — even when the
+    // incoming video or image is already cached in receiver RAM — so in-flight lookahead prefetches
+    // never hammer Chromecast's single JS thread while MSE splices and starts MediaCodec playback.
+    if (m_prefetchQuietTimer) {
+        m_prefetchQuietTimer->start();
+    }
 
     if (bgChanged) {
         // Preempt any queued chunks for the superseded background image
@@ -406,6 +424,27 @@ void ChromecastDisplayOutput::updateLayout(const StageProtocol::LayoutPayload& p
     }
 
     if (!m_lastLayout.backgroundImage.isEmpty()) {
+        // If this background asset was already streaming in the low-priority prefetch lane,
+        // promote its remaining chunks immediately into the high-priority active lane so
+        // refreshChromecastPrefetch() never drops half-uploaded active background media.
+        bool promotedBg = false;
+        for (auto& entry : m_clients) {
+            if (entry.prefetchPayloads.isEmpty()) continue;
+            QQueue<PendingChunk> remainingPrefetch;
+            while (!entry.prefetchPayloads.isEmpty()) {
+                PendingChunk c = entry.prefetchPayloads.dequeue();
+                if (!c.mediaId.isEmpty() && c.mediaId == m_lastLayout.backgroundImage) {
+                    entry.pendingPayloads.enqueue(std::move(c));
+                    promotedBg = true;
+                } else {
+                    remainingPrefetch.enqueue(std::move(c));
+                }
+            }
+            entry.prefetchPayloads = std::move(remainingPrefetch);
+        }
+        if (promotedBg) {
+            drainNextFontChunk();
+        }
         ensureMediaEnqueued(m_lastLayout.backgroundImage, false, nullptr, false);
     }
     if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
@@ -419,6 +458,9 @@ void ChromecastDisplayOutput::updateState(const QByteArray& compactStateJsonUtf8
     m_lastForegroundImage = foregroundImage;
     if (fgChanged) {
         m_slideEncodeGen->fetch_add(1, std::memory_order_relaxed);
+        if (m_prefetchQuietTimer && !m_lastForegroundImage.isEmpty()) {
+            m_prefetchQuietTimer->start();
+        }
     }
 
     for (auto& entry : m_clients) {
@@ -499,7 +541,11 @@ void ChromecastDisplayOutput::setPrefetchMediaItems(const QList<PrefetchMediaIte
             QSet<QString> dropped;
             while (!entry.prefetchPayloads.isEmpty()) {
                 PendingChunk c = entry.prefetchPayloads.dequeue();
-                if (!c.mediaId.isEmpty() && wanted.contains(c.mediaId)) {
+                if (!c.mediaId.isEmpty() &&
+                    (c.mediaId == m_lastLayout.backgroundImage ||
+                     (m_lastLayout.hasSlideImageWidget && c.mediaId == m_lastForegroundImage))) {
+                    entry.pendingPayloads.enqueue(std::move(c));
+                } else if (!c.mediaId.isEmpty() && wanted.contains(c.mediaId)) {
                     kept.enqueue(std::move(c));
                 } else if (!c.mediaId.isEmpty()) {
                     dropped.insert(c.mediaId);
@@ -561,6 +607,27 @@ void ChromecastDisplayOutput::setMaxMediaDim(int maxDim) {
     }
 
     if (!m_lastLayout.backgroundImage.isEmpty()) {
+        // If this background asset was already streaming in the low-priority prefetch lane,
+        // promote its remaining chunks immediately into the high-priority active lane so
+        // refreshChromecastPrefetch() never drops half-uploaded active background media.
+        bool promotedBg = false;
+        for (auto& entry : m_clients) {
+            if (entry.prefetchPayloads.isEmpty()) continue;
+            QQueue<PendingChunk> remainingPrefetch;
+            while (!entry.prefetchPayloads.isEmpty()) {
+                PendingChunk c = entry.prefetchPayloads.dequeue();
+                if (!c.mediaId.isEmpty() && c.mediaId == m_lastLayout.backgroundImage) {
+                    entry.pendingPayloads.enqueue(std::move(c));
+                    promotedBg = true;
+                } else {
+                    remainingPrefetch.enqueue(std::move(c));
+                }
+            }
+            entry.prefetchPayloads = std::move(remainingPrefetch);
+        }
+        if (promotedBg) {
+            drainNextFontChunk();
+        }
         ensureMediaEnqueued(m_lastLayout.backgroundImage, false, nullptr, false);
     }
     if (m_lastLayout.hasSlideImageWidget && !m_lastForegroundImage.isEmpty()) {
@@ -738,13 +805,14 @@ void ChromecastDisplayOutput::enqueueStreamingMediaForClient(
 void ChromecastDisplayOutput::pumpNextPrefetch() {
     if (!m_running || m_prefetchMediaItems.isEmpty()) return;
     if (!m_prefetchEncodeKey.isEmpty()) return;
+    if (m_prefetchQuietTimer && m_prefetchQuietTimer->isActive()) return;
 
     bool anyReady = false;
     for (const auto& entry : m_clients) {
         if (!entry.client || !entry.client->isReady()) continue;
         anyReady = true;
-        // Stream one prefetched asset at a time so CPU and CastV2 bandwidth stay smooth
-        if (!entry.prefetchPayloads.isEmpty()) {
+        // Yield background prefetch while active scene chunks are draining, and stream one prefetched asset at a time
+        if (!entry.pendingPayloads.isEmpty() || !entry.prefetchPayloads.isEmpty()) {
             return;
         }
     }
@@ -973,8 +1041,10 @@ void ChromecastDisplayOutput::drainNextFontChunk() {
     constexpr qint64 kLegacyNoAckPaceMs = 4;                // Safe ~10.5 MB/s fallback if receiver lacks chunk_ack
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    bool anyRemaining = false;
+    const bool prefetchPaused = (m_prefetchQuietTimer && m_prefetchQuietTimer->isActive());
+    bool anyHighPriorityPending = false;
     bool anyPrefetchPending = false;
+    bool sentHighPriorityThisTurn = false;
 
     for (auto& entry : m_clients) {
         if (entry.pendingPayloads.isEmpty() && entry.prefetchPayloads.isEmpty()) continue;
@@ -993,7 +1063,7 @@ void ChromecastDisplayOutput::drainNextFontChunk() {
         }
 
         int sentThisTurn = 0;
-        while ((!entry.pendingPayloads.isEmpty() || !entry.prefetchPayloads.isEmpty()) &&
+        while ((!entry.pendingPayloads.isEmpty() || (!prefetchPaused && !entry.prefetchPayloads.isEmpty())) &&
                sentThisTurn < kMaxBurstPerTick &&
                entry.client->bytesToWrite() < kMaxSocketInFlightBytes) {
             if (hasAckFlowControl) {
@@ -1006,7 +1076,8 @@ void ChromecastDisplayOutput::drainNextFontChunk() {
                 }
             }
 
-            QQueue<PendingChunk>& srcQueue = !entry.pendingPayloads.isEmpty()
+            const bool fromHighPriority = !entry.pendingPayloads.isEmpty();
+            QQueue<PendingChunk>& srcQueue = fromHighPriority
                 ? entry.pendingPayloads
                 : entry.prefetchPayloads;
             PendingChunk& front = srcQueue.head();
@@ -1034,30 +1105,39 @@ void ChromecastDisplayOutput::drainNextFontChunk() {
                 srcQueue.dequeue();
             }
             ++sentThisTurn;
+            if (fromHighPriority) {
+                sentHighPriorityThisTurn = true;
+            }
             entry.lastChunkSentMs = nowMs;
             if (hasAckFlowControl) {
                 ++entry.unackedChunks;
             }
         }
 
-        if (!entry.pendingPayloads.isEmpty() || !entry.prefetchPayloads.isEmpty()) {
-            anyRemaining = true;
+        if (!entry.pendingPayloads.isEmpty()) {
+            anyHighPriorityPending = true;
         }
         if (!entry.prefetchPayloads.isEmpty()) {
             anyPrefetchPending = true;
         }
     }
 
+    if (sentHighPriorityThisTurn && m_prefetchQuietTimer) {
+        m_prefetchQuietTimer->start();
+    }
+
     if (m_fontPaceTimer) {
-        if (anyRemaining && !m_fontPaceTimer->isActive()) {
+        const bool shouldPaceNow = anyHighPriorityPending || (anyPrefetchPending && !prefetchPaused);
+        if (shouldPaceNow && !m_fontPaceTimer->isActive()) {
             m_fontPaceTimer->start();
-        } else if (!anyRemaining && m_fontPaceTimer->isActive()) {
+        } else if (!shouldPaceNow && m_fontPaceTimer->isActive()) {
             m_fontPaceTimer->stop();
         }
     }
     m_drainingChunks = false;
 
-    if (!anyPrefetchPending) {
+    if (!anyHighPriorityPending && !anyPrefetchPending &&
+        (!m_prefetchQuietTimer || !m_prefetchQuietTimer->isActive())) {
         pumpNextPrefetch();
     }
 }
